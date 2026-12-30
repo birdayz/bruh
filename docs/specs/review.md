@@ -242,10 +242,11 @@ finding list, and a review only for new inline findings. It hides nothing.
   the hold sets `error` and says so in the summary. A run's `status.json` marks it done, so
   a late progress update leaves the outcome alone. `--allow-stale` (library only) posts the
   summary and the reviewed commit's status, no review and no thread change.
-- **Calls.** On GitHub everything but the commit status is GraphQL, which has no
-  mutation for one: `POST statuses/{sha}` stays REST, at most twice per run (`pending`,
-  then the outcome). The token needs `pull-requests: write` and `statuses: write`
-  (Actions' `GITHUB_TOKEN` can have both).
+- **Calls.** On GitHub a run that goes well uses GraphQL for everything but the commit
+  status, which has no mutation: two `POST statuses/{sha}` (`pending`, then the outcome),
+  and one more for a `pending` that failed and is tried again. REST also serves the two
+  fallbacks below, commentable lines and failure cleanup. The token needs
+  `pull-requests: write` and `statuses: write` (Actions' `GITHUB_TOKEN` can have both).
   - **Read.** One query returns the PR's node id, head and base, the issue comments, the
     reviews, the review threads and `rateLimit`. Only connections with more pages are asked
     again. Planning asks for the threads alone.
@@ -259,6 +260,12 @@ finding list, and a review only for new inline findings. It hides nothing.
     diff of the merge base of the PR's base and head with the head, rename aware, three
     lines of context. Only when those commits are not available locally does REST
     `GET pulls/{n}/files` answer.
+  - **Failure cleanup.** A run that fails holding the summary releases it and sets `error`.
+    When that fails through GraphQL, a spent quota for one, it lists the issue comments and
+    edits the summary it still holds through REST (`GET issues/{n}/comments`,
+    `PATCH issues/comments/{id}`), saying the open threads could not be listed.
+  - **Writes are checked.** A comment mutation that answers without the comment's id and URL
+    is a failure.
   - **Rate limits.** A rate-limit answer (REST 403 or 429, GraphQL `RATE_LIMITED`, primary
     or secondary) is an error that names the limit and when it resets; nothing is retried.
     A commit status refused for that reason only warns: the summary and review stand, and

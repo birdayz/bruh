@@ -982,7 +982,8 @@ pub(crate) const FINISH_THREAD_MUTATION: &str = "mutation($id: ID!, $body: Strin
   resolveReviewThread(input: {threadId: $id}) { thread { isResolved } } }";
 
 /// Every GraphQL document the client sends, by name. Each has a recorded response in
-/// `tests/contract/`; the recorder (`contract/record.sh`) reads them from here.
+/// `tests/contract/` (its README says how); the recorder (`contract/record.sh`) takes the
+/// queries from here.
 #[doc(hidden)]
 pub const GRAPHQL_DOCUMENTS: &[(&str, &str)] = &[
     ("read_query", READ_QUERY),

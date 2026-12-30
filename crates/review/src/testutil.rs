@@ -258,8 +258,14 @@ pub struct FakeState {
     pub remaining: Option<i64>,
     /// Give every connection one item per page.
     pub paged: bool,
-    /// Answer every GraphQL request with this.
-    pub replay: Option<Value>,
+    /// Answer the GraphQL documents whose name starts with the first with the second.
+    pub replay: Option<(&'static str, Value)>,
+    /// The variables of every read of the PR.
+    pub reads: Vec<Value>,
+    /// The variables of the last read, while it promised another page.
+    pub unfinished_read: Option<Value>,
+    /// The review threads of every review posted, as sent.
+    pub posted_threads: Vec<Value>,
     /// Answer this many commit statuses with a 503.
     pub failing_statuses: usize,
     /// Issue comments by id; a new one gets the next id from 101.
@@ -344,6 +350,13 @@ impl FakeState {
 pub(crate) const REST_CONTRACT: &[(&str, &str, &str)] = &[
     ("GET", "/repos/o/r/pulls/7/files", "get_files"),
     ("POST", "/repos/o/r/statuses/{sha}", "post_status"),
+    // Failure cleanup, when GraphQL does not answer.
+    ("GET", "/repos/o/r/issues/7/comments", "get_issue_comments"),
+    (
+        "PATCH",
+        "/repos/o/r/issues/comments/{n}",
+        "patch_issue_comment",
+    ),
 ];
 
 /// Whether `path` is an instance of `pattern`; the values of its placeholders.
@@ -449,15 +462,25 @@ fn comment_json(id: i64, body: Option<&str>) -> Value {
     c
 }
 
+/// The cursor variables of a read, and the prefix of each connection's cursors.
+const CURSORS: [(&str, &str); 3] = [
+    ("commentsAfter", "comment:"),
+    ("reviewsAfter", "review:"),
+    ("threadsAfter", "thread:"),
+];
+
 /// A page of `nodes` after the cursor `after`: all of them, or one when `paged`.
-fn connection(mut nodes: Vec<Value>, paged: bool, after: &Value) -> Value {
-    let at: usize = after.as_str().and_then(|a| a.parse().ok()).unwrap_or(0);
+fn connection(mut nodes: Vec<Value>, paged: bool, after: &Value, prefix: &str) -> Value {
+    let at: usize = after
+        .as_str()
+        .and_then(|a| a.strip_prefix(prefix)?.parse().ok())
+        .unwrap_or(0);
     let total = nodes.len();
     if paged {
         nodes = nodes.into_iter().skip(at).take(1).collect();
     }
     // GitHub sends a null cursor for an empty connection.
-    let end = (!nodes.is_empty()).then(|| (at + nodes.len()).to_string());
+    let end = (!nodes.is_empty()).then(|| format!("{prefix}{}", at + nodes.len()));
     let next = paged && at + 1 < total;
     json!({"pageInfo": {"hasNextPage": next, "endCursor": end}, "nodes": nodes})
 }
@@ -519,7 +542,7 @@ fn graphql(f: &mut FakeState, req: &Value) -> Response {
             .insert("x-ratelimit-reset", RESET.parse().unwrap());
         return response;
     }
-    if let Some(answer) = &f.replay {
+    if let Some((_, answer)) = f.replay.as_ref().filter(|(p, _)| name.starts_with(p)) {
         return json_response(answer.clone());
     }
     let vars = &req["variables"];
@@ -533,10 +556,17 @@ fn graphql(f: &mut FakeState, req: &Value) -> Response {
         }
         _ => false,
     };
-    if wrong_target {
-        f.unexpected
-            .push(format!("GraphQL {name} for another target: {vars}"));
-        return json_response(json!({"errors": [{"message": "not the fake's pull request"}]}));
+    // A client that does not move on would ask for the same page for ever.
+    let wrong_cursor = query == READ_QUERY
+        && (f.unfinished_read.as_ref() == Some(vars)
+            || CURSORS
+                .iter()
+                .any(|(key, prefix)| vars[key].as_str().is_some_and(|c| !c.starts_with(prefix))));
+    if wrong_target || wrong_cursor {
+        f.unexpected.push(format!(
+            "GraphQL {name} with a wrong target or cursor: {vars}"
+        ));
+        return json_response(json!({"errors": [{"message": "the fake refuses this"}]}));
     }
     let text = |k: &str| vars[k].as_str().unwrap_or_default().to_string();
     let id = text("id");
@@ -548,6 +578,7 @@ fn graphql(f: &mut FakeState, req: &Value) -> Response {
         json!({"remaining": f.remaining.unwrap_or(5000), "resetAt": "2030-01-01T00:00:00Z"});
     match query {
         READ_QUERY => {
+            f.reads.push(vars.clone());
             if vars["threads"] == true && f.threads_error {
                 // As GitHub fails a query on a node it cannot resolve: partial data and errors.
                 return graphql_error(
@@ -564,7 +595,7 @@ fn graphql(f: &mut FakeState, req: &Value) -> Response {
                     .iter()
                     .map(|(id, body)| comment_json(*id, Some(body)))
                     .collect();
-                pr["comments"] = connection(nodes, f.paged, &vars["commentsAfter"]);
+                pr["comments"] = connection(nodes, f.paged, &vars["commentsAfter"], "comment:");
             }
             if vars["reviews"] == true {
                 let mut nodes: Vec<Value> = f
@@ -575,11 +606,16 @@ fn graphql(f: &mut FakeState, req: &Value) -> Response {
                 if f.pending_review {
                     nodes.push(json!({"body": "", "url": "https://example/review/pending", "state": "PENDING"}));
                 }
-                pr["reviews"] = connection(nodes, f.paged, &vars["reviewsAfter"]);
+                pr["reviews"] = connection(nodes, f.paged, &vars["reviewsAfter"], "review:");
             }
             if vars["threads"] == true {
-                pr["reviewThreads"] = connection(thread_nodes(f), f.paged, &vars["threadsAfter"]);
+                let nodes = thread_nodes(f);
+                pr["reviewThreads"] = connection(nodes, f.paged, &vars["threadsAfter"], "thread:");
             }
+            let more = ["comments", "reviews", "reviewThreads"]
+                .iter()
+                .any(|c| pr[c]["pageInfo"]["hasNextPage"] == true);
+            f.unfinished_read = more.then(|| vars.clone());
             json_response(
                 json!({"data": {"rateLimit": rate_limit, "repository": {"pullRequest": pr}}}),
             )
@@ -660,6 +696,8 @@ fn graphql(f: &mut FakeState, req: &Value) -> Response {
             if f.reject && !comments.is_empty() {
                 return refuse("Line could not be resolved");
             }
+            f.posted_threads
+                .extend(input["threads"].as_array().into_iter().flatten().cloned());
             let n = f.reviews.len() + 1;
             let ids = (0..comments.len()).map(|i| format!("RC{n}-{i}")).collect();
             let url = format!("https://example/review/{n}");
@@ -732,7 +770,21 @@ async fn handle(
         return (StatusCode::NOT_FOUND, "unexpected").into_response();
     };
     let text = |k: &str| req[k].as_str().unwrap_or_default().to_string();
+    let note = |id: i64, body: &str| json!({"id": id, "body": body, "html_url": comment_url(id)});
     match (method.as_str(), pattern) {
+        ("GET", "/repos/o/r/issues/7/comments") => {
+            let list: Vec<Value> = f.comments.iter().map(|(id, b)| note(*id, b)).collect();
+            json_response(Value::Array(list))
+        }
+        ("PATCH", "/repos/o/r/issues/comments/{n}") => {
+            let id = vals[0].parse().unwrap_or(0);
+            if !f.comments.contains_key(&id) {
+                return (StatusCode::NOT_FOUND, r#"{"message": "Not Found"}"#).into_response();
+            }
+            f.edits += 1;
+            f.comments.insert(id, text("body"));
+            json_response(note(id, &text("body")))
+        }
         ("GET", "/repos/o/r/pulls/7/files") => {
             // The files are on the second page, for the client to follow the link.
             if !query.split('&').any(|kv| kv.starts_with("page=")) {

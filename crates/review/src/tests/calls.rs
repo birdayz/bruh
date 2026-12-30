@@ -5,9 +5,9 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use super::posting::{age, finding, finished, finished_run, open_threads, opts, seen, start};
-use crate::github::{ReviewComment, commentable, finding_marker, review_marker};
+use crate::github::{ReviewComment, commentable, finding_marker, github, review_marker};
 use crate::model::{Finding, Run};
-use crate::pr::{Hold, holder};
+use crate::pr::{Hold, holder, list_threads};
 use crate::report::{merge, verify};
 use crate::status::{StatusFile, lock};
 use crate::target::local_patches;
@@ -439,26 +439,221 @@ async fn a_reply_that_would_not_show_is_reported() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_spent_graphql_quota_still_releases_the_summary() {
+    let l = live().await;
+    l.five_updates(|| {}).await;
+    l.fake.with(|s| s.limit_graphql = Some(""));
+    let mark = l.mark();
+    let err = post(&l.post_opts(), &mut String::new())
+        .await
+        .unwrap_err()
+        .to_string();
+    assert!(err.contains("GraphQL primary rate limit"), "{err}");
+    let body = l.summary();
+    assert!(
+        holder(&body).is_none()
+            && body.contains("### bruh code review: failed")
+            && body.contains("The open threads could not be listed."),
+        "{body}"
+    );
+    let head = &l.run.target.head;
+    l.fake.with(|s| {
+        assert_eq!(s.bruh_statuses().pop().unwrap().1, "error");
+        // The read, the cleanup's one attempt at GraphQL, then REST.
+        assert_eq!(
+            s.log[mark..],
+            [
+                "GraphQL read_query".to_string(),
+                "GraphQL read_query".to_string(),
+                "GET /repos/o/r/issues/7/comments".to_string(),
+                "PATCH /repos/o/r/issues/comments/101".to_string(),
+                format!("POST /repos/o/r/statuses/{head}"),
+            ]
+        );
+    });
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn cleanup_over_rest_leaves_another_runs_summary() {
+    let l = live().await;
+    l.five_updates(|| {}).await;
+    let other =
+        "x\n<!-- bruh-code-review live run=other since=1 -->\n<!-- bruh-code-review summary -->";
+    l.fake.with(|s| {
+        s.comments.insert(101, other.into());
+        s.limit_graphql = Some("");
+        s.statuses.clear();
+    });
+    post(&l.post_opts(), &mut String::new()).await.unwrap_err();
+    assert_eq!(l.summary(), other);
+    l.fake.with(|s| assert!(s.statuses.is_empty()));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_waiter_stops_when_the_holder_loses_its_marker() {
+    let l = live().await;
+    let since = crate::gofmt::now().0;
+    let held = format!(
+        "x\n<!-- bruh-code-review live run=other since={since} -->\n<!-- bruh-code-review summary -->"
+    );
+    l.fake.with(|s| {
+        s.comments.insert(101, held.clone());
+    });
+    let so = l.status_opts();
+    let waiting = tokio::spawn(async move { status(&so, &mut String::new()).await.unwrap() });
+    seen(&l.fake, &waiting, "GraphQL comment_query", 2).await;
+    l.fake.with(|s| {
+        s.comments.insert(101, format!("{held}\nA person's note."));
+    });
+    finished(waiting).await;
+    assert_eq!(holder(&l.summary()).unwrap().0, l.run.id);
+}
+
+// A mutation that answers without the comment did not write it: the run fails, and the
+// summary that is there is not taken for a duplicate.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_comment_mutation_without_a_comment_is_an_error() {
+    let empty = [
+        (
+            "update_comment",
+            serde_json::json!({"data": {"updateIssueComment": {"issueComment": null}}}),
+        ),
+        (
+            "add_comment",
+            serde_json::json!({"data": {"addComment": {"commentEdge": {"node": null}}}}),
+        ),
+    ];
+    for (document, answer) in empty {
+        let fake = start("abc").await;
+        if document == "update_comment" {
+            fake.with(|s| {
+                s.comments
+                    .insert(101, "x\n<!-- bruh-code-review summary -->".into());
+            });
+        }
+        fake.with(|s| s.replay = Some((document, answer)));
+        let (_d, path) = finished_run("r1", "abc", Vec::new(), Some(Vec::new()));
+        let err = post(&opts(&fake, &path), &mut String::new())
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("without the comment"), "{document}: {err}");
+        fake.with(|s| {
+            assert!(s.deleted.is_empty() && s.statuses.is_empty(), "{document}");
+        });
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_range_and_a_single_line_are_sent_as_threads() {
+    let fake = start("abc").await;
+    let mut range = finding("F1", "correctness/logic", 2, "Range");
+    range.start_line = Some(1);
+    let single = finding("F2", "tests/claim", 3, "Single");
+    let (_d, path) = finished_run("r1", "abc", vec![range, single], Some(Vec::new()));
+    post(&opts(&fake, &path), &mut String::new()).await.unwrap();
+    fake.with(|s| {
+        let fields: Vec<_> = s
+            .posted_threads
+            .iter()
+            .map(|t| {
+                let mut t = t.as_object().unwrap().clone();
+                t.remove("body");
+                serde_json::Value::Object(t)
+            })
+            .collect();
+        assert_eq!(
+            fields,
+            [
+                serde_json::json!({"path": "pkg/a.go", "startLine": 1, "startSide": "RIGHT",
+                    "line": 2, "side": "RIGHT"}),
+                serde_json::json!({"path": "pkg/a.go", "line": 3, "side": "RIGHT"}),
+            ]
+        );
+    });
+}
+
+/// The flags and cursors of each read: comments, reviews, threads.
+fn pages(fake: &FakeGitHub) -> Vec<serde_json::Value> {
+    fake.with(|s| {
+        std::mem::take(&mut s.reads)
+            .iter()
+            .map(|v| {
+                serde_json::json!([
+                    v["comments"],
+                    v["commentsAfter"],
+                    v["reviews"],
+                    v["reviewsAfter"],
+                    v["threads"],
+                    v["threadsAfter"]
+                ])
+            })
+            .collect()
+    })
+}
+
+// Three comments, five or six reviews and two threads, one item per page, with what matters
+// on the last page of reviews: each connection is followed with its own cursor until it
+// ends, and no further. Planning asks for the threads alone.
+#[tokio::test(flavor = "multi_thread")]
 async fn every_page_of_a_read_is_followed() {
     let fake = start("abc").await;
+    fake.with(|s| {
+        for id in [11, 12] {
+            s.comments.insert(id, "A person's comment.".into());
+        }
+        for _ in 0..4 {
+            s.reviews.push(FakeReview {
+                body: "a person's review".into(),
+                ..FakeReview::default()
+            });
+        }
+    });
     let f = |line| finding("F1", "correctness/logic", line, "Wrong");
     let (_d1, first) = finished_run("r1", "abc", vec![f(1), f(2)], Some(Vec::new()));
-    fake.with(|s| {
-        s.paged = true;
-        s.comments.insert(11, "A person's comment.".into());
-    });
     post(&opts(&fake, &first), &mut String::new())
         .await
         .unwrap();
+    fake.with(|s| s.paged = true);
+    pages(&fake);
+
+    // Posted before: only the fifth review says so.
+    let mut log = String::new();
+    post(&opts(&fake, &first), &mut log).await.unwrap();
+    assert!(
+        log.contains("already posted: https://example/review/5"),
+        "{log}"
+    );
+    let (n, c1, c2) = (serde_json::Value::Null, "comment:1", "comment:2");
+    let r = |i: i64| format!("review:{i}");
+    let t = "thread:1";
+    let want = [
+        serde_json::json!([true, n, true, n, true, n]),
+        serde_json::json!([true, c1, true, r(1), true, t]),
+        serde_json::json!([true, c2, true, r(2), false, t]),
+        serde_json::json!([false, c2, true, r(3), false, t]),
+        serde_json::json!([false, c2, true, r(4), false, t]),
+    ];
+    assert_eq!(pages(&fake), want);
+
+    // The viewer's pending review is on the sixth and last page.
+    fake.with(|s| s.pending_review = true);
     let (_d2, second) = finished_run("r2", "abc", Vec::new(), Some(open_threads(&fake)));
-    post(&opts(&fake, &second), &mut String::new())
-        .await
-        .unwrap();
-    fake.with(|s| {
-        assert_eq!(s.resolved.len(), 2, "{:?}", s.resolved);
-        assert_eq!(s.summaries().len(), 1);
-        assert_eq!(s.creates, 1);
-    });
+    let mut log = String::new();
+    post(&opts(&fake, &second), &mut log).await.unwrap();
+    assert!(log.contains("you have a pending review"), "{log}");
+    fake.with(|s| assert!(s.resolved.is_empty(), "{:?}", s.resolved));
+    pages(&fake);
+
+    let g = github(Some(&fake.github())).unwrap();
+    assert_eq!(list_threads(&g, "o/r", 7).await.unwrap().len(), 2);
+    assert_eq!(
+        pages(&fake),
+        [
+            serde_json::json!([false, n, false, n, true, n]),
+            serde_json::json!([false, n, false, n, true, t]),
+        ]
+    );
 }
 
 // The post's read fails while the run holds the summary: the hold is released all the same.
@@ -592,6 +787,7 @@ fn local_patches_cover_what_github_would() {
     let text: String = (1..=30).map(|i| format!("line {i}\n")).collect();
     write(dir, "old name.txt", &text);
     write(dir, "kept.txt", &text);
+    write(dir, "blank.txt", "one\n\nthree\n\nfive\n\nseven\n");
     git_t(dir, &["add", "."]);
     git_t(dir, &["commit", "-q", "-m", "base"]);
     git_t(dir, &["mv", "old name.txt", "new ä [1].txt"]);
@@ -600,9 +796,13 @@ fn local_patches_cover_what_github_would() {
     // A user's settings must not move the lines.
     git_t(dir, &["config", "diff.context", "9"]);
     git_t(dir, &["config", "diff.noprefix", "true"]);
+    git_t(dir, &["config", "diff.suppressBlankEmpty", "true"]);
+    // Blank context lines, and a change at the end of the file.
+    write(dir, "blank.txt", "one\n\nthree\n\nfive\n\nSEVEN\n\nnine\n");
     git_t(dir, &["add", "."]);
     git_t(dir, &["commit", "-q", "-m", "change"]);
     assert_eq!(lines_of(dir, "new ä [1].txt"), (7..=13).collect::<Vec<_>>());
     assert_eq!(lines_of(dir, "kept.txt"), (17..=23).collect::<Vec<_>>());
+    assert_eq!(lines_of(dir, "blank.txt"), (4..=9).collect::<Vec<_>>());
     assert!(local_patches(Some(dir), "HEAD~1", &"0".repeat(40), &["kept.txt"]).is_none());
 }

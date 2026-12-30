@@ -53,7 +53,7 @@ pub(crate) struct StatusFile {
     /// RFC 3339 with nanoseconds, as Go writes a time. Missing or null reads as Go's zero
     /// time; anything else that is not a time makes the whole file unreadable, as in Go.
     pub started: Option<String>,
-    /// The `pending` commit status is set.
+    /// No further attempt to set `pending` is needed: it is set, or a rate limit refused it.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub pending: bool,
     /// The run posted (or failed): the summary shows its outcome, not the checklist.

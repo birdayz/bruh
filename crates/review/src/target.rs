@@ -463,6 +463,8 @@ pub(crate) fn local_patches(
             .map(|p| format!(":(top,literal){p}"))
             .collect();
         let mut args = vec![
+            "-c",
+            "diff.suppressBlankEmpty=false",
             "diff",
             "--no-color",
             "--no-ext-diff",

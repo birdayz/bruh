@@ -1,13 +1,12 @@
 #!/usr/bin/env bash
-# Records GitHub's real responses to the reads bruh-review's GitHub client makes, and to the
-# commit status, into crates/review/tests/contract/. Run by hand, with network and a logged-in
+# Records GitHub's real responses to the reads bruh-review's GitHub client makes, into
+# crates/review/tests/contract/. Run by hand, with network and a logged-in
 # `gh`; never run by `cargo test`, which reads the recordings offline (src/tests/contract.rs).
 #
 #   crates/review/contract/record.sh owner/name pr
 #
-# It only reads, except for one commit status on the PR's head under the throwaway context
-# bruh/review-contract-probe, which nothing requires. The recordings of the client's writes
-# are made by hand: tests/contract/README.md.
+# It only reads (a test holds it to that). The recordings of the client's writes are made by
+# hand: tests/contract/README.md.
 # The GraphQL documents are the client's own strings (examples/dump-queries.rs), so a
 # changed query must be re-recorded: the contract tests compare them. BRUH_QUERIES names a
 # directory holding them instead, one file per name, where there is no Rust toolchain.
@@ -76,6 +75,10 @@ call "repos/$repo/pulls/$pr/files?per_page=100"
 fixture "$out/rest/get_files.json" "$live" '{"method":"GET","path":"/repos/{repo}/pulls/{pr}/files?per_page=100"}' \
     'map(select(.patch)) | sort_by(.patch | length) | .[:2]'
 
+call "repos/$repo/issues/$pr/comments?per_page=100"
+fixture "$out/rest/get_issue_comments.json" "$live" '{"method":"GET","path":"/repos/{repo}/issues/{pr}/comments?per_page=100"}' \
+    '.[:2]'
+
 # One per page, for the Link header GitHub paginates with.
 call "repos/$repo/pulls/$pr/files?per_page=1"
 fixture "$out/rest/get_files_paged.json" "$live (per_page=1, for the Link header)" \
@@ -109,11 +112,3 @@ gql comment_query comment_query "$(jq -n --arg id "$comment" '{id: $id}')"
 # (partial data, pullRequest null).
 gql error_undefined_field read_query "$vars" '.' "$(doc read_query | sed 's/isOutdated/isOutdated bogusField/')"
 gql error_not_found read_query "$(jq '.pr = 999999999' <<<"$vars")"
-
-# The one write: a commit status under a context that nothing requires.
-call "repos/$repo/pulls/$pr"
-head=$(jq -r .head.sha "$tmp/body")
-jq -n '{state: "success", context: "bruh/review-contract-probe", description: "contract fixture"}' >"$tmp/status"
-call -X POST "repos/$repo/statuses/$head" --input "$tmp/status"
-fixture "$out/rest/post_status.json" "$live (the PR head, context bruh/review-contract-probe)" \
-    '{"method":"POST","path":"/repos/{repo}/statuses/{sha}"}' '.creator |= {login, id, type}'

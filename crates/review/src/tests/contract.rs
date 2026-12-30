@@ -1,5 +1,5 @@
-//! Contract tests: GitHub's real responses (`tests/contract/`, recorded by
-//! `contract/record.sh`) against the client's deserializers and the fake GitHub.
+//! Contract tests: GitHub's real responses (`tests/contract/`, its README says how each
+//! was recorded) against the client's deserializers and the fake GitHub.
 //!
 //! - The client parses every recording and extracts what it relies on.
 //! - The fake answers every request in the shape GitHub does: the same keys at every
@@ -20,7 +20,7 @@ use crate::github::{
     GraphqlResponse, PrFile, READ_QUERY, ReadData, UPDATE_COMMENT_MUTATION, UpdatedComment,
     commentable, github, is_bruh_review, limited, next_page, rate_limited,
 };
-use crate::pr::{bruh_threads, is_summary};
+use crate::pr::{RestComment, bruh_threads, is_summary};
 use crate::testutil::*;
 use crate::{GRAPHQL_DOCUMENTS, Report};
 
@@ -66,6 +66,19 @@ fn rest_responses_parse() {
             f.filename
         );
     }
+    let comments: Vec<RestComment> = response("rest/get_issue_comments");
+    assert!(
+        !comments.is_empty()
+            && comments
+                .iter()
+                .all(|c| c.id > 0 && !c.body.is_empty() && c.html_url.contains("#issuecomment-")),
+        "{comments:?}"
+    );
+    let edited: RestComment = response("rest/patch_issue_comment");
+    assert!(
+        comments.iter().any(|c| c.id == edited.id) && edited.html_url.contains("#issuecomment-"),
+        "{edited:?}"
+    );
     assert_eq!(fixture("rest/post_status")["status"], 201);
     let s: CommitStatus = response("rest/post_status");
     assert!(
@@ -229,7 +242,7 @@ async fn graphql_errors_fail_a_post_and_write_nothing() {
         ),
     ] {
         let fake = FakeGitHub::start(FakeState {
-            replay: Some(fixture(name)["response"].clone()),
+            replay: Some(("", fixture(name)["response"].clone())),
             ..FakeState::default()
         })
         .await;
@@ -289,7 +302,7 @@ fn every_graphql_document_is_recorded() {
         assert_eq!(
             f["request"]["query"].as_str(),
             Some(*doc),
-            "{name} changed since it was recorded: run crates/review/contract/record.sh"
+            "{name} changed since it was recorded: see tests/contract/README.md#re-recording"
         );
     }
     // Every recording of a document is of its current text.
@@ -548,6 +561,37 @@ async fn fake_rest_answers_have_githubs_shape() {
         Keys::Subset,
         &["/filename", "/patch"],
     );
+    let comments: Value = g
+        .json(
+            reqwest::Method::GET,
+            "/repos/o/r/issues/7/comments?per_page=100",
+            None,
+        )
+        .await
+        .unwrap();
+    assert_shape(
+        "GET issue comments",
+        &comments,
+        &["rest/get_issue_comments"],
+        Keys::Subset,
+        &["/id", "/body", "/html_url"],
+    );
+    let summary = fake.with(|s| s.summaries()[0].0);
+    let patched: Value = g
+        .json(
+            reqwest::Method::PATCH,
+            &format!("/repos/o/r/issues/comments/{summary}"),
+            Some(&json!({"body": "x"})),
+        )
+        .await
+        .unwrap();
+    assert_shape(
+        "PATCH issue comment",
+        &patched,
+        &["rest/patch_issue_comment"],
+        Keys::Subset,
+        &["/id", "/html_url"],
+    );
     let status = json!({"state": "pending", "context": "bruh/review", "description": "d", "target_url": "https://example/comment/1"});
     let set: Value = g
         .json(
@@ -669,6 +713,41 @@ async fn fake_graphql_answers_have_githubs_shape() {
     );
 }
 
+// The recorder only reads: every `gh` goes through `call`, as a GraphQL query or a GET.
+#[test]
+fn the_recorder_only_reads() {
+    let script = include_str!("../../contract/record.sh");
+    let get = regex::Regex::new(r#"^call "repos/[^" ]*"$"#).unwrap();
+    let past_call = regex::Regex::new(r"(^|\$\(|[|;&]\s*)(gh|curl)\s").unwrap();
+    let mut recorded = 0;
+    for line in script
+        .lines()
+        .map(str::trim)
+        .filter(|l| !l.starts_with('#'))
+    {
+        if line.starts_with("call ") {
+            assert!(
+                line == r#"call graphql --input "$tmp/request""# || get.is_match(line),
+                "not a read: {line}"
+            );
+            recorded += 1;
+        }
+        let wrapper = line.starts_with(r#"gh api -i "$@""#);
+        assert!(
+            wrapper || !past_call.is_match(line),
+            "a request past `call`: {line}"
+        );
+        if let Some(args) = line.strip_prefix("gql ") {
+            let document = args.split_whitespace().nth(1).unwrap_or_default();
+            assert!(
+                ["read_query", "comment_query"].contains(&document),
+                "not a query: {line}"
+            );
+        }
+    }
+    assert!(recorded >= 3, "{recorded}");
+}
+
 // Every REST call the client makes is one the fake answers, so has a recording: the paths
 // in the client's source are among REST_CONTRACT's.
 #[test]
@@ -681,7 +760,7 @@ fn every_rest_call_is_in_the_contract() {
         .collect();
     found.sort();
     found.dedup();
-    assert_eq!(found.len(), 2, "{found:?}");
+    assert_eq!(found.len(), 4, "{found:?}");
     for path in found {
         // /repos/{repo}/pulls/{pr}/reviews/{} → /repos/o/r/pulls/7/reviews/1
         let concrete = path

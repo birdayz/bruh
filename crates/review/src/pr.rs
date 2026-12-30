@@ -1,6 +1,7 @@
 //! A pull request kept tidy (RFC 0023): one summary comment edited in place, a `bruh/review`
 //! commit status as the gate, bruh's open review threads as the live finding list, a review
-//! only for new inline findings, and nothing hidden.
+//! only for new inline findings, and nothing hidden. A rate limit can leave the status as it
+//! was, so the run's verdict, not the status, is authoritative.
 //!
 //! Only items carrying bruh's markers are edited, deleted or resolved: issue comments whose
 //! last line is the summary marker, and threads whose first comment carries a finding
@@ -201,6 +202,7 @@ pub(crate) async fn await_release(
         delay = (delay * 2).min(hold.poll * 4);
         let comment = read_comment(g, node).await?;
         if comment
+            .filter(|c| is_summary(&c.body))
             .and_then(|c| other_holder(&c.body, run, hold))
             .is_none()
         {
@@ -238,6 +240,14 @@ pub(crate) async fn await_summary(
     }
 }
 
+/// The comment a mutation says it wrote: without its id and URL it did not.
+fn written(comment: IssueComment) -> Result<Comment> {
+    if comment.node_id.is_empty() || comment.html_url.is_empty() {
+        return Err(Error::from("GitHub answered without the comment it wrote"));
+    }
+    Ok(comment.into())
+}
+
 /// Edits the comment `node`; `None` when it was deleted.
 pub(crate) async fn edit_comment(g: &Client, node: &str, body: &str) -> Result<Option<Comment>> {
     let vars = json!({"id": node, "body": body});
@@ -245,7 +255,7 @@ pub(crate) async fn edit_comment(g: &Client, node: &str, body: &str) -> Result<O
         .graphql::<UpdatedComment>(UPDATE_COMMENT_MUTATION, vars)
         .await
     {
-        Ok(d) => Ok(Some(d.update_issue_comment.issue_comment.into())),
+        Ok(d) => written(d.update_issue_comment.issue_comment).map(Some),
         Err(e) if e.is_not_found() => Ok(None),
         Err(e) => Err(e.into()),
     }
@@ -254,7 +264,7 @@ pub(crate) async fn edit_comment(g: &Client, node: &str, body: &str) -> Result<O
 pub(crate) async fn add_comment(g: &Client, subject: &str, body: &str) -> Result<Comment> {
     let vars = json!({"subject": subject, "body": body});
     let d: AddedComment = g.graphql(ADD_COMMENT_MUTATION, vars).await?;
-    Ok(d.add_comment.comment_edge.node.into())
+    written(d.add_comment.comment_edge.node)
 }
 
 /// Edits the summary `node`, or creates it on `subject` when there is none (or it was
@@ -1115,7 +1125,8 @@ fn held_back(t: &BruhThread, pending: bool) -> bool {
 }
 
 /// Replies `reply` in each thread and resolves it, both in one request; returns how many
-/// were resolved. Failures are reported and leave the thread for the next run; only a rate
+/// were resolved. The two succeed or fail on their own: a failed reply is reported even when
+/// the thread closed, and only an unresolved thread is left for the next run. Only a rate
 /// limit is fatal.
 async fn resolve_fixed(
     g: &Client,
@@ -1211,6 +1222,99 @@ async fn delete_duplicates(g: &Client, comments: &[IssueComment], keep: &str, ou
     }
 }
 
+/// An issue comment as REST answers it: failure cleanup only.
+#[derive(Deserialize, Default, Debug)]
+#[serde(default)]
+pub(crate) struct RestComment {
+    #[serde(deserialize_with = "nullable")]
+    pub id: i64,
+    #[serde(deserialize_with = "nullable")]
+    pub body: String,
+    #[serde(deserialize_with = "nullable")]
+    pub html_url: String,
+}
+
+fn held_by(body: &str, run: &str) -> bool {
+    holder(body).is_some_and(|(r, _)| r == run)
+}
+
+/// The summary of a failed run; `threads` is `None` when they could not be listed.
+fn failed_summary(
+    old: &str,
+    run: &str,
+    head: &str,
+    error: &str,
+    threads: Option<&[BruhThread]>,
+) -> String {
+    let lines = with_history(
+        history(old),
+        run,
+        history_line(run, &now_when(), head, "failed"),
+    );
+    let mut notes = vec![format!("The review failed: {}", one_line(error))];
+    if threads.is_none() {
+        notes.push("The open threads could not be listed.".into());
+    }
+    render_summary(&Ending {
+        heading: "failed".into(),
+        head,
+        report: None,
+        open: threads
+            .unwrap_or_default()
+            .iter()
+            .filter(|t| !t.resolved)
+            .collect(),
+        outside: Vec::new(),
+        notes,
+        history: lines,
+    })
+}
+
+/// Writes the failure into the summary `run` holds; its URL, or `None` when not ours.
+async fn release_failed(
+    g: &Client,
+    repo: &str,
+    pr: i64,
+    run: &str,
+    head: &str,
+    error: &str,
+) -> Result<Option<String>> {
+    let data = read_pull_request(g, repo, pr, Want::COMMENTS).await?;
+    let Some(summary) = summary_of(&data.comments).filter(|c| held_by(&c.body, run)) else {
+        return Ok(None);
+    };
+    let threads = list_threads(g, repo, pr).await.ok();
+    let body = failed_summary(&summary.body, run, head, error, threads.as_deref());
+    let done = put_summary(g, &data.id, Some(&summary.node_id), &body).await?;
+    Ok(Some(done.html_url))
+}
+
+/// [`release_failed`] through REST, which has its own quota.
+async fn release_failed_over_rest(
+    g: &Client,
+    repo: &str,
+    pr: i64,
+    run: &str,
+    head: &str,
+    error: &str,
+) -> Result<Option<String>> {
+    let comments: Vec<RestComment> = g
+        .get_all(&format!("/repos/{repo}/issues/{pr}/comments?per_page=100"))
+        .await?;
+    let summary = comments
+        .iter()
+        .filter(|c| is_summary(&c.body))
+        .min_by_key(|c| c.id)
+        .filter(|c| held_by(&c.body, run));
+    let Some(summary) = summary else {
+        return Ok(None);
+    };
+    let body = json!({"body": failed_summary(&summary.body, run, head, error, None)});
+    let path = format!("/repos/{repo}/issues/comments/{}", summary.id);
+    let done: RestComment = g.json(Method::PATCH, &path, Some(&body)).await?;
+    Ok(Some(done.html_url))
+}
+
 /// A run that failed after it took the summary: the status is `error`, the summary says
 /// what failed and lists the open threads, and the hold is released. Best effort.
 #[allow(clippy::too_many_arguments)]
@@ -1225,33 +1329,19 @@ async fn ended_badly(
     out: &mut String,
 ) {
     let result: Result<()> = async {
-        let data = read_pull_request(g, repo, pr, Want::COMMENTS).await?;
-        let Some(summary) =
-            summary_of(&data.comments).filter(|c| holder(&c.body).is_some_and(|(r, _)| r == run))
-        else {
+        let released = match release_failed(g, repo, pr, run, head, error).await {
+            Ok(url) => url,
+            // A spent GraphQL quota must not strand the hold.
+            Err(_) => release_failed_over_rest(g, repo, pr, run, head, error).await?,
+        };
+        let Some(url) = released else {
             return Ok(()); // not ours: nothing to release
         };
-        let threads = list_threads(g, repo, pr).await.unwrap_or_default();
-        let lines = with_history(
-            history(&summary.body),
-            run,
-            history_line(run, &now_when(), head, "failed"),
-        );
-        let body = render_summary(&Ending {
-            heading: "failed".into(),
-            head,
-            report: None,
-            open: threads.iter().filter(|t| !t.resolved).collect(),
-            outside: Vec::new(),
-            notes: vec![format!("The review failed: {}", one_line(error))],
-            history: lines,
-        });
-        let done = put_summary(g, &data.id, Some(&summary.node_id), &body).await?;
         if let Some(mut st) = status_file(dir) {
             st.done = true;
             write_json(&dir.join("status.json"), &st)?;
         }
-        set_status(g, repo, head, "error", "review failed", &done.html_url, out).await
+        set_status(g, repo, head, "error", "review failed", &url, out).await
     }
     .await;
     if let Err(e) = result {
