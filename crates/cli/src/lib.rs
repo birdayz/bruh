@@ -2406,9 +2406,10 @@ async fn finish_agent_work(
     let mut announced = false;
     loop {
         if !inbox.is_empty() {
-            pending_turn(agent, think).await?;
-            deadline = new_deadline();
-            announced = false;
+            if pending_turn(agent, think).await? {
+                deadline = new_deadline();
+                announced = false;
+            }
             continue;
         }
         let awaited = if deadline.is_some_and(|at| tokio::time::Instant::now() >= at) {
@@ -2477,6 +2478,112 @@ mod one_shot_wait_tests {
         fn open_journal(&self, _: &Path) -> Result<(Box<dyn SessionWriter>, Vec<SessionRecord>)> {
             unreachable!("no child agents")
         }
+    }
+
+    #[tokio::test]
+    async fn one_shot_exits_without_waiting_for_a_service_and_stops_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let args = serde_json::json!({
+            "command": "touch ready; exec sleep 60",
+            "background": true,
+            "service": true,
+        });
+        let script = serde_json::from_value(serde_json::json!({"steps": [
+            {"calls": [{"id": "server", "name": "bash", "args": args.to_string()}]},
+            {"text": "started"},
+        ]}))
+        .unwrap();
+        let tools = bruh_core::mock::tools();
+        let agents = bruh_agents::Agents::new(
+            Arc::new(NoChildren),
+            tools.clone(),
+            vec![],
+            bruh_agents::Limits::default(),
+        );
+        let mut agent = Agent::new(
+            Arc::new(Mock::new(script)),
+            tools,
+            ToolCtx {
+                cwd: dir.path().into(),
+            },
+        );
+        agent.set_local_scratchpad_enabled(false);
+        prompt_turn(&mut agent, "Start a service", false, false)
+            .await
+            .unwrap();
+        tokio::time::timeout(Duration::from_secs(10), async {
+            while !dir.path().join("ready").exists() {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("the service did not start");
+        assert!(agent.inbox().is_empty(), "service activity woke the agent");
+        tokio::time::timeout(
+            Duration::from_secs(2),
+            finish_agent_work(&mut agent, &agents, false, None),
+        )
+        .await
+        .expect("the service blocked one-shot exit")
+        .unwrap();
+        assert_eq!(agent.tasks().running(), 1);
+        assert_eq!(agent.tasks().entries()[0]["args"], args);
+        assert_eq!(agent.tasks().active_process_count(), 1);
+
+        agent
+            .tasks()
+            .interrupt_and_shutdown(bruh_core::process::GRACE)
+            .await;
+        assert_eq!(agent.tasks().running(), 0);
+        assert_eq!(agent.tasks().active_process_count(), 0);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn settlement_only_wakeups_do_not_extend_the_background_wait() {
+        let dir = tempfile::tempdir().unwrap();
+        let script = serde_json::from_str(r#"{"steps":[{"text":"started"}]}"#).unwrap();
+        let tools = bruh_core::mock::tools();
+        let agents = bruh_agents::Agents::new(
+            Arc::new(NoChildren),
+            tools.clone(),
+            vec![],
+            bruh_agents::Limits::default(),
+        );
+        let mut agent = Agent::new(
+            Arc::new(Mock::new(script)),
+            tools,
+            ToolCtx {
+                cwd: dir.path().into(),
+            },
+        );
+        agent.set_local_scratchpad_enabled(false);
+        prompt_turn(&mut agent, "Build it", false, false)
+            .await
+            .unwrap();
+        agent.tasks().spawn("build", "{}", std::future::pending());
+
+        let inbox = agent.inbox();
+        let start = tokio::time::Instant::now();
+        let producer = tokio::spawn(async move {
+            for secs in [3, 6] {
+                tokio::time::sleep_until(start + Duration::from_secs(secs)).await;
+                // Like a nested Bash start acknowledgement, this control wakes
+                // the idle driver to settle facts without asking the model.
+                inbox.push_control(bruh_core::plugin::PluginControl::new(vec![], false, ""));
+                assert!(!inbox.is_empty(), "the control did not queue");
+            }
+        });
+        tokio::time::timeout(
+            Duration::from_secs(9),
+            finish_agent_work(&mut agent, &agents, false, Some(8)),
+        )
+        .await
+        .expect("settlement-only wakeups extended the one-shot wait")
+        .unwrap();
+        producer.await.unwrap();
+        assert!(agent.inbox().is_empty(), "the controls were not drained");
+        assert!(start.elapsed() >= Duration::from_secs(8));
+        assert_eq!(agent.tasks().awaited(), 1, "the job is still unfinished");
     }
 
     #[tokio::test(start_paused = true)]

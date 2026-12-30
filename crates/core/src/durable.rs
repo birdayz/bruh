@@ -76,8 +76,8 @@ pub enum Fact {
     /// a later turn, once that task is no longer outstanding. Written after
     /// that turn ended; cleared by `Replied`.
     RequestHeld { id: String, task: String },
-    /// A background task was handed a receipt. Committed in the same batch as
-    /// the result that names it, so a journaled receipt always has its task.
+    /// A supervised nested job is reserved before launch. Other tasks are
+    /// recorded with the receipt, so a journaled receipt always has its task.
     TaskStarted(StartedTask),
     /// The completion notices of these tasks were accepted into history.
     TaskNotified { ids: Vec<String> },
@@ -98,9 +98,18 @@ pub struct StartedTask {
     /// The agent's tool call that started it; none for work a script started.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub call: Option<String>,
+    /// A supervised nested command's independent spool key.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub nested_job: Option<String>,
     /// The journal that wrote this fact. A fork copies its source's history,
     /// and with it these facts: they are not the fork's tasks.
     pub journal: String,
+}
+
+impl StartedTask {
+    pub(crate) fn spool_dirs(&self) -> Vec<String> {
+        crate::spool::job_spools(self.call.as_deref(), self.nested_job.as_deref())
+    }
 }
 
 /// A recorded background task that was not settled.

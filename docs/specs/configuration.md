@@ -135,9 +135,12 @@ or policy. Overrides use the same sub-structs as the section they override.
 The already published `tui.theme` and `tui.colors` paths are retained for
 compatibility even though only full-screen terminals use them. New mode-only
 settings belong in a mode-specific block.
-`script.execution.foreground.wall_time_ms` caps foreground
-invocations with an explicit `timeout_ms`. `script.execution.background.wall_time_ms`
-caps background work, including invocations that may move there automatically;
+`script.execution.foreground.wall_time_ms` is the foreground default, not a
+ceiling on a request for more time. `script.execution.background.wall_time_ms`
+is the task maximum (also the background default). Both default to 24 h.
+A foreground script without `timeout_ms` gets the smaller of the two; an explicit
+positive `timeout_ms` replaces the default up to the maximum. A handoff never
+resets the clock. These paths preserve existing configuration files;
 the other script limits are shared. `tools.read.max_bytes` belongs to `read`,
 and `tools.one_shot.background_wait_secs` applies only to one-shot runs.
 `retry.backoff.initial_ms` and `retry.backoff.max_ms` configure local exponential

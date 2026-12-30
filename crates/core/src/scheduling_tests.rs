@@ -740,42 +740,112 @@ async fn foreground_work_outliving_its_wait_moves_to_the_background_without_stop
 }
 
 #[tokio::test]
-async fn a_coordinator_outliving_its_wait_moves_to_the_background_too() {
-    let (_inbox, tasks, batch) = setup(1);
+async fn human_handoff_respects_the_next_input_slice() {
+    for by_bytes in [false, true] {
+        let inbox = Inbox::new();
+        if by_bytes {
+            feedback(&inbox, &"x".repeat(crate::inbox::MAX_DRAIN_BYTES));
+        } else {
+            for _ in 0..crate::inbox::MAX_DRAIN_ENTRIES {
+                feedback(&inbox, "feedback");
+            }
+        }
+        inbox.push_user("question");
+        let ready = inbox.wait_for_human();
+        tokio::pin!(ready);
+        assert!(ready.as_mut().now_or_never().is_none());
+        assert!(!inbox.drain().is_empty());
+        assert!(ready.now_or_never().is_some());
+        assert_eq!(inbox.pending_users(), ["question"]);
+    }
+}
+
+#[tokio::test]
+async fn only_eligible_human_input_hands_off_an_interactive_coordinator() {
+    for mode in ["queued", "new", "prepared", "blocked", "inline"] {
+        let (inbox, tasks, batch) = setup(1);
+        let (finish_tx, finish_rx) = oneshot::channel::<()>();
+        let (handoff, handed_off) = tokio::sync::watch::channel(false);
+        let out = ToolOut::coordinate(
+            tokio::time::Instant::now(),
+            false,
+            mode != "inline",
+            None,
+            handoff,
+            async move {
+                finish_rx.await.unwrap();
+                Done::ok("ran")
+            },
+        );
+        if mode == "queued" {
+            inbox.push_user("question");
+        }
+        let waiting = batch.resolve("script", "{}", out);
+        tokio::pin!(waiting);
+        if mode != "queued" {
+            feedback(&inbox, "note");
+            assert!(waiting.as_mut().now_or_never().is_none());
+            if mode == "blocked" {
+                inbox.push_action(crate::action::Action::Effort(None));
+            }
+            if mode == "prepared" {
+                inbox.push_plugin(crate::plugin::PluginInput::new("question", Vec::new()));
+            } else {
+                inbox.push_user("question");
+            }
+        }
+        if matches!(mode, "blocked" | "inline") {
+            assert!(waiting.as_mut().now_or_never().is_none());
+            finish_tx.send(()).unwrap();
+            assert_eq!(waiting.await.text, "ran");
+            assert!(!*handed_off.borrow());
+        } else {
+            let done = tokio::time::timeout(Duration::from_secs(2), waiting)
+                .await
+                .unwrap();
+            let id = receipt(
+                &tasks,
+                &done,
+                "human input arrived; work continues in the background",
+            );
+            assert!(*handed_off.borrow());
+            assert_eq!(tasks.running(), 1);
+            finish_tx.send(()).unwrap();
+            finished(&tasks, id).await;
+            assert_eq!(tasks.collect_now(id).text, "ran");
+        }
+        assert!(inbox.pending_users().iter().any(|text| text == "question"));
+    }
+}
+
+#[tokio::test]
+async fn an_inline_result_wins_when_human_input_is_also_ready() {
+    let (inbox, tasks, batch) = setup(1);
     let (finish_tx, finish_rx) = oneshot::channel::<()>();
-    let out = batch
-        .resolve(
-            "script",
-            "{}",
-            ToolOut::coordinate(
-                tokio::time::Instant::now(),
-                false,
-                Some(Duration::from_millis(50)),
-                None,
-                tokio::sync::watch::channel(false).0,
-                async move {
-                    finish_rx.await.unwrap();
-                    Done::ok("ran")
-                },
-            ),
-        )
-        .await;
-    let value: serde_json::Value = serde_json::from_str(&out.text).unwrap();
-    assert!(
-        value["reason"]
-            .as_str()
-            .unwrap()
-            .contains("moved to the background"),
-        "{}",
-        out.text
+    let (handoff, handed_off) = tokio::sync::watch::channel(false);
+    let out = ToolOut::coordinate(
+        tokio::time::Instant::now(),
+        false,
+        true,
+        None,
+        handoff,
+        async move {
+            finish_rx.await.unwrap();
+            Done::ok("ran")
+        },
     );
-    let id = tasks
-        .parse_public_id(value["future_id"].as_str().unwrap())
-        .unwrap();
-    drop(batch);
+    let waiting = batch.resolve("script", "{}", out);
+    tokio::pin!(waiting);
+    assert!(waiting.as_mut().now_or_never().is_none());
+
     finish_tx.send(()).unwrap();
-    finished(&tasks, id).await;
-    assert_eq!(tasks.collect_now(id).text, "ran");
+    finished(&tasks, 1).await;
+    inbox.push_user("question");
+    assert!(inbox.wait_for_human().now_or_never().is_some());
+
+    assert_eq!(waiting.now_or_never().expect("result is ready").text, "ran");
+    assert!(!*handed_off.borrow());
+    assert_eq!(inbox.pending_users(), ["question"]);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -804,7 +874,7 @@ async fn cancellation_during_result_preparation_releases_a_taken_handoff() {
     let ToolOut::Deferred(work) = ToolOut::coordinate(
         tokio::time::Instant::now(),
         true,
-        None,
+        false,
         Some(Ending::new(handoffs.clone())),
         tokio::sync::watch::channel(false).0,
         async move {
@@ -988,7 +1058,7 @@ async fn a_coordinator_with_its_own_deadline_is_waited_for() {
             ToolOut::coordinate(
                 tokio::time::Instant::now(),
                 false,
-                None,
+                true,
                 None,
                 tokio::sync::watch::channel(false).0,
                 async {

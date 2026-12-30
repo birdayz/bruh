@@ -57,6 +57,8 @@ struct Args {
     #[serde(default)]
     background: bool,
     #[serde(default)]
+    service: bool,
+    #[serde(default)]
     detach: bool,
     #[serde(default)]
     sudo: bool,
@@ -344,7 +346,8 @@ impl Bash {
             parameters: {
                 let mut properties = serde_json::json!({
                     "command": { "type": "string", "description": "Shell command to run." },
-                    "timeout_ms": { "type": "integer", "description": "When to stop the command, in milliseconds. Omitted, there is no command deadline: the call waits 2 minutes, and a command still running then keeps running as a background task (the call returns its receipt). Given, the command is stopped at that time and its output so far returned. A command that exits while something it started (a server, a daemon) still holds its output returns at once and leaves that running." }
+                    "timeout_ms": { "type": "integer", "description": "When to stop the command, in milliseconds. Omitted, there is no command deadline. A script awaits the result; a direct tool call hands back a background receipt after 2 minutes. Given, the command is stopped at that time and its output so far returned. A command that exits while something it started (a server, a daemon) still holds its output returns at once and leaves that running." },
+                    "service": { "type": "boolean", "description": "Local Unix only. Run a session-owned service in the foreground of its shell. Requires background: true; incompatible with detach or sudo. The service is inspectable and cancellable, but one-shot runs do not wait for it to exit." }
                 });
                 if cfg!(unix) {
                     properties["detach"] = serde_json::json!({
@@ -381,8 +384,8 @@ impl Tool for Bash {
         Some(self)
     }
 
-    /// A local command runs under a supervisor that outlives bruh and is
-    /// reattached by call id ([`crate::spool`]). A computer-scoped wrapper
+    /// A supervised local command with a durable spool can be reattached by
+    /// direct call id or, on Linux, nested job key ([`crate::spool`]). A wrapper
     /// that routes the call elsewhere does not forward this.
     fn effect(&self) -> crate::tool::Effect {
         if cfg!(unix) {
@@ -398,6 +401,11 @@ impl Tool for Bash {
             Err(e) => return ToolOut::err(format!("bad arguments: {e}")),
         };
 
+        if args.service && (!args.background || args.detach || args.sudo) {
+            return ToolOut::err(
+                "service requires background: true and cannot be combined with detach or sudo",
+            );
+        }
         if args.detach {
             if !cfg!(unix) {
                 return ToolOut::err("detached launch is only supported on Unix");
@@ -470,11 +478,10 @@ impl Tool for Bash {
             // theirs only ever says "cut off".
             let supervised = cfg!(unix) && !detach && elevation.is_none();
             //
-            // Not the call's spool for a background command: the call's result
-            // is its receipt, and once that is journaled the call's spool is
-            // collected while the command still runs. The task has a spool of
-            // its own, keyed by the call, which a restart reattaches by
-            // running the call again (docs/specs/lifecycle.md).
+            // A direct background task has its own spool keyed by the call:
+            // the call's spool is collected once its receipt is journaled.
+            // A nested job key selects the same spool in either wait mode
+            // (docs/specs/lifecycle.md).
             let spool = if background {
                 crate::spool::Spool::for_task(&journal)
             } else {
@@ -492,6 +499,9 @@ impl Tool for Bash {
                 Some(spool) if spool.durable() => spool.found(),
                 _ => crate::spool::Found::Fresh,
             };
+            if journal.reattach_only() && matches!(found, crate::spool::Found::Fresh) {
+                return Done::err("the command's spool is missing; the command was not restarted");
+            }
             let prepared = match (&found, &spool) {
                 (crate::spool::Found::Fresh, Some(spool)) => Some(spool.prepare()),
                 _ => None,
@@ -757,7 +767,7 @@ impl Tool for Bash {
             done.with_commits(git.commits).with_pushes(git.pushes)
         };
 
-        if args.background {
+        let mut out = if args.background {
             ToolOut::deferred(work)
         } else if args.sudo {
             // Native authentication is deliberately non-detachable.
@@ -766,7 +776,11 @@ impl Tool for Bash {
             ToolOut::foreground_yielding(work, foreground_wait())
         } else {
             ToolOut::foreground(work)
+        };
+        if let ToolOut::Deferred(pending) = &mut out {
+            pending.supervised = crate::spool::NESTED_RECOVERY && !detach && !withheld;
         }
+        out
     }
 }
 
@@ -2393,6 +2407,25 @@ mod tests {
         assert_eq!(out.text, "/from/user-shell:/bin");
     }
 
+    #[tokio::test]
+    async fn service_requires_owned_background_execution() {
+        let (_d, ctx) = fixture();
+        let bash = Bash::default();
+        for options in [
+            json!({}),
+            json!({ "background": false }),
+            json!({ "background": true, "detach": true }),
+            json!({ "background": true, "sudo": true }),
+        ] {
+            let mut args = options;
+            args["command"] = json!("touch ran");
+            args["service"] = json!(true);
+            let out = run(&bash, &ctx, args).await;
+            assert!(out.is_error && out.text.contains("service requires background: true"));
+        }
+        assert!(!ctx.cwd.join("ran").exists());
+    }
+
     #[cfg(unix)]
     #[tokio::test]
     async fn detach_rejects_options_that_imply_bruh_ownership() {
@@ -3779,10 +3812,10 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_call_with_no_call_id_does_not_use_the_journals_spool() {
+    async fn a_journal_without_a_call_id_or_job_key_uses_a_temporary_spool() {
         let (dir, ctx) = fixture();
         let journal = dir.path().join("session.jsonl");
-        // No call id: a temporary spool each time, never the journal's.
+        // A journal alone does not give the command a durable spool.
         let out = crate::process::Journal::new(Some(&journal))
             .enter(run(&Bash::default(), &ctx, json!({ "command": "echo hi" })))
             .await;
@@ -4206,9 +4239,9 @@ mod tests {
         eventually("the group survived", || !crate::process::group_exists(pgid)).await;
     }
 
-    /// A supervised command with a temporary spool (no session, or started by
-    /// a script) could never be reattached, so a suspend stops it rather than
-    /// leaving it orphaned. Process-wide state: run alone.
+    /// Without a journal, the command's temporary spool cannot be reattached,
+    /// so a suspend stops it rather than leaving it orphaned. Process-wide
+    /// state: run alone.
     #[tokio::test]
     async fn suspending_stops_a_command_with_a_temporary_spool() {
         const HELPER: &str = "BRUH_TEST_SUSPEND_TEMPORARY";

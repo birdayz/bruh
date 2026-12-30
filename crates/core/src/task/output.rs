@@ -229,6 +229,18 @@ impl Log {
     }
 }
 
+/// Keep the final `lines` lines without changing their terminators. A final
+/// newline ends the last line; it does not start another empty one.
+fn last_lines(text: &str, lines: usize) -> &str {
+    if lines == 0 {
+        return "";
+    }
+    let body = text.strip_suffix('\n').unwrap_or(text);
+    body.rmatch_indices('\n')
+        .nth(lines - 1)
+        .map_or(text, |(at, _)| &text[at + 1..])
+}
+
 /// One operation's output so far.
 pub struct Output {
     log: Mutex<Log>,
@@ -262,6 +274,41 @@ impl Output {
     /// What is kept from `from` on (an earlier read's `end`, or 0).
     pub fn read(&self, from: u64) -> Read {
         self.log.lock().unwrap().read(from)
+    }
+
+    /// The last `lines` retained lines, with a marker if the text reaches an
+    /// omitted middle. Never join fragments across that gap into one line.
+    pub(crate) fn tail(&self, lines: usize) -> String {
+        if lines == 0 {
+            return String::new();
+        }
+        let (mut head, tail, gap): (String, String, u64) = {
+            let log = self.log.lock().unwrap();
+            let head = log.head.iter().map(|chunk| chunk.text.as_str()).collect();
+            let tail = log.tail.iter().map(|chunk| chunk.text.as_str()).collect();
+            let head_end = log.head.last().map_or(0, Chunk::end);
+            let gap = log.tail.front().map_or(0, |chunk| chunk.offset - head_end);
+            (head, tail, gap)
+        };
+        if gap == 0 {
+            head.push_str(&tail);
+            return last_lines(&head, lines).to_owned();
+        }
+        let end = last_lines(&tail, lines);
+        if end.len() < tail.len() {
+            return end.to_owned();
+        }
+        let mut text = last_lines(
+            &head,
+            lines.saturating_sub(tail.split_terminator('\n').count()),
+        )
+        .to_owned();
+        if !text.is_empty() && !text.ends_with('\n') {
+            text.push('\n');
+        }
+        text.push_str(&format!("[... {gap} bytes of live output omitted ...]\n"));
+        text.push_str(&tail);
+        text
     }
 
     /// Changes whenever something is written, and when the operation ends.
@@ -416,6 +463,32 @@ mod tests {
         // A reader that fell behind into the gap resumes at what is kept.
         let resumed = output.read(HEAD as u64 + 10);
         assert_eq!(resumed.chunks[0].offset, gaps[0].1);
+    }
+
+    #[test]
+    fn tail_preserves_line_endings_and_order_across_chunks() {
+        let output = Output::new();
+        assert_eq!(output.tail(40), "");
+        output.push(Stream::Stdout, "skip\n猫");
+        output.push(Stream::Stderr, "é\r\n\n");
+        assert_eq!(output.tail(2), "猫é\r\n\n");
+        assert_eq!(output.tail(1), "\n");
+        output.push(Stream::Stdout, "終");
+        assert_eq!(output.tail(1), "終");
+    }
+
+    #[test]
+    fn tail_marks_a_gap_without_joining_line_fragments_or_splitting_utf8() {
+        let output = Output::new();
+        let head = "α".repeat(HEAD / 2);
+        output.push(Stream::Stdout, &head);
+        output.push(Stream::Stdout, &"é".repeat(TAIL / 2));
+        output.push(Stream::Stdout, "\n終!");
+        let retained_tail = "é".repeat(TAIL / 2 - 3) + "\n終!";
+        let gap = "[... 6 bytes of live output omitted ...]\n";
+        assert_eq!(output.tail(1), "終!");
+        assert_eq!(output.tail(2), gap.to_owned() + &retained_tail);
+        assert_eq!(output.tail(3), head + "\n" + gap + &retained_tail);
     }
 
     #[test]

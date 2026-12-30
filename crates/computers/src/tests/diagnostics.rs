@@ -50,6 +50,23 @@ impl Computer for FailingComputer {
 }
 
 #[tokio::test]
+async fn remote_bash_rejects_a_service_without_running_it() {
+    let ctx = ToolCtx {
+        cwd: "/remote".into(),
+    };
+    let ToolOut::Done(out) = remote_bash(
+        json!({ "command": "true", "background": true, "service": true }),
+        &ctx,
+        Arc::new(FailingComputer(FailurePoint::Exec)),
+    )
+    .await
+    else {
+        panic!("a remote service must not start");
+    };
+    assert!(out.is_error && out.text.contains("only supported on the local computer"));
+}
+
+#[tokio::test]
 async fn remote_bash_failure_stays_model_safe_when_background_work_is_collected() {
     let ctx = ToolCtx {
         cwd: "/remote".into(),

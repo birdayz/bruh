@@ -21,11 +21,11 @@
 //! groups still listed (`SIGTERM`, then `SIGKILL` after [`GRACE`]). On a normal
 //! exit the list is already empty. See `docs/specs/lifecycle.md`.
 //!
-//! A group can also be *detached* (RFC 0035): a `bash` command run under the
-//! supervisor in [`crate::spool`] with a durable spool (beside a session
-//! journal, named by a call of the agent) keeps running when bruh goes away and
-//! is reattached by call id. One with a temporary spool (no session, or a
-//! command a script started) is an ordinary group. A detached group is owned like any other — a stop, a
+//! A group can also be *detached* (RFC 0035): a supervised `bash` command
+//! with a durable [`crate::spool`] beside a session journal can be reattached
+//! by its direct call id or, on Linux, its nested job key. The key covers both
+//! awaited and background jobs. A temporary spool leaves the group attached.
+//! A detached group is owned like any other — a stop, a
 //! cancelled task, a closed session, a one-shot exit and a crash (the reaper)
 //! all kill it — with one exception that makes it survive: once
 //! [`suspend_detached`] has been called (a host handing its work to the next
@@ -53,6 +53,7 @@ const POLL: Duration = Duration::from_millis(20);
 tokio::task_local! {
     static SCOPE: Scope;
     static JOURNAL: Journal;
+    static REATTACHED: std::cell::RefCell<Option<Group>>;
 }
 
 /// The environment variable naming the journal of the agent whose tool started
@@ -100,6 +101,8 @@ pub struct Journal {
     /// made itself: a call a script makes is part of the script's call, and
     /// sharing its id would make two commands one.
     call: Option<Arc<str>>,
+    nested_job: Option<Arc<str>>,
+    reattach_only: bool,
     /// The agent invocation whose result this work's outcome reaches: the
     /// call itself, or the script whose host call this is. Unlike `call` it
     /// is kept for a script's calls, which can settle tasks (see `task`).
@@ -112,6 +115,8 @@ impl Journal {
             path: path.map(Arc::from),
             scratchpad: None,
             call: None,
+            nested_job: None,
+            reattach_only: false,
             result_gate: None,
         }
     }
@@ -135,6 +140,26 @@ impl Journal {
 
     pub(crate) fn result_gate(&self) -> Option<&ResultGate> {
         self.result_gate.as_ref()
+    }
+
+    /// Give a nested command its own spool identity, keeping the result gate.
+    pub(crate) fn with_nested_job(mut self, job: &str) -> Self {
+        self.call = None;
+        self.nested_job = Some(Arc::from(job));
+        self
+    }
+
+    pub(crate) fn nested_job(&self) -> Option<&str> {
+        self.nested_job.as_deref()
+    }
+
+    pub(crate) fn reattaching(mut self) -> Self {
+        self.reattach_only = true;
+        self
+    }
+
+    pub(crate) fn reattach_only(&self) -> bool {
+        self.reattach_only
     }
 
     /// The agent's tool call this work belongs to, if it is one.
@@ -580,7 +605,26 @@ impl Group {
     /// with a temporary spool is adopted as an ordinary group ([`Group::adopt`]):
     /// nothing could reattach it.
     pub fn adopt_detached(pid: Option<u32>) -> Group {
+        if let Ok(Some(group)) = REATTACHED.try_with(|slot| slot.take()) {
+            if group.pgid == pid.and_then(|pid| i32::try_from(pid).ok()) {
+                return group;
+            }
+            // The supervisor exited between replay and reading the spool.
+            group.release();
+        }
         Self::adopt_with(pid, &Scope::current(), true)
+    }
+
+    /// Take ownership synchronously, before publishing a restored handle.
+    /// Even if cancelled before its first poll, the watcher owns the group.
+    /// The Bash executor takes the guard when it rechecks the spool.
+    pub(crate) fn watching<F: Future>(
+        scope: &Scope,
+        supervisor: Option<u32>,
+        work: F,
+    ) -> impl Future<Output = F::Output> + use<F> {
+        let group = supervisor.map(|pid| Self::adopt_with(Some(pid), scope, true));
+        REATTACHED.scope(std::cell::RefCell::new(group), work)
     }
 
     fn adopt_with(pid: Option<u32>, scope: &Scope, detached: bool) -> Group {

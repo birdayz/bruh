@@ -49,14 +49,13 @@ fn invocation(registry: &Registry) -> Invocation {
         journal: crate::process::Journal::default(),
         handoffs: None,
         progress: None,
-        background: false,
+        background: None,
         calls: Default::default(),
     }
 }
 fn host(invocation: Invocation) -> InvocationHost {
     InvocationHost {
         invocation,
-        foreground_handoff: None,
         // No coordinator task sends on it: its nested calls stay foreground.
         handoff: tokio::sync::watch::channel(false).1,
         collected: Arc::new(Mutex::new(Collected::default())),
@@ -65,6 +64,27 @@ fn host(invocation: Invocation) -> InvocationHost {
         changes: Mutex::default(),
     }
 }
+#[test]
+fn only_the_runtime_can_advertise_background_execution() {
+    let registry = Registry::new();
+    let echo = Arc::new(Echo(Default::default()));
+    let mut external = definition("external");
+    external.parameters["properties"]["background"] = json!({"type":"boolean"});
+    external.parameters["x-bruh-background"] = json!(true);
+    registry.register(echo.clone(), external).unwrap();
+    let mut job = definition("job");
+    job.asyncness = Async::Sometimes;
+    registry.register(echo, job).unwrap();
+    let ops = host(invocation(&registry)).operations();
+    let get = |name| &ops.iter().find(|op| op.name == name).unwrap().input_schema;
+    assert!(get("external").get("x-bruh-background").is_none());
+    assert_eq!(
+        get("external")["properties"]["background"]["type"],
+        "boolean"
+    );
+    assert_eq!(get("job")["x-bruh-background"], true);
+}
+
 #[test]
 fn host_exposes_only_invocation_captured_scratch() {
     let registry = Registry::new();
@@ -429,12 +449,12 @@ async fn run_collection_program(invocation: &Invocation, args: Value) -> Value {
 }
 
 #[tokio::test(start_paused = true)]
-async fn bounded_collect_uses_remaining_foreground_window_and_preserves_original_task() {
+async fn bounded_collect_honours_the_requested_interval_and_preserves_original_task() {
     use std::time::Duration;
     let invocation = collection_program();
     let tasks = &invocation.tasks;
     let id = tasks.spawn("build", "{}", async {
-        tokio::time::sleep(Duration::from_secs(130)).await;
+        tokio::time::sleep(Duration::from_secs(240)).await;
         Done::json(json!({"built":true}))
     });
     let handle = tasks.public_id(id);
@@ -443,22 +463,15 @@ async fn bounded_collect_uses_remaining_foreground_window_and_preserves_original
         &invocation,
         json!({
             "prework_secs": 80,
-            "collect": {"action":"collect", "id": handle, "wait_ms":300000},
+            "collect": {"action":"collect", "id": handle, "wait_ms":150000},
         }),
     )
     .await;
-    assert!(started.elapsed() < crate::tool::FOREGROUND_WAIT, "{reply}");
-    assert!(started.elapsed() >= crate::tool::FOREGROUND_WAIT - COLLECT_RETURN_MARGIN);
+    assert!(started.elapsed() >= Duration::from_secs(230), "{reply}");
     assert!(reply.get("future_id").is_none(), "{reply}");
     assert_eq!(reply["result"]["id"], handle);
     assert_eq!(reply["result"]["ready"], false);
-    assert_eq!(reply["result"]["reason"], "foreground_window");
-    assert!(
-        reply["result"]["hint"]
-            .as_str()
-            .unwrap()
-            .contains("completion notice")
-    );
+    assert!(reply["result"].get("reason").is_none());
     assert_eq!(tasks.entries().len(), 1, "collector became a task: {reply}");
 
     let mut changes = tasks.subscribe_changes();
@@ -477,15 +490,15 @@ async fn bounded_collect_uses_remaining_foreground_window_and_preserves_original
 }
 
 #[tokio::test(start_paused = true)]
-async fn only_long_bounded_collects_inside_the_automatic_window_are_shortened() {
+async fn observations_never_hand_off_on_elapsed_time() {
     use std::time::Duration;
     for (mode, prework_secs, build_secs, limit, promotes) in [
         ("short", 80, 130, Some(10000), false),
         ("ready", 80, 90, Some(300000), false),
         ("explicit-deadline", 80, 130, Some(300000), false),
         ("explicit-background", 80, 130, Some(300000), true),
-        ("after-handoff", 125, 130, Some(300000), true),
-        ("unbounded", 80, 130, None, true),
+        ("late", 125, 130, Some(300000), false),
+        ("unbounded", 80, 130, None, false),
     ] {
         let invocation = collection_program();
         let tasks = &invocation.tasks;
@@ -742,6 +755,73 @@ async fn background_work_does_not_block_edit_read_or_controls_and_remains_cancel
         .await
         .expect("background work must not exclude later calls or lose cancellation ownership");
     }
+}
+
+#[tokio::test]
+async fn a_handed_off_continuation_loses_foreground_authority_and_progress() {
+    #[derive(Default)]
+    struct Extension {
+        entered: tokio::sync::Notify,
+        release: tokio::sync::Notify,
+        calls: Mutex<Vec<bool>>,
+    }
+    #[async_trait]
+    impl Host for Extension {
+        fn operations(&self) -> Vec<Operation> {
+            vec![Operation {
+                name: "echo".into(),
+                input_schema: definition("echo").parameters,
+                ..Operation::default()
+            }]
+        }
+        async fn call(&self, _: &str, args: Value) -> Result<Value, String> {
+            self.calls
+                .lock()
+                .unwrap()
+                .push(current_call().unwrap().foreground);
+            if args["value"] == 1 {
+                self.entered.notify_one();
+                self.release.notified().await;
+            }
+            Ok(args)
+        }
+    }
+    let registry = Registry::new();
+    let mut def = definition("script");
+    def.asyncness = Async::Sometimes;
+    registry.register(Arc::new(Program), def).unwrap();
+    let mut invocation = invocation(&registry);
+    let extension = Arc::new(Extension::default());
+    invocation.extension_operations = extension.operations();
+    invocation.extension = Some(extension.clone());
+    let (progress, mut events) = crate::event::channel();
+    invocation.progress = Some(progress);
+    let batch =
+        crate::scheduling::Batch::new(1, invocation.inbox.clone(), invocation.tasks.clone());
+    let args = r#"{"value":1}"#;
+    let out = invocation.admit("script", args, false).await;
+    tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        let (receipt, ()) = tokio::join!(batch.resolve("script", args, out), async {
+            assert!(matches!(
+                events.recv().await,
+                Some(crate::event::Event::NestedCall { .. })
+            ));
+            extension.entered.notified().await;
+            invocation.inbox.push_user("check progress");
+        });
+        let receipt: Value = serde_json::from_str(&receipt.text).unwrap();
+        let id = invocation
+            .tasks
+            .parse_public_id(receipt["future_id"].as_str().unwrap())
+            .unwrap();
+        extension.release.notify_one();
+        let result = invocation.tasks.wait_result(id).await;
+        assert!(!result.is_error, "{}", result.text);
+        assert_eq!(*extension.calls.lock().unwrap(), [true, false]);
+        assert!(events.try_recv().is_err());
+    })
+    .await
+    .unwrap();
 }
 
 struct InvalidOutput;
@@ -1893,8 +1973,14 @@ async fn a_scripts_commands_are_told_the_calling_agents_journal() {
     ) {
         return;
     }
-    let journal = std::env::temp_dir().join("script-agent.jsonl");
-    let told = told_in_a_script(crate::process::Journal::new(Some(&journal))).await;
+    let dir = tempfile::tempdir().unwrap();
+    let journal = dir.path().join("script-agent.jsonl");
+    let told = tokio::time::timeout(
+        std::time::Duration::from_secs(30),
+        told_in_a_script(crate::process::Journal::new(Some(&journal))),
+    )
+    .await
+    .expect("environment propagation must not require a settlement writer");
     let journal = journal.to_str().unwrap();
     // A replaced environment is exactly what the script asked for.
     assert_eq!(told, [journal, journal, journal, "unset"]);
@@ -3455,7 +3541,7 @@ async fn the_call_log_records_streaming_children_as_they_exited_or_started_and_a
 
 /// A leaf that runs until released, like a server or `tail -f`.
 struct Serve {
-    started: Arc<AtomicUsize>,
+    started: Arc<tokio::sync::Semaphore>,
     release: Arc<tokio::sync::Semaphore>,
 }
 #[async_trait]
@@ -3468,7 +3554,7 @@ impl Tool for Serve {
             if quick {
                 return Done::ok("quick");
             }
-            started.fetch_add(1, Ordering::SeqCst);
+            started.add_permits(1);
             release.acquire().await.unwrap().forget();
             Done::ok("served")
         })
@@ -3498,7 +3584,7 @@ impl Tool for AwaitServe {
 #[tokio::test]
 async fn nested_calls_of_background_scripts_do_not_starve_later_foreground_calls() {
     let registry = Registry::new();
-    let started = Arc::new(AtomicUsize::new(0));
+    let started = Arc::new(tokio::sync::Semaphore::new(0));
     let release = Arc::new(tokio::sync::Semaphore::new(0));
     registry
         .register(
@@ -3522,9 +3608,11 @@ async fn nested_calls_of_background_scripts_do_not_starve_later_foreground_calls
         assert!(receipt.text.contains("future_id"), "{}", receipt.text);
     }
     tokio::time::timeout(std::time::Duration::from_secs(2), async {
-        while started.load(Ordering::SeqCst) < crate::task::MAX_RUNNING {
-            tokio::task::yield_now().await;
-        }
+        started
+            .acquire_many(crate::task::MAX_RUNNING as u32)
+            .await
+            .unwrap()
+            .forget();
     })
     .await
     .expect("the background scripts' nested calls did not start");
@@ -3543,13 +3631,13 @@ async fn nested_calls_of_background_scripts_do_not_starve_later_foreground_calls
 }
 
 /// Issue #129 through a real handoff: scripts awaiting endless commands are
-/// handed off after their foreground wait while those commands run; the
+/// handed off on human input while those commands run; the
 /// commands give their foreground permits back, so a later script's nested
 /// call still runs.
 #[tokio::test(start_paused = true)]
 async fn nested_calls_running_when_their_script_is_handed_off_free_the_foreground_pool() {
     let registry = Registry::new();
-    let started = Arc::new(AtomicUsize::new(0));
+    let started = Arc::new(tokio::sync::Semaphore::new(0));
     let release = Arc::new(tokio::sync::Semaphore::new(0));
     registry
         .register(
@@ -3577,16 +3665,27 @@ async fn nested_calls_running_when_their_script_is_handed_off_free_the_foregroun
             batch.resolve("script", args, out).await
         }
     });
-    // Each waits out its foreground wait (virtual time) and is handed off.
-    let receipts = futures_util::future::join_all(scripts).await;
+    let input = async {
+        started
+            .acquire_many(crate::task::MAX_RUNNING as u32)
+            .await
+            .unwrap()
+            .forget();
+        invocation.inbox.push_user("check on progress");
+    };
+    let (receipts, ()) = tokio::time::timeout(std::time::Duration::from_secs(30), async {
+        tokio::join!(futures_util::future::join_all(scripts), input)
+    })
+    .await
+    .expect("commands did not start or hand off");
+    assert_eq!(invocation.inbox.drain().len(), 1);
     for receipt in &receipts {
         assert!(
-            receipt.text.contains("moved to the background"),
+            receipt.text.contains("human input arrived"),
             "{}",
             receipt.text
         );
     }
-    assert_eq!(started.load(Ordering::SeqCst), crate::task::MAX_RUNNING);
     let batch =
         crate::scheduling::Batch::new(1, invocation.inbox.clone(), invocation.tasks.clone());
     let args = r#"{"value":0}"#;

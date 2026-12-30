@@ -86,6 +86,8 @@ pub struct Task {
     notified: bool,
     /// Foreground operations are owned here but do not become background UI.
     visible: bool,
+    /// A session-owned daemon is visible but is not finite one-shot work.
+    service: bool,
     observers: usize,
     /// Its completion marker was drained while it was observed: the last
     /// observer to go queues it again (see [`Tasks::take_notification`]).
@@ -112,6 +114,10 @@ pub struct Task {
 }
 
 impl Task {
+    fn spool_dirs(&self) -> Vec<String> {
+        crate::spool::job_spools(self.journal.call(), self.journal.nested_job())
+    }
+
     /// A one-line summary for `tasks list` and for the view.
     pub fn summary(&self) -> String {
         let age = crate::fmt::tool_duration(self.elapsed.unwrap_or_else(|| self.started.elapsed()));
@@ -294,7 +300,7 @@ impl Inner {
         let Some(task) = self.tasks.get_mut(&id) else {
             return;
         };
-        if !task.open_in_journal || !task.visible {
+        if !task.open_in_journal {
             return;
         }
         task.open_in_journal = false;
@@ -305,17 +311,53 @@ impl Inner {
             .result_gate()
             .filter(|_| by.path().is_some() && by.path() == task.journal.path())
             .cloned();
-        let spools = task
-            .journal
-            .call()
-            .map(|call| crate::spool::task_spools(call).to_vec())
-            .unwrap_or_default();
+        let spools = task.spool_dirs();
         self.held.push(Held {
             task: handle.clone(),
             gate,
             fact: crate::durable::Fact::TaskSettled { ids: vec![handle] },
             spools,
         });
+    }
+}
+
+/// A command waiting for its start fact. Only a weak link to the task table
+/// goes into the inbox, which the table itself owns.
+pub(crate) struct NestedStart {
+    id: u64,
+    table: std::sync::Weak<Mutex<Inner>>,
+    pub(crate) fact: crate::durable::StartedTask,
+}
+
+impl NestedStart {
+    pub(crate) fn pending(&self) -> bool {
+        self.table.upgrade().is_some_and(|table| {
+            let g = table.lock().unwrap();
+            g.tasks
+                .get(&self.id)
+                .is_some_and(|task| is_open(task.state))
+        })
+    }
+
+    /// Mark the start only from the journal's post-append hook. If the script
+    /// was cancelled during the append, queue settlement of the unused key.
+    pub(crate) fn confirm(&self) {
+        let Some(table) = self.table.upgrade() else {
+            return;
+        };
+        let mut g = table.lock().unwrap();
+        if let Some(task) = g.tasks.get_mut(&self.id).filter(|task| is_open(task.state)) {
+            task.open_in_journal = true;
+        } else {
+            g.held.push(Held {
+                task: self.fact.id.clone(),
+                gate: None,
+                fact: crate::durable::Fact::TaskSettled {
+                    ids: vec![self.fact.id.clone()],
+                },
+                spools: self.fact.spool_dirs(),
+            });
+        }
     }
 }
 
@@ -610,6 +652,14 @@ pub fn requests_named(ids: &[u64]) -> String {
     format!("{noun} {}", list.join(", "))
 }
 
+// Both a fresh bash admission and a restored task carry the original arguments.
+fn is_service(tool: &str, args: &str) -> bool {
+    tool == "bash"
+        && serde_json::from_str::<serde_json::Value>(args).is_ok_and(|args| {
+            args["service"].as_bool() == Some(true) && args["background"].as_bool() == Some(true)
+        })
+}
+
 /// Outstanding work, whether or not it has started.
 fn is_open(s: State) -> bool {
     matches!(s, State::Queued | State::Running)
@@ -624,6 +674,8 @@ enum Pool {
     /// A coordinator: it holds no execution permit. Its handoff to the
     /// background is signalled to the calls it awaits.
     Coordinator(tokio::sync::watch::Sender<bool>),
+    /// Replaying a supervisor starts no new execution.
+    Watcher,
     /// Foreground work. A handoff to the background gives its permit back.
     Foreground,
     /// Foreground work a coordinator awaits: it gives its permit back when
@@ -796,15 +848,15 @@ impl Tasks {
             .count()
     }
 
-    /// Background work the model may still hear back from: still open, or
-    /// finished with a completion notice not yet delivered. A one-shot run
+    /// Finite background work the model may still hear back from: still open,
+    /// or finished with a completion notice not yet delivered. A one-shot run
     /// waits while this is nonzero; counting undelivered notices too closes
     /// the gap between a task ending and its notice reaching the inbox.
     pub fn awaited(&self) -> usize {
         let g = self.inner.lock().unwrap();
         g.tasks
             .values()
-            .filter(|t| t.visible && (is_open(t.state) || Self::eligible(t)))
+            .filter(|t| t.visible && !t.service && (is_open(t.state) || Self::eligible(t)))
             .count()
     }
 
@@ -861,6 +913,48 @@ impl Tasks {
         )
     }
 
+    /// Reserve an unpublished nested operation. Its work waits for the
+    /// agent's acknowledgement before starting; no handle is exposed yet.
+    pub(crate) fn reserve_nested(
+        &self,
+        journal: crate::process::Journal,
+        tool: &str,
+        args: &str,
+        fut: impl std::future::Future<Output = Done> + Send + 'static,
+        started: Instant,
+        handoff: Option<tokio::sync::watch::Receiver<bool>>,
+    ) -> u64 {
+        self.spawn_owned(
+            tool.to_owned(),
+            args.to_owned(),
+            fut,
+            started,
+            false,
+            handoff.map_or(Pool::Background, Pool::Awaited),
+            Origin {
+                journal: Some(journal),
+                ..Origin::default()
+            },
+        )
+    }
+
+    pub(crate) fn nested_start(&self, id: u64) -> Option<NestedStart> {
+        let g = self.inner.lock().unwrap();
+        let task = g.tasks.get(&id).filter(|task| is_open(task.state))?;
+        Some(NestedStart {
+            id,
+            table: Arc::downgrade(&self.inner),
+            fact: crate::durable::StartedTask {
+                id: task.public_id.clone(),
+                tool: task.tool.clone(),
+                args: task.args.clone(),
+                call: None,
+                nested_job: Some(task.journal.nested_job()?.to_owned()),
+                journal: task.journal.path()?.to_string_lossy().into_owned(),
+            },
+        })
+    }
+
     /// Take back a task its journal recorded before a restart, running `fut`
     /// (its call again, which reattaches) under the handle it was issued with.
     pub(crate) fn reattach(
@@ -875,7 +969,7 @@ impl Tasks {
             fut,
             Instant::now(),
             true,
-            Pool::Background,
+            Pool::Watcher,
             Origin {
                 journal: Some(journal),
                 handle: Some(open.task.id.clone()),
@@ -919,6 +1013,7 @@ impl Tasks {
                     collected: None,
                     notified: open.notified,
                     visible: true,
+                    service: is_service(&open.task.tool, &open.task.args),
                     observers: 0,
                     marker_owed: false,
                     handle: None,
@@ -998,7 +1093,8 @@ impl Tasks {
     /// journaled (`docs/specs/lifecycle.md`, "Background tasks across a
     /// restart"; release rules from `Bruh.Lifecycle.TaskFacts.applyFixed`):
     ///
-    /// - a task's `TaskStarted` goes with the result of its owning invocation,
+    /// - supervised nested commands already committed `TaskStarted` before
+    ///   launch. Otherwise it goes with the result of its owning invocation,
     ///   or with the next batch if that invocation was already answered (a
     ///   script starting work after its own background receipt);
     /// - a task's other facts go in order, never before its `TaskStarted`;
@@ -1166,6 +1262,7 @@ impl Tasks {
         pool: Pool,
         origin: Origin,
     ) -> u64 {
+        let service = is_service(&tool, &args);
         // Created here, where the admitting operation is still current, so a
         // nested call's output reaches its parent's too.
         let output = output::Output::new();
@@ -1182,6 +1279,7 @@ impl Tasks {
             Pool::Awaited(rx) => (None, Some(rx), Some(self.slots.clone())),
             Pool::Background => (None, None, Some(self.background_slots.clone())),
             Pool::Coordinator(tx) => (Some(tx), None, None),
+            Pool::Watcher => (None, None, None),
         };
         let background_slots = self.background_slots.clone();
         // Reserve the entry before polling, including its foreground ownership.
@@ -1217,6 +1315,7 @@ impl Tasks {
                     collected: None,
                     notified: origin.notified,
                     visible,
+                    service,
                     observers: 0,
                     marker_owed: false,
                     handle: None,
@@ -1527,7 +1626,12 @@ impl Tasks {
         if let Some(before) = &task.collected {
             let mut again = before.clone();
             // JSON and raw reads depend on the exact body bytes.
-            if again.output_kind == OutputKind::Text {
+            if again.output_kind == OutputKind::Text && !before.is_error {
+                // The direct-call note is presentation, not part of the value
+                // returned to a program observing the same result again.
+                if again.value.is_none() {
+                    again.value = before.code_value(false).ok().map(Box::new);
+                }
                 again.text = format!(
                     "(task {} was collected before; this is its result again)\n{}",
                     task.public_id, before.text
@@ -1569,8 +1673,8 @@ impl Tasks {
                 Some(done) => {
                     if visible {
                         task.collected = Some(done.clone());
-                        g.settle(id, &crate::process::Journal::current());
                     }
+                    g.settle(id, &crate::process::Journal::current());
                     done
                 }
                 None => Self::collected_again(task),
@@ -1587,10 +1691,6 @@ impl Tasks {
     }
 
     pub(crate) fn collect_now(&self, id: u64) -> Done {
-        self.collect_or_pending(id, false)
-    }
-
-    fn collect_or_pending(&self, id: u64, foreground_limited: bool) -> Done {
         match self.result_or_state(id) {
             Ok(done) => done,
             Err(state) => {
@@ -1607,10 +1707,6 @@ impl Tasks {
                     "state": state.to_string(),
                     "ready": false,
                 });
-                if foreground_limited {
-                    value["reason"] = "foreground_window".into();
-                    value["hint"] = "Work continues under this ID. Wait for its completion notice, then collect this same ID.".into();
-                }
                 if !requests.is_empty() {
                     value["hint"] = format!(
                         "Work continues under this ID. Your answer to {} waits for it: you may end your turn; its completion notice wakes you to collect this same ID and answer.",
@@ -1632,17 +1728,6 @@ impl Tasks {
         }
     }
 
-    pub(crate) async fn collect_before_handoff(
-        &self,
-        id: u64,
-        cutoff: tokio::time::Instant,
-    ) -> Done {
-        match tokio::time::timeout_at(cutoff, self.wait_result(id)).await {
-            Ok(done) => done,
-            Err(_) => self.collect_or_pending(id, true),
-        }
-    }
-
     /// Wait without polling, and consume the final result exactly once. The
     /// subscription precedes inspection so a completion cannot fall between
     /// the check and registration of a wakeup.
@@ -1658,9 +1743,11 @@ impl Tasks {
         }
     }
 
-    fn pending_receipt(task: &Task, requests: &[u64]) -> Done {
-        let hint = if requests.is_empty() {
-            "This is not the result. Continue independent work or wait for the completion notice, then collect using this future_id. No polling is needed.".to_owned()
+    fn pending_receipt(task: &Task, requests: &[u64], reason: &str) -> Done {
+        let hint = if task.service {
+            "Session-owned service. Check readiness separately; inspect job.status() and job.tail(40). Do not wait for exit to verify startup. Cancel with job.cancel(); one-shot shutdown stops it.".to_owned()
+        } else if requests.is_empty() {
+            "Work is running. Continue independent work, or wait for the result with tasks collect (in script: return await tasks.get(id).result()). No polling is needed.".to_owned()
         } else {
             // Ending a turn answers the requests it serves: say so, or an
             // agent that ends its turn to wait answers with its waiting.
@@ -1669,16 +1756,14 @@ impl Tasks {
                 requests_named(requests)
             )
         };
-        Done::ok(
-            serde_json::json!({
-                "future_id": task.public_id,
-                "status": task.state.to_string(),
-                "reason": "background",
-                "notification": "You will receive a user message when this task finishes.",
-                "hint": hint,
-            })
-            .to_string(),
-        )
+        let receipt = serde_json::json!({
+            "future_id": task.public_id,
+            "status": task.state.to_string(),
+            "reason": reason,
+            "notification": "You will receive a user message when this task finishes.",
+            "hint": hint,
+        });
+        Done::ok(receipt.to_string()).with_value(receipt)
     }
 
     /// Make explicitly backgrounded work visible, without a second admission or
@@ -1688,6 +1773,10 @@ impl Tasks {
     /// still queued, waits for a background permit instead; a coordinator
     /// promoted this way signals the calls it awaits to do the same.
     pub(crate) fn promote(&self, id: u64) -> Done {
+        self.promote_with_reason(id, "background")
+    }
+
+    pub(crate) fn promote_with_reason(&self, id: u64, reason: &str) -> Done {
         let (done, notify) = {
             let mut g = self.inner.lock().unwrap();
             let requests = g.requests.clone();
@@ -1706,7 +1795,7 @@ impl Tasks {
                 task.visible = true;
                 Self::announce(&self.tx, id, &task.tool, task.state, task.result.as_ref());
             }
-            let receipt = Self::pending_receipt(task, &requests);
+            let receipt = Self::pending_receipt(task, &requests, reason);
             // The receipt is about to be a result in the journal: the task
             // goes with it, so a later executor can take it back.
             let mut fact = None;
@@ -1718,6 +1807,7 @@ impl Tasks {
                     tool: task.tool.clone(),
                     args: task.args.clone(),
                     call: task.journal.call().map(str::to_owned),
+                    nested_job: task.journal.nested_job().map(str::to_owned),
                     journal: path.to_string_lossy().into_owned(),
                 });
                 task.open_in_journal = true;
@@ -1841,7 +1931,9 @@ impl Tasks {
             Self::announce(&self.tx, id, &t.tool, State::Cancelled, None);
         }
         let awaited = t.awaited;
-        g.settle(id, &crate::process::Journal::current());
+        if !(t.journal.nested_job().is_some() && crate::process::detached_suspended()) {
+            g.settle(id, &crate::process::Journal::current());
+        }
         forget_old_outputs(&mut g);
         drop(g);
         if awaited {
@@ -1859,6 +1951,11 @@ impl Tasks {
         self.cancel(id);
         let mut g = self.inner.lock().unwrap();
         if g.tasks.get(&id).is_some_and(|task| !task.visible) {
+            // Completion can beat cancellation before the observer takes
+            // its result. Do not lose the open job when removing the entry.
+            if !crate::process::detached_suspended() {
+                g.settle(id, &crate::process::Journal::current());
+            }
             g.tasks.remove(&id);
         }
     }
@@ -1890,6 +1987,11 @@ impl Tasks {
             .filter(|t| t.visible)
             .map(Task::entry)
             .collect()
+    }
+
+    pub(crate) fn visible(&self, id: u64) -> bool {
+        let g = self.inner.lock().unwrap();
+        g.tasks.get(&id).is_some_and(|task| task.visible)
     }
 
     /// Non-consuming structured snapshot of one task.
@@ -3123,6 +3225,7 @@ mod tests {
             again.text
         );
         assert!(again.text.ends_with("\nbuilt"), "{}", again.text);
+        assert_eq!(again.code_value(true).unwrap(), "built");
     }
 
     #[tokio::test]
@@ -3134,7 +3237,12 @@ mod tests {
         let first = tasks.wait_result(id).await;
         let second = tasks.wait_result(id).await;
         assert!(first.is_error && second.is_error);
-        assert!(second.text.ends_with(&first.text), "{}", second.text);
+        for result in [first, second] {
+            assert_eq!(
+                result.code_value(true).unwrap_err(),
+                "timed out after 5ms and was stopped"
+            );
+        }
     }
 
     #[tokio::test(start_paused = true)]

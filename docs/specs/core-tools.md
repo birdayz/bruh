@@ -463,21 +463,25 @@ foreground, rather than detachment with `&`, `nohup`, `disown`, or `setsid`, unl
 the user explicitly requests shell detachment. This applies to dev servers and
 jobs the user asks to start without waiting. The runtime tracks the job through
 its `future_id`; it runs until it ends, is cancelled, or loses its owner. A
-one-shot run waits for unfinished root tasks and delivers their completion
+one-shot run waits for unfinished finite root tasks and delivers their completion
 notices as further turns ([lifecycle](lifecycle.md)). If a wait limit is
-configured, it stops what is left at the limit. For a service the user wants
-to keep running after the run, use local Bash's explicit `detach: true` instead.
-Ordinary dev servers used during a session remain owned background work. Where
-Bash offers `detach`, the `background` field description points to local
-detachment only for services that must outlive the session.
+configured, it stops what is left at the limit.
+
+Use `bash.service(command)` (local Bash with `background: true, service: true`)
+for a session-owned process such as a dev server. It remains inspectable and
+cancellable like other background work, but does not keep a one-shot run
+waiting. Orderly shutdown stops it. Run the server in the foreground of its
+shell; this is not shell detachment. For a service the user wants to outlive
+its owner, use local Bash's explicit `detach: true` instead. Where Bash offers
+`detach`, the `background` field description points to local detachment only
+for services that must outlive the session.
 This is guidance, not enforcement: no runtime heuristic overrides `background: true`.
 
 [Agent scheduling](scheduling.md) separates operation ownership from foreground
 observation. `background: false` waits for the completed result or a documented
-foreground handoff (as with `bash` and `script`). Queued human, agent or runtime
-input, task completions and control wakeups do not release that wait or change its
-result into a receipt. Only explicit `background: true` returns an immediate
-ID-based receipt for work that permits background execution. Queued
+foreground handoff (as with `bash` and `script`). Only eligible human
+input can hand off an interactive coordinator. Agent or runtime input, task
+completions and control wakeups do not change its result into a receipt. Queued
 input enters the next provider request after every call in the current response
 has one committed result. This is not a requirement to background
 every slow call; execution deadlines, explicit interruption/cancellation and
@@ -490,12 +494,24 @@ admission with a `future_id`. This is an opaque owner-qualified string
 (`<uuid>:<local-id>`), not a numeric table index. Every new task table receives a fresh UUID scope;
 clones of the same live table retain that scope. Receipts, task list entries and
 model completion notices name that same scoped handle. `tasks status`,
-`tasks collect` and `tasks cancel` accept it as a string and verify the scope
-before looking up work. `tasks status` inspects a task's state, readiness,
+`tasks tail`, `tasks collect` and `tasks cancel` accept it as a string and
+verify the scope before looking up work. These operations only accept visible
+tasks; guessing a foreground ID never grants access. `tasks status` inspects a task's state, readiness,
 collection state and elapsed time without consuming its result. For nested
 callers (`script`), `list` and `cancel` also carry structured JSON values via
 `Done::with_value` while keeping compact text for direct model responses.
 `status` and pending `collect` return JSON in both modes.
+
+`tasks tail` takes a task ID and an optional `lines` count (default 40, range
+1–200). It returns the most recent retained live output from a visible task,
+without waiting for it, taking its result or changing completion delivery. It is
+plain text in both modes, including an empty string in scripts when nothing has
+been published yet. It preserves write order across stdout and stderr, and
+marks a retention gap if the selected text reaches one. It reads the same
+bounded UTF-8 output as the live view; output withheld from the live view is
+not available through `tail`. A foreign, invisible, or expired task output is
+not accessible.
+
 A handle copied into another task table or an independently owned fork fails
 explicitly, never collecting or cancelling a coincident local task. A restart
 keeps the handles of the same session: a new runtime has a new owner scope for
@@ -514,17 +530,17 @@ direct calls and the script bridge alike. Internal task counters and display
 events may still use local numeric IDs under their owning table.
 
 A kickoff receipt or a foreground handoff is not a result. It names the original
-operation, which keeps running. The receipt points to the automatic completion
+operation, which keeps running. A service receipt advises checking readiness
+with status and tail, not collecting the service before answering, even in a
+child agent. For finite work the receipt points to the automatic completion
 notice rather than asking the model to start a wait for every receipt. The model
 can continue independent work or wait for that notice before collecting; use
 `tasks status` to inspect work without consuming its result.
 
-In a child agent holding requests, ending the turn is its answer, so the receipt
-and a not-ready collect say so instead: the receipt says the answer to request
-`#N` is sent when the turn ends and to collect the task first (a collect that
-finds it still running keeps the request open); a not-ready collect says the
-request stays open while the task runs, so the agent may end its turn and
-answer after the notice ([agents](agents.md#a-request-waits-for-the-task-its-turn-waits-on)).
+In a child agent holding requests, ending the turn is its answer. For finite
+work, the receipt says the answer to request `#N` is sent when the turn ends
+and to collect the task first. A not-ready collect says the request stays open
+while the task runs, so the agent may end its turn and answer after the notice ([agents](agents.md#a-request-waits-for-the-task-its-turn-waits-on)).
 The root and human turns keep the wording above.
 
 A blocking `tasks collect` waits for the named task's final result by default.
@@ -536,8 +552,9 @@ It does not consume an outcome or suppress its later completion notice. Queued
 input never ends the wait, and collection itself creates no new task. Waiting
 uses versioned state notifications, not polling. Result consumption stays atomic
 and suppresses the collected operation's redundant notification. Collecting a
-background task again returns the same result. Ordinary text gets a line saying
-it was collected before; declared JSON and raw text bodies are unchanged. A
+background task again returns the same result. Successful model-facing ordinary
+text gets a line saying it was collected before; failures, programmatic values,
+declared JSON and raw text bodies are unchanged. A
 model that retries a collect, typically after a failed result it took for a
 transient error, gets the answer it needs rather than a second error about
 collection itself. Only visible (background) tasks keep that
@@ -1007,16 +1024,13 @@ login shell's `PATH` rather than trusting user-writable directories as root.
 
 - stdin is `/dev/null`. Inherited stdin means a command that reads it hangs the
   agent forever.
-- Without `timeout_ms`, nothing stops a command but its end, a cancellation or
-  its owner's shutdown: no clock the model did not set kills it. A direct call
-  waits 120 s for it. One still running then becomes a background task, as if
-  it had been started with `background: true`, and the call returns that task's
-  receipt, saying it was moved and how to collect it. Long builds, installs,
-  test suites, slow queries and servers are ordinary; killing them at an
-  arbitrary deadline only makes the model start them again, and kills the
-  services it meant to leave running. A call nested in `script` cannot use a
-  receipt where it expected output, so it is never moved; the script itself
-  moves to the background instead ([scripting](scripting.md)).
+- Without `timeout_ms`, Bash sets no execution deadline. Only a direct,
+  non-elevated foreground command has a 120 s handoff timer. If still running
+  or queued then, it becomes a background task and the call returns its receipt
+  as if started with `background: true`. A script awaiting Bash always gets
+  the command's result, not a receipt. The script has no handoff timer: only
+  eligible human input can [hand it off](scheduling.md#foreground-background-and-wait-deadlines),
+  without changing its deadline or interrupting the nested wait.
 - A command is done when its shell exits. If something it started (a server, a
   daemon, a `&` job) still holds stdout or stderr, the call waits 2 s more for
   output, then returns what it has with a line saying the rest is not shown
@@ -1031,8 +1045,8 @@ login shell's `PATH` rather than trusting user-writable directories as root.
   deadline off. The pipe is still read, into nothing, so its writes do not
   fail. A finished command's process group is released, not killed: what it
   started on purpose outlives the call.
-- With `timeout_ms`, that is the command's deadline and nothing moves to the
-  background. A command past its deadline is an error, not a hang: its process
+- With `timeout_ms`, that is the command's deadline and there is no timed
+  handoff. A command past its deadline is an error, not a hang: its process
   group is killed, and the error carries the output captured until then,
   ending `(timed out after Nms and was stopped)` where a non-zero exit ends
   with its code. How far a command got is what the next attempt needs. If
@@ -1061,12 +1075,12 @@ login shell's `PATH` rather than trusting user-writable directories as root.
   no supervisor and no spool ([secrets](secrets.md)). It runs on pipes, is
   stopped by a suspend, and after a restart is answered as lost, a background
   one too.
-- A local command is *detached* ([RFC 0035](../rfcs/0035-durable-execution.md),
-  effect class `Detached`): it runs under a small `sh` supervisor that leads
-  its process group and writes into a spool, `<journal>.calls/<call id>/`
-  (`stdout`, `stderr`, `pid`, and `exit` when it ends; see
-  `bruh_core::spool`). The directory exists before the process does, so a call
-  with no spool never started: when a durable spool cannot be created, the
+- A supervised local command with a durable spool is *detached*
+  ([RFC 0035](../rfcs/0035-durable-execution.md), effect class `Detached`).
+  A small `sh` supervisor leads its process group and writes into a spool
+  (`stdout`, `stderr`, `pid`, and `exit` when it ends; see `bruh_core::spool`).
+  A direct foreground call uses `<journal>.calls/<call dir>/`. The directory
+  exists before the process does: if a durable spool cannot be created, the
   command is not run and the call fails saying so. (A temporary spool, below,
   only saves output: without one the command runs on pipes.) The supervisor
   sets up the spool and then
@@ -1088,17 +1102,25 @@ login shell's `PATH` rather than trusting user-writable directories as root.
   macOS checks only that the recorded process group exists: if the operating
   system reused the group ID, reattachment can wait on and signal that other
   group. A supervised call that is cut off is never run twice. Sudo and
-  `detach: true` calls have no supervisor and only ever report "cut off". A
-  call a script makes has no call id of its own, so it uses a temporary spool
-  and is not durable, as when there is no session; its group is then not
-  detached either. A background command (`background: true`) does not use its
+  `detach: true` calls have no supervisor and only ever report "cut off".
+- On Linux, an agent with a session journal gives each supervised local Bash
+  job nested in `script` its own `<journal>.calls/.job-<key>/` spool. Whether
+  the script awaits or starts it, the agent must acknowledge the journaled
+  `TaskStarted` before launch or receipt. The job can survive daemon suspend;
+  recovery reattaches by its original handle and spool, including with an
+  explicit `computer: 'local'`. A missing spool means loss, never a relaunch
+  or replay of the script. Remote commands, commands with withheld output,
+  `sudo` and `detach: true` never get a nested job spool. On macOS, nested
+  supervision uses temporary spools. Without a journal all supervised commands
+  use temporary spools. Their groups remain attached and stop on suspend.
+- A direct background command (`background: true`) does not use its
   call's spool, which is collected once the receipt is journaled: it uses
   `<journal>.calls/<call dir>.task/` (`<call dir>` is the call id as its own
   spool names it, with every byte but `[A-Za-z0-9_-]` escaped as `%xx`), so a
   restart reattaches the *task* by running the call again. A command moved to
   the background after its foreground wait keeps its call's spool, which is
   not collected with the call's result while its task is open. Only local
-  execution is detached: `bash` routed to a computer is effectful. Spools stay
+  execution is detached: `bash` routed to a remote computer is effectful. Spools stay
   until `spool::collect` removes those of answered calls and
   `spool::collect_dirs` those of settled tasks (again with a later batch, or
   when the journal is next replayed, if the command was still being stopped),

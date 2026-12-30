@@ -108,6 +108,7 @@ impl Aliases {
                 "$id",
                 "title",
                 "description",
+                "x-bruh-background",
                 "default",
                 "examples",
                 "deprecated",

@@ -140,7 +140,7 @@ impl NativeTrace {
             .with_schedules(schedules, schedules_omitted)
             .with_messages(messages, messages_omitted);
         let (reply, accepted) = oneshot::channel();
-        let settlement = FactSettlement {
+        let settlement = NativeSettlement {
             effects,
             owner,
             records,
@@ -150,7 +150,7 @@ impl NativeTrace {
             computer: done.metadata.computer.clone(),
             reply,
         };
-        if let Err(error) = inbox.push_settlement(settlement) {
+        if let Err(error) = inbox.push_settlement(FactSettlement::native(settlement)) {
             return Done::err(error);
         }
         match accepted.await {
@@ -163,6 +163,96 @@ impl NativeTrace {
 
 /// Once queued this belongs to the agent, not the interpreter or its receiver.
 pub(crate) struct FactSettlement {
+    pub(crate) bytes: usize,
+    kind: SettlementKind,
+}
+
+enum SettlementKind {
+    Native(Box<NativeSettlement>),
+    Task {
+        generation: u64,
+        start: crate::task::NestedStart,
+        reply: oneshot::Sender<Result<(), String>>,
+    },
+}
+
+impl FactSettlement {
+    fn native(native: NativeSettlement) -> Self {
+        Self {
+            bytes: native.bytes,
+            kind: SettlementKind::Native(Box::new(native)),
+        }
+    }
+
+    pub(super) async fn start_task(
+        inbox: &crate::inbox::Inbox,
+        generation: u64,
+        tasks: &crate::task::Tasks,
+        id: u64,
+    ) -> Result<(), String> {
+        let start = tasks
+            .nested_start(id)
+            .ok_or("nested command was cancelled")?;
+        let bytes = serde_json::to_vec(&start.fact)
+            .map_err(|error| error.to_string())?
+            .len();
+        let (reply, accepted) = oneshot::channel();
+        inbox.push_settlement(Self {
+            bytes,
+            kind: SettlementKind::Task {
+                generation,
+                start,
+                reply,
+            },
+        })?;
+        accepted
+            .await
+            .map_err(|_| "nested command start was not acknowledged".to_owned())?
+    }
+
+    pub(crate) fn generation(&self) -> u64 {
+        match &self.kind {
+            SettlementKind::Native(native) => native.generation(),
+            SettlementKind::Task { generation, .. } => *generation,
+        }
+    }
+
+    pub(crate) fn task_journal(&self) -> Option<&std::path::Path> {
+        match &self.kind {
+            SettlementKind::Native(_) => None,
+            SettlementKind::Task { start, .. } => Some(std::path::Path::new(&start.fact.journal)),
+        }
+    }
+
+    pub(crate) fn proposal(&self) -> anyhow::Result<Vec<SessionRecord>> {
+        match &self.kind {
+            SettlementKind::Native(native) => native.proposal(),
+            SettlementKind::Task { start, .. } => {
+                anyhow::ensure!(start.pending(), "nested command was cancelled");
+                Ok(vec![SessionRecord::Durable(
+                    crate::durable::Fact::TaskStarted(start.fact.clone()),
+                )])
+            }
+        }
+    }
+
+    pub(crate) fn committed(&self) {
+        if let SettlementKind::Task { start, .. } = &self.kind {
+            start.confirm();
+        }
+    }
+
+    pub(crate) fn finish(self, outcome: Result<(), String>) {
+        match self.kind {
+            SettlementKind::Native(native) => native.finish(outcome),
+            SettlementKind::Task { reply, .. } => {
+                let _ = reply.send(outcome);
+            }
+        }
+    }
+}
+
+struct NativeSettlement {
     /// What the call did, kept once its facts are accepted.
     effects: Done,
     owner: String,
@@ -174,8 +264,8 @@ pub(crate) struct FactSettlement {
     reply: oneshot::Sender<Result<(), String>>,
 }
 
-impl FactSettlement {
-    pub(crate) fn generation(&self) -> u64 {
+impl NativeSettlement {
+    fn generation(&self) -> u64 {
         self.trace.generation
     }
 

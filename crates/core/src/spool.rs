@@ -3,7 +3,8 @@
 //! A local `bash` command does not run as a child bruh waits on through pipes:
 //! those die with bruh. It runs under [`SUPERVISOR`], a tiny POSIX `sh` that
 //! leads the command's process group and writes everything a later bruh needs
-//! into a directory, the *spool*, `<journal>.calls/<call id>/`:
+//! into a directory, the *spool* (`<journal>.calls/<call id>/` for a direct
+//! foreground call with a journal):
 //!
 //! - `stdout`, `stderr`: the command's output, as it is produced;
 //! - `pid`: the supervisor's pid, which is its process group, written before
@@ -21,18 +22,20 @@
 //! it as lost though it ran here. A tool reads the output by tailing the files
 //! ([`Tail`]) instead of pipes, which is why a restart does not lose it.
 //!
-//! A background task (`background: true`) keeps its spool beside its call's,
+//! A direct background task (`background: true`) keeps its spool beside its call's,
 //! at `<journal>.calls/<call dir>.task/` ([`task_dir_name`]), because the
 //! call's result is only the task's receipt. A command moved to the
-//! background after its foreground wait stays in its call's spool.
+//! background after its foreground wait stays in its call's spool. On Linux,
+//! a supervised nested job uses `.job-<key>` for either wait mode.
 //!
 //! The directory is not removed when the result is returned: the result must
 //! survive until the journal has it. [`collect`] removes the spools of calls
 //! whose results are journaled, except one an unsettled background task still
 //! runs in; [`collect_dirs`] removes the spools of background tasks once
 //! their `TaskSettled` fact is journaled. The whole `.calls` directory goes
-//! with its session ([`remove_all`]). Without a session (or a call id) the spool
-//! is a temporary directory that is removed with its [`Spool`].
+//! with its session ([`remove_all`]). Without a session journal or with neither
+//! a call id nor a nested job key, the spool is a temporary directory removed
+//! with its [`Spool`].
 use std::io::{self, Read};
 use std::path::{Path, PathBuf};
 use std::pin::Pin;
@@ -144,6 +147,22 @@ pub fn task_spools(call_id: &str) -> [String; 2] {
     [dir_name(call_id), task_dir_name(call_id)]
 }
 
+/// Live settlement and replay clean the same disjoint spool namespace.
+pub(crate) fn job_spools(call: Option<&str>, nested: Option<&str>) -> Vec<String> {
+    match nested {
+        Some(key) => vec![nested_dir_name(key)],
+        None => call.map(task_spools).map(Vec::from).unwrap_or_default(),
+    }
+}
+
+mod sys;
+pub(crate) use sys::{NESTED_RECOVERY, supervisor_alive};
+
+/// Nested job keys live outside the direct call and direct task namespaces.
+pub(crate) fn nested_dir_name(job: &str) -> String {
+    format!(".job-{}", dir_name(job))
+}
+
 /// What an earlier run of a call left behind.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Found {
@@ -166,22 +185,25 @@ pub struct Spool {
 }
 
 impl Spool {
-    /// The spool for the call `journal` is running: durable, beside the
-    /// session's journal, when it has both the journal and a call; otherwise a
-    /// temporary directory, so a command with no session behaves as it always
-    /// did. `None` when not even that can be made.
+    /// A journal path and either a direct call id or a nested job key give
+    /// the command a durable spool. Otherwise use a temporary directory, or
+    /// return `None` if one cannot be made.
     pub fn for_call(journal: &Journal) -> Option<Spool> {
         Self::named(journal, dir_name)
     }
 
-    /// The spool of the background task the call `journal` is running
-    /// started ([`task_dir_name`]), as [`Spool::for_call`] otherwise.
+    /// Direct background tasks use [`task_dir_name`]. Nested jobs and
+    /// temporary spools follow the same rules as [`Spool::for_call`].
     pub fn for_task(journal: &Journal) -> Option<Spool> {
         Self::named(journal, task_dir_name)
     }
 
     fn named(journal: &Journal, name: fn(&str) -> String) -> Option<Spool> {
-        if let (Some(path), Some(call)) = (journal.path(), journal.call()) {
+        let dir_name = journal
+            .nested_job()
+            .map(nested_dir_name)
+            .or_else(|| journal.call().map(name));
+        if let (Some(path), Some(dir_name)) = (journal.path(), dir_name) {
             let mut dir = calls_dir(path);
             // Absolute: it is also a command-line argument other bruhs
             // compare against, and the key of the /proc scan.
@@ -191,7 +213,7 @@ impl Spool {
                 dir = parent.join(name);
             }
             return Some(Spool {
-                dir: dir.join(name(call)),
+                dir: dir.join(dir_name),
                 durable: true,
                 _temp: None,
             });
@@ -230,7 +252,7 @@ impl Spool {
             if let Some(parent) = self.dir.parent() {
                 std::fs::create_dir_all(parent)?;
             }
-            std::fs::create_dir(&self.dir)?;
+            sys::private_dir(&self.dir)?;
         }
         for name in ["stdout", "stderr"] {
             std::fs::File::create(self.dir.join(name))?;
@@ -290,23 +312,6 @@ fn read_pid(dir: &Path) -> Option<i32> {
         .trim()
         .parse()
         .ok()
-}
-
-/// Whether `pgid` is still the supervisor of the spool at `dir`. A pid that
-/// has since been reused by something else is not: on Linux the supervisor is
-/// recognised by its command line, whose argv names its spool.
-#[cfg(target_os = "linux")]
-pub(crate) fn supervisor_alive(pgid: i32, dir: &Path) -> bool {
-    use std::os::unix::ffi::OsStrExt;
-    std::fs::read(format!("/proc/{pgid}/cmdline")).is_ok_and(|argv| {
-        let dir = dir.as_os_str().as_bytes();
-        argv.windows(dir.len()).any(|window| window == dir)
-    })
-}
-
-#[cfg(not(target_os = "linux"))]
-pub(crate) fn supervisor_alive(pgid: i32, _dir: &Path) -> bool {
-    crate::process::group_exists(pgid)
 }
 
 /// Whether a process other than this one has any of `paths` open. Only Linux can say;

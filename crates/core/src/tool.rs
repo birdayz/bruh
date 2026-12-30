@@ -1322,6 +1322,8 @@ pub(crate) enum WaitMode {
     /// the background it is promoted at once, like any background call.
     Coordinate {
         background: bool,
+        /// May give the turn back for a queued human request.
+        interactive: bool,
         ending: Option<crate::execution::Ending>,
         /// Signalled when the coordinator is handed off to the background,
         /// so the calls it awaits give their foreground permits back.
@@ -1333,13 +1335,14 @@ pub(crate) enum WaitMode {
     Collect {
         tasks: crate::task::Tasks,
         id: u64,
-        limit: Option<std::time::Duration>,
     },
 }
 
 /// Owned continuation plus its observation contract. Awaiting it directly is
 /// useful to tool tests; the agent instead admits it to the operation manager.
 pub struct Pending {
+    /// Granted by the local executor, never inferred from caller arguments.
+    pub(crate) supervised: bool,
     pub(crate) future: Work,
     pub(crate) mode: WaitMode,
     pub(crate) started: tokio::time::Instant,
@@ -1354,6 +1357,7 @@ impl Pending {
     /// ([`crate::task::output::withhold`]), for work whose output is only
     /// safe once checked as a whole.
     pub fn withhold_output(mut self) -> Self {
+        self.supervised = false;
         self.future = Box::pin(crate::task::output::withhold(self.future));
         self
     }
@@ -1436,12 +1440,11 @@ impl ToolOut {
         Self::Deferred(pending)
     }
 
-    /// A coordinator's execution. In the foreground it may move to the
-    /// background after `yield_after`, as a direct call's yielding work does.
+    /// A coordinator yields for human input, never for elapsed time.
     pub(crate) fn coordinate(
         started: tokio::time::Instant,
         background: bool,
-        yield_after: Option<std::time::Duration>,
+        interactive: bool,
         ending: Option<crate::execution::Ending>,
         handoff: tokio::sync::watch::Sender<bool>,
         f: impl Future<Output = Done> + Send + 'static,
@@ -1451,16 +1454,17 @@ impl ToolOut {
         };
         pending.mode = WaitMode::Coordinate {
             background,
+            interactive,
             ending,
             handoff,
         };
         pending.started = started;
-        pending.yield_after = yield_after.filter(|_| !background);
         Self::Deferred(pending)
     }
 
     fn owned(f: impl Future<Output = Done> + Send + 'static, background: bool) -> Self {
         Self::Deferred(Pending {
+            supervised: false,
             future: Box::pin(f),
             mode: WaitMode::New { background },
             started: tokio::time::Instant::now(),
@@ -1476,13 +1480,14 @@ impl ToolOut {
     ) -> Self {
         let observed = tasks.clone();
         Self::Deferred(Pending {
+            supervised: false,
             future: Box::pin(async move {
                 match limit {
                     Some(limit) => observed.collect_for(id, limit).await,
                     None => observed.wait_result(id).await,
                 }
             }),
-            mode: WaitMode::Collect { tasks, id, limit },
+            mode: WaitMode::Collect { tasks, id },
             started: tokio::time::Instant::now(),
             maps: Default::default(),
             yield_after: None,
@@ -2979,8 +2984,8 @@ const SOMETIMES_ADVERTISED: &str = "With \"background\": true this returns \
     {\"future_id\": \"<id>\"} immediately instead of a result. A \
     user message notifies you when it finishes; collect the result with that future_id. \
     Input arriving during a foreground wait queues for the next model request \
-    after the current tool batch results. A one-shot run waits for unfinished work \
-    to report back, with no deadline unless a wait limit is configured.";
+    after the current tool batch results. A one-shot run waits for unfinished finite \
+    work to report back, with no deadline unless a wait limit is configured.";
 
 /// Turn a definition into what the provider is told.
 ///
@@ -3012,11 +3017,18 @@ fn advertise(def: &ToolDef) -> ToolSpec {
                      response already run concurrently. Example: to run tests and lint, \
                      call bash twice with background=false in one response, then read \
                      both results; do NOT use background=true followed by tasks collect. \
-                     Slow commands alone do not need background mode. Use true only \
-                     when another model step must do useful independent work before \
-                     this result is needed (such as reading code and deciding on an \
-                     edit), or to run a service used during the session.",
+                     Slow commands alone do not need background mode. For finite work, \
+                     opt in only when another model step must do useful independent work \
+                     before the result is needed (such as reading code and deciding on \
+                     an edit).",
                 );
+                if def.name == "bash" && props.contains_key("service") {
+                    background_description.push_str(
+                        " For a local session-owned service, use background: true and service: true; \
+                         one-shot runs do not wait for the service to exit. Inspect its status or \
+                         recent output to check readiness rather than collecting its exit result.",
+                    );
+                }
                 if def.name == "bash" && props.contains_key("detach") {
                     background_description.push_str(
                         " Stops at one-shot exit; use detach: true on local Unix only if \
@@ -4296,6 +4308,8 @@ mod tests {
         let mut bash = crate::tools::Bash::default().definition();
         let spec = advertise(&bash);
         let description = background_description(&spec);
+        assert!(description.contains("use background: true and service: true"));
+        assert!(description.contains("one-shot runs do not wait for the service to exit"));
         if cfg!(unix) {
             assert!(description.contains(
                 "Stops at one-shot exit; use detach: true on local Unix only if \

@@ -1324,26 +1324,40 @@ async fn public_host_contracts_are_validated() {
             vec![Operation {
                 name: "invalid".into(),
                 description: String::new(),
-                input_schema: json!({"type":"object","required":["x"]}),
+                input_schema: json!({"type":"object","x-bruh-background":true,"required":["x"]}),
                 output_schema: Some(json!({"type":"number"})),
                 mcp: None,
             }]
         }
-        async fn call(&self, _: &str, _: Value) -> Result<Value, String> {
+        async fn call(&self, _: &str, args: Value) -> Result<Value, String> {
+            if args["x"] == 2 {
+                return Ok(json!({"future_id":"application-data"}));
+            }
             Ok(json!("not a number"))
         }
     }
-    assert!(
-        execute(
-            "import {tools} from 'bruh';export default await tools.invalid({x:1})",
-            Arc::new(Invalid),
-            Limits::default()
-        )
-        .await
-        .unwrap_err()
-        .0
-        .contains("invalid host output")
-    );
+    let bare = execute(
+        r#"
+        const value = await tools.invalid({x:2, background:true});
+        return [typeof value.result, ...[describe('invalid'), search('invalid'),
+            tools.get('invalid').signature].map(s => s.includes('number | { future_id: string }'))];
+        "#,
+        Arc::new(Invalid),
+        Limits::default(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(bare.value, json!(["undefined", true, true, true]));
+    for source in [
+        "return await tools.invalid({x:1})",
+        "return await tools.invalid({x:1, background:true})",
+        "return await tools.invalid({x:2})",
+    ] {
+        let error = execute(source, Arc::new(Invalid), Limits::default())
+            .await
+            .unwrap_err();
+        assert!(error.0.contains("invalid host output"), "{error}");
+    }
     assert!(
         execute(
             "import {tools} from 'bruh';export default await tools.invalid({})",
@@ -1614,7 +1628,7 @@ async fn bootstrap_tokens_in_tool_descriptions_do_not_break_scripts() {
 }
 
 #[tokio::test]
-async fn timeout_ms_can_narrow_wall_time_but_cannot_extend_configured_deadline() {
+async fn timeout_ms_replaces_default_up_to_task_maximum() {
     use bruh_core::execution::Coordinator as _;
 
     let engine = TypeScriptEngine {
@@ -1627,7 +1641,7 @@ async fn timeout_ms_can_narrow_wall_time_but_cannot_extend_configured_deadline()
         text: false,
     };
 
-    // Larger timeout_ms is clamped to the configured foreground wall_time.
+    // A longer request can exceed the foreground default.
     let err = tokio::time::timeout(
         Duration::from_secs(60),
         engine.execute(
@@ -1636,15 +1650,18 @@ async fn timeout_ms_can_narrow_wall_time_but_cannot_extend_configured_deadline()
         ),
     )
     .await
-    .expect("timeout_ms must not extend past configured wall_time")
+    .expect("timeout_ms must not extend past the task maximum")
     .unwrap_err();
-    assert!(err.contains("wall time"), "{err}");
+    assert_eq!(
+        serde_json::from_str::<Value>(&err).unwrap()["error"],
+        wall_time_exceeded(Duration::from_millis(180))
+    );
 
     // Larger timeout_ms in background mode is clamped to background_wall_time.
     let err = tokio::time::timeout(
         Duration::from_secs(60),
         engine.execute(
-            json!({"source": "while (true) {}", "__background": true, "timeout_ms": 60_000}),
+            json!({"source": "while (true) {}", "background": true, "timeout_ms": 60_000}),
             host(),
         ),
     )
@@ -1694,7 +1711,7 @@ async fn shorter_background_deadline_replaces_the_default_wall_time() {
         (json!({"source": source, (background): true}), 120),
         (json!({"source": source, (background): true, "timeout_ms": 1000}), 120),
         (json!({"source": source}), 120),
-        (json!({"source": source, "timeout_ms": 1000}), 240),
+        (json!({"source": source, "timeout_ms": 1000}), 120),
         (json!({"source": source, (background): true, "timeout_ms": 60}), 60),
     ] {
         let err = engine.execute(args, host()).await.unwrap_err();

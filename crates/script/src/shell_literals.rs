@@ -47,7 +47,7 @@ fn is_string_raw(tag: &Expression<'_>) -> bool {
             && matches!(&member.object, Expression::Identifier(id) if id.name == "String"))
 }
 
-/// `bash`, `bash.bg`, `tools.bash`, `sdk.bash`, `execSync`, `cp.execSync`.
+/// `bash`, `bash.bg`, `bash.start`, `bash.service`, `tools.bash`, `execSync`.
 pub(crate) fn is_shell_callee(callee: &Expression<'_>) -> bool {
     let mut names = Vec::new();
     let mut at = callee;
@@ -70,7 +70,8 @@ pub(crate) fn is_shell_callee(callee: &Expression<'_>) -> bool {
     if *last == "execSync" {
         return true;
     }
-    names.contains(&"bash") && matches!(*last, "bash" | "bg")
+    *last == "bash"
+        || (matches!(*last, "bg" | "start" | "service") && names.get(1) == Some(&"bash"))
 }
 
 impl<'a> VisitMut<'a> for ShellLiterals<'a, '_> {

@@ -206,9 +206,9 @@ A scope that is closing still kills a group adopted into it at once, a reattach
 included.
 
 Only a command with a durable spool (one beside a session journal, named by a
-call of the agent) is detached. A supervised command with a temporary spool (no
-session, or a command a script started) is an ordinary group: nothing could
-reattach it, so a suspend stops it with everything else rather than leaving it
+call of the agent or a nested job) is detached. A supervised command with a
+temporary spool is an ordinary group: nothing could reattach it, so a suspend
+stops it with everything else rather than leaving it
 orphaned.
 
 ### Background tasks across a restart
@@ -221,13 +221,18 @@ notice is accepted into history, and `TaskSettled` once nothing more can be
 asked of it (its result was collected, it was cancelled, or its loss was
 reported).
 
-Each fact rides a batch the agent commits anyway, chosen by what justifies it:
+The agent commits each fact at the boundary that justifies it:
 
 - `TaskStarted` is committed with the result of the owning invocation (its
   receipt for a direct background call). A script can consume a nested
   receipt without including it in its own result. If the owning invocation
   already has a committed result, the agent journals the start in its next
-  batch.
+  batch. On Linux, a supervised nested local `bash` command instead
+  acknowledges its own `TaskStarted` before allowing the command to run,
+  whether the script awaits it or starts it independently.
+  This record is independent of the script's result, so even an interrupted
+  script leaves an operation the agent can identify. No JavaScript runs on
+  recovery. The operation has its own spool key, not the script's call id.
 - A task's other facts are never journaled before its `TaskStarted`, and keep
   their order.
 - `TaskSettled` goes with the result of the call that collected or cancelled
@@ -245,7 +250,8 @@ that call (a command moved to the background after its foreground wait) is
 open, so a spool that is gone always means a task that is settled or never
 started.
 
-**Proved** of `Tasks::prepare_facts` and `confirm_facts` for one task in any
+**Proved** of the receipt-gated path in `Tasks::prepare_facts` and
+`confirm_facts` for one task in any
 sequence of promotions, notices, settlements and batches, including failed
 appends: its journal facts begin with its one `TaskStarted`
 ([`Bruh.Lifecycle.TaskFacts.fixed_started_first`](../../proofs/Bruh/Lifecycle/TaskFacts.lean)),
@@ -308,7 +314,13 @@ already owns is left alone.
   the usual completion notice reaches the model, unless one was delivered before
   the restart, and `tasks collect` with the old id returns its result. A task
   that finished while bruh was down is delivered the same way, at once.
-- Every other task (a background `script`, a command a script started, any
+- A supervised nested local job is taken back by its original handle and
+  its own spool key on Linux. An awaited command whose script no longer exists
+  is taken back as a background job. A missing spool, including a job that
+  never got to run, is reported lost. If it disappears during reattachment the tool refuses to
+  launch a replacement. Secret-bearing work, remote commands, sudo, and
+  unmanaged detach do not receive this kind of spool.
+- Every other task (a background `script`, any
   other tool) ran inside the process that ended. Its processes were ordinary
   groups and were stopped with that process. It is re-registered as failed and
   *lost*: its completion notice names it and says it was lost in the restart,
@@ -598,7 +610,7 @@ not wait for background operations to drop their event senders.
 
 A one-shot run (started with a prompt argument or `--prompt-stdin`) drains accepted inbox
 work and still waits for pending child-agent turns. Once the model is idle, it
-also waits for its own root background tasks: while one is still open, or has
+also waits for its own finite root background tasks: while one is still open, or has
 finished with a completion notice not yet delivered, the run stays up, prints
 `waiting for N background tasks` to stderr, and delivers each notice as the
 next turn, exactly as an interactive session would. The model decides what
@@ -609,8 +621,9 @@ turn; `0` restores stopping at the final answer. This does not change any
 operation's own timeout (e.g. `bash.timeout_ms`); a task with no timeout can
 hold the run open until interrupted or killed by an outer timeout. It is an
 ending in waiting, not a nudge: nothing is sent to the model except the
-completion notices the session already produces. A service that must outlive
-the run uses `detach: true` (below).
+completion notices the session already produces. Session-owned `bash.service`
+processes do not count toward this wait and stop at shutdown. A service that
+must outlive the run uses `detach: true` (below).
 
 When nothing is awaited, or the bound expires, the run closes root task
 admission and gives its owned process groups `SIGINT` and

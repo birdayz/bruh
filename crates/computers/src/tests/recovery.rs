@@ -581,6 +581,156 @@ async fn a_session_switch_follows_the_journal_it_switches_to() {
     drop((agent, catalog, dir));
 }
 
+struct NestedBash;
+
+#[async_trait]
+impl bruh_core::execution::Coordinator for NestedBash {
+    async fn execute(
+        &self,
+        _: Value,
+        host: Arc<dyn bruh_core::execution::Host>,
+    ) -> Result<Value, String> {
+        host.call(
+            "bash",
+            json!({"command": "echo ran >> counter; exec sleep 60", "background": true}),
+        )
+        .await
+    }
+}
+
+#[async_trait]
+impl Tool for NestedBash {
+    fn coordinator(&self) -> Option<&dyn bruh_core::execution::Coordinator> {
+        Some(self)
+    }
+
+    async fn run(&self, _: Value, _: &ToolCtx) -> ToolOut {
+        unreachable!("a coordinator runs through its host")
+    }
+}
+
+struct WithheldBash(bruh_core::tools::Bash);
+
+#[async_trait]
+impl Tool for WithheldBash {
+    async fn run(&self, args: Value, ctx: &ToolCtx) -> ToolOut {
+        // Withhold after admission, when local Bash has already granted supervision.
+        match self.0.run(args, ctx).await {
+            ToolOut::Deferred(work) => ToolOut::Deferred(work.withhold_output()),
+            done => done,
+        }
+    }
+}
+
+#[tokio::test]
+async fn nested_withheld_bash_is_not_adopted_after_a_restart() {
+    let registry = Registry::new();
+    let bash = bruh_core::tools::Bash::default();
+    let def = bash.definition();
+    registry
+        .register(Arc::new(WithheldBash(bash)), def)
+        .unwrap();
+    check_nested_loss(registry, None).await;
+}
+
+#[tokio::test]
+async fn nested_remote_bash_is_not_adopted_after_a_restart() {
+    let (_dir, registry, catalog) = fixture(true);
+    let execs = Arc::new(AtomicUsize::new(0));
+    catalog
+        .attach(
+            &catalog.root(),
+            "remote",
+            remote(Arc::new(Connects(execs.clone(), false))),
+        )
+        .await
+        .unwrap();
+    check_nested_loss(registry, Some(&execs)).await;
+}
+
+async fn check_nested_loss(registry: Registry, remote_execs: Option<&AtomicUsize>) {
+    let work = tempfile::tempdir().unwrap();
+    let cwd = work.path().canonicalize().unwrap();
+    let journal = Journal(Arc::default(), cwd.join("session.jsonl"));
+    let spools = bruh_core::spool::calls_dir(journal.path());
+    let counter = cwd.join("counter");
+    let (tx, _rx) = bruh_core::event::channel();
+    registry
+        .register(
+            Arc::new(NestedBash),
+            ToolDef {
+                name: "code".into(),
+                description: "start nested bash".into(),
+                parameters: json!({ "type": "object", "properties": {} }),
+                asyncness: bruh_core::tool::Async::Never,
+                concurrency: bruh_core::tool::Concurrency::Parallel,
+            },
+        )
+        .unwrap();
+    let mut first = bruh_core::Agent::new(
+        provider(json!([
+            { "calls": [{ "id": "s1", "name": "code", "args": "{}" }] },
+            { "text": "started" },
+        ])),
+        registry,
+        ToolCtx { cwd: cwd.clone() },
+    )
+    .with_session(Box::new(journal.clone()));
+    first.run("go", &tx).await.unwrap();
+    let records = journal.0.lock().unwrap().clone();
+    let (error, receipt) = result_of(&records, "s1");
+    assert!(!error, "{receipt}");
+    let open = Durable::fold(&records).tasks_of(journal.path());
+    let [open] = open.as_slice() else {
+        panic!("expected one open task: {open:?}");
+    };
+    let task = &open.task;
+    assert_eq!(task.tool, "bash");
+    assert!(receipt.contains(&task.id), "{receipt}");
+    assert_eq!(task.call, None);
+    assert_eq!(task.nested_job, None);
+
+    // Observe the actual executor before checking for a spool and cutting it off.
+    let remote_runs = || remote_execs.map_or(0, |n| n.load(Ordering::SeqCst));
+    let local_runs = || std::fs::read_to_string(&counter).unwrap_or_default();
+    tokio::time::timeout(Duration::from_secs(10), async {
+        while remote_runs() == 0 && local_runs().is_empty() {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await
+    .expect("nested bash never started");
+    let check_runs = || {
+        assert_eq!(remote_runs(), usize::from(remote_execs.is_some()));
+        assert_eq!(
+            local_runs(),
+            if remote_execs.is_some() { "" } else { "ran\n" }
+        );
+        assert!(!spools.exists(), "unexpected durable command spool");
+    };
+    check_runs();
+    first.tasks().shutdown(Duration::from_millis(500)).await;
+    drop(first);
+
+    // The successor has an ordinary, unwrapped local Bash under the same name.
+    let local = bruh_core::tools::builtin();
+    assert_eq!(local.snapshot().effect("bash"), Effect::Detached);
+    let mut next = bruh_core::Agent::new(
+        provider(json!([{ "text": "noted" }])),
+        local,
+        ToolCtx { cwd },
+    )
+    .with_session(Box::new(journal));
+    next.recover(records).unwrap();
+    let id = next.tasks().parse_public_id(&task.id).unwrap();
+    assert_eq!(next.tasks().state(id), Some(bruh_core::task::State::Failed));
+    assert!(next.run_pending(&tx).await.unwrap());
+    assert!(next.records().iter().any(|record| matches!(record,
+        SessionRecord::Item(bruh_core::Item::Message { text, .. })
+            if text.contains(&task.id) && text.contains(bruh_core::durable::TASK_LOST))));
+    check_runs();
+}
+
 /// A local background command started before the agent attached a computer
 /// ran on the controller (its spool is here): after a restart it is
 /// reattached here, not reported lost because the agent is restored to a

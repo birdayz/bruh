@@ -500,9 +500,11 @@ continues the turn (`Agent::recover`) whether or not a client is attached, and
 the server adopts them itself at startup and every 30 s unless started with
 `--no-resume` ([daemon](daemon.md#continuing-work-after-a-restart)). Explicit
 background execution can continue after a model turn ends, so that ending does
-not make the conversation idle for reclamation. Queued input never releases a
-foreground observer or blocking collection. The root and descendants' operation
-authorities, not delayed display events, determine whether work is still running
+not make the conversation idle for reclamation. Eligible human input can
+[hand off an interactive script](scheduling.md#foreground-background-and-wait-deadlines)
+even with an explicit deadline; feedback cannot. Queued input does not release
+direct Bash calls, inline-only work or blocking collections. The root and
+descendants' operation authorities, not delayed display events, determine whether work is still running
 or holds an uncollected result. Read-only activity handles do not keep those
 operations alive when their actual owner is shut down. Setup and cleanup are awaited on shutdown. Session writers
 enforce exclusive leases. A conversation another bruh process is writing (a

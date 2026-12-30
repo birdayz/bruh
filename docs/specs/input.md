@@ -8,11 +8,9 @@ do not own a second delivery queue.
 **Scheduling contract:** [agent scheduling](scheduling.md) separates ordered user
 intents from scoped current-work feedback. User intents retain FIFO order across
 commands; feedback must not be stranded behind a command waiting for the current
-loop to end. No queued input releases foreground work or blocking collection.
-An invocation returns an operation receipt only when it asked for background
-execution or when its documented
-[foreground handoff](scheduling.md#foreground-background-and-wait-deadlines)
-came due; input enters the
+loop to end. A foreground script can hand off for eligible human input
+([scheduling](scheduling.md#foreground-background-and-wait-deadlines));
+this never cancels the work. Input enters the
 next provider request after the current response's tool results are committed.
 One queue normally follows enqueue order. Eligibility and bounded draining
 distinguish the two logical classes; [same-journal replay](#draining-and-waking)
@@ -309,20 +307,15 @@ within the same per-step bound, owed or not.
 ## Delivery boundary
 
 One provider response and every tool-call/result pair it produces form a model
-step. No next provider request may contain an unanswered call. Each foreground
-invocation and blocking collection waits for its final result unless explicitly
-interrupted or cancelled. Only explicit background execution, and the documented
-[foreground handoff](scheduling.md#foreground-background-and-wait-deadlines) of
-a call without a deadline, can settle an
-invocation with a receipt while its independently owned work continues.
-
-Human messages, human-prepared plugin input, agent notes/requests/replies, runtime
-input, task completion markers and plugin-control next-step requests all wait for
-the same boundary. None releases a foreground observer, whether already queued
-before admission or arriving while it waits. All calls from the current response
+step. No next provider request may contain an unanswered call. The normal result is the completed value. Explicit
+background execution and the documented [foreground handoffs](scheduling.md#foreground-background-and-wait-deadlines)
+can settle an invocation with a receipt while its work continues. Eligible human
+input, including prepared human messages, can hand off a foreground script;
+agent notes, requests, replies, runtime input, task markers and plugin-control
+wakeups cannot. All calls from the current response
 still run under their declared batch ordering. Each result is committed as its
 call returns, and input is accepted only after all results are committed. The scheduler never drops a tool call,
-backgrounds it, restarts work, or invents cancellation to deliver input. This
+restarts work, or invents cancellation to deliver input. This
 applies to every agent, not just the root; details and races are in
 [scheduling](scheduling.md).
 
@@ -351,7 +344,9 @@ limit, so an oversized message cannot block its class forever. Remaining entries
 retain per-class order for the next boundary.
 
 Enqueueing wakes an idle agent; during an active step it leaves input queued for
-the next safe boundary without releasing foreground or blocking collection waits.
+the next safe boundary. Only eligible human input can hand off an interactive
+script, even with a deadline. Feedback cannot. Direct Bash calls, inline-only
+work and blocking collections keep waiting regardless of queued input.
 The wake is only a scheduling signal: authoritative queue state, not a
 notification edge, decides what input is eligible at that boundary.
 Duplicate/stale wakes, consumed task markers and ineligible commands cannot create
