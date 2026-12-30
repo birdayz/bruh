@@ -336,4 +336,10 @@ it("opens a row's calls from a bounded list's count, paging in the rest", async 
   // The two itemized calls, then what the log returned from where they end.
   await vi.waitFor(() => expect(names(callsList).length).toBeGreaterThan(2));
   expect(asked[0]).toMatchObject({ offset: 2, kind: Kind.EXPLORE });
+  // Closed and opened again, the list keeps what was paged in and asks nothing again.
+  const paged = names(callsList).length;
+  await toggle(callsList, false);
+  await toggle(callsList, true);
+  expect(names(callsList)).toHaveLength(paged);
+  expect(asked).toHaveLength(1);
 });

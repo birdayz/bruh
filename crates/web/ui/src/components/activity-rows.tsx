@@ -351,7 +351,7 @@ function ActivityRow({ group, presentation, callId, effects, cards, renderCall, 
       {/* Built once opened: a row never opened costs its summary line, not its
           calls' highlighted arguments and results or its diffs. */}
       {(open || built) && <div className="activity-detail">
-        {note}
+        {open && note}
         {own ? <>
           {own}
           <details ref={callsRef} className="activity-calls" open={callsOpen} onToggle={(event) => { if (event.target === event.currentTarget) setCallsOpen(event.currentTarget.open); }}>

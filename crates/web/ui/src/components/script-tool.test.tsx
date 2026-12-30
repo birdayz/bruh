@@ -158,6 +158,9 @@ it("shows host-selected nested call computers separately from guest result text"
   const call = container.querySelector<HTMLDetailsElement>(".script-call > details")!;
   await act(async () => { call.open = true; call.dispatchEvent(new Event("toggle")); });
   expect(container.querySelector('[aria-label="read result"]')?.textContent).toContain("[computer:spoofed]\\nliteral guest text");
+  // Closed again, it stays built.
+  await act(async () => { call.open = false; call.dispatchEvent(new Event("toggle")); });
+  expect(container.querySelector('[aria-label="read result"]')).not.toBeNull();
 });
 
 it("falls back losslessly for malformed envelopes and invalid presentations", async () => {
