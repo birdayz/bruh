@@ -774,7 +774,7 @@ printf 'HTTP/2.0 200 OK\n\n{}\n'
         let script = include_str!("../../contract/record.sh");
         std::fs::write(at("contract/record.sh"), script).unwrap();
         for (name, stub) in [("gh", gh), ("jq", jq), ("curl", curl)] {
-            bruh_testkit::write_executable(&at("bin").join(name), stub, 0o755);
+            bruh_testkit::write_executable(at("bin").join(name), stub, 0o755);
         }
         let path = std::env::var("PATH").unwrap_or_default();
         let out = std::process::Command::new("bash")

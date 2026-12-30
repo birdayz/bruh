@@ -327,7 +327,8 @@ async fn status_follows_the_run_pending_then_verdict_or_error() {
     // due for a refresh.
     age(&out, 7200);
     let mark = fake.with(|s| s.log.len());
-    status(&so, &mut String::new()).await.unwrap();
+    let url = status(&so, &mut String::new()).await.unwrap();
+    assert_eq!(url, "https://example/comment/101");
     assert_eq!(summary(&fake), body);
     assert_eq!(fake.with(|s| s.log.len()), mark);
     let (creates, comments) = fake.with(|s| (s.creates, s.comments.len()));
