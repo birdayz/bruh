@@ -76,6 +76,8 @@ const callLog = (log: typeof calls, impl: Partial<ServiceImpl<typeof BruhService
   return asked;
 };
 const row = (kind: string) => el.querySelector<HTMLElement>(`.activity-row[data-kind="${kind}"]`)!;
+/** Opens a row as a click on its summary would: a closed row builds nothing inside it. */
+const openRow = (kind: string) => toggle(row(kind).querySelector<HTMLDetailsElement>(":scope > details")!, true);
 const summaryOf = (kind: string) => row(kind).querySelector(".activity-summary")!.textContent;
 /** Opens or closes a disclosure as a click on its summary would. */
 const toggle = (details: HTMLDetailsElement, open: boolean) => act(async () => {
@@ -123,6 +125,8 @@ it("shows an effect's card in its row without a click, and says the commit again
   expect(summaryOf("commit")).toBe("");
   // Its calls stay one click further.
   expect(row("commit").querySelector<HTMLDetailsElement>(".activity-calls")!.open).toBe(false);
+  // ...and are not built until that click.
+  expect(row("commit").querySelector(".script-call")).toBeNull();
   expect(row("commit").querySelector(".activity-calls > summary")!.textContent).toBe("1 call");
   await toggle(details, false);
   expect(summaryOf("commit")).toBe("abc1234 Fix it");
@@ -150,6 +154,7 @@ it("says one push whole on its row, and shows several as their push lines", asyn
   expect(row("push").querySelector(".activity-range")!.textContent).toBe("4f1c2ab..9b2e41f");
   // Nothing left for a push line to add: the row opens to its calls.
   expect(row("push").querySelector<HTMLDetailsElement>(":scope > details")!.open).toBe(false);
+  await openRow("push");
   expect(row("push").querySelector(".push-line")).toBeNull();
   expect(names(row("push"))).toEqual(["bash"]);
 
@@ -168,9 +173,14 @@ it("shows a few messages without a click, and keeps many behind the row", async 
   expect(row("message").querySelector<HTMLDetailsElement>(":scope > details")!.open).toBe(true);
   expect(row("message").querySelectorAll(".message-card")).toHaveLength(2);
   expect(summaryOf("message")).toBe("");
+  // A fresh card: the row above was open, so it stays built.
+  await act(async () => root.render(null));
   await render(presentation(), [...["a", "b", "c", "d", "e"].map(sent), activity([group])]);
   expect(row("message").querySelector<HTMLDetailsElement>(":scope > details")!.open).toBe(false);
   expect(summaryOf("message")).toBe("a, b, c, d, e");
+  // Behind the row means not built until it opens.
+  expect(row("message").querySelectorAll(".message-card")).toHaveLength(0);
+  await openRow("message");
   expect(row("message").querySelectorAll(".message-card")).toHaveLength(5);
 });
 
@@ -195,10 +205,12 @@ it("keeps what failed in view until the row's calls say it", async () => {
 
 it("lists an exploration's actions, the verb once for a run, and how many more", async () => {
   await render();
+  await openRow("explore");
   const verbs = () => [...el.querySelectorAll('.activity-row[data-kind="explore"] .activity-explore-verb')].map((v) => v.textContent);
   expect(verbs()).toEqual(["Read", "Search"]);
   await render(presentation(), [activity([{ ...groups[0], exploreOmitted: 5 }])]);
   expect(rows()[0]).toEqual(["Explored", "1 file, 1 search, 5 more"]);
+  await openRow("explore");
   expect(el.querySelector(".activity-omitted")!.textContent).toBe("5 more actions");
 });
 
@@ -221,8 +233,17 @@ it("lists an edit's files while closed, and the rest on request", async () => {
 
 it("opens every row to the calls behind it, whatever it summarizes first", async () => {
   await render();
-  for (const row of el.querySelectorAll(".activity-row"))
+  // A closed row or calls list builds no call rows until opened.
+  expect(names(row("explore"))).toEqual([]);
+  for (const row of el.querySelectorAll(".activity-row")) {
+    const details = row.querySelector<HTMLDetailsElement>(":scope > details")!;
+    if (!details.open) await toggle(details, true);
+    const calls = row.querySelector<HTMLDetailsElement>(".activity-calls");
+    // An open row's calls list waits for its own click.
+    if (calls) expect(names(row), row.getAttribute("data-kind")!).toEqual([]);
+    if (calls) await toggle(calls, true);
     expect(names(row).length, row.getAttribute("data-kind")!).toBeGreaterThan(0);
+  }
   const explore = el.querySelector('.activity-row[data-kind="explore"]')!;
   expect(names(explore)).toEqual(["read", "bash"]);
   expect(explore.querySelector(".activity-calls > summary")!.textContent).toBe("2 calls");
@@ -232,6 +253,7 @@ it("pages a group's calls past the itemized ones from the call log", async () =>
   const log = [...calls, act_("zigbee.list_devices", { zone: "hall" }, "[]"), act_("zigbee.list_devices", { zone: "attic" }, "no such zone", true)];
   const asked = callLog(log);
   await render(presentation(), [activity([{ kind: Kind.TOOL, name: "zigbee.list_devices", calls: 4, failed: 1, itemized: [4, 5] }])]);
+  await openRow("tool");
   const row = el.querySelector('.activity-row[data-kind="tool"]')!;
   expect(rows()[0]).toEqual(["Called", "zigbee.list_devices ×4"]);
   expect(row.textContent).not.toMatch(/not (recorded|itemized)/);
@@ -243,15 +265,24 @@ it("pages a group's calls past the itemized ones from the call log", async () =>
   // With the script's whole count, so a log of another script under its id is refused.
   expect(asked[0]).toMatchObject({ conversationId: "c1", agent: "root", callId: "s", kind: Kind.TOOL, name: "zigbee.list_devices", offset: 2, expectedTotal: 9 });
   // Paged calls are ordinary rows: they open to their arguments and result.
+  const paged = [...row.querySelectorAll<HTMLDetailsElement>(".script-call > details")].at(-1)!;
+  await toggle(paged, true);
   expect(row.querySelector('[aria-label="zigbee.list_devices arguments"]')).not.toBeNull();
   expect(row.querySelectorAll(".script-call-failed")).toHaveLength(1);
   expect(row.querySelector(".script-call-more")).toBeNull();
+  // Closed and opened again, the row keeps what was paged in and asks nothing again.
+  await toggle(row.querySelector<HTMLDetailsElement>(":scope > details")!, false);
+  await openRow("tool");
+  expect(names(row)).toHaveLength(4);
+  expect(row.querySelector('[aria-label="zigbee.list_devices arguments"]')).not.toBeNull();
+  expect(asked).toHaveLength(1);
 });
 
 it("says why the remaining calls did not load, and keeps the way to retry", async () => {
   const missing = "The call log has no calls of this script: it ran before calls were logged, or its log is gone";
   callLog([], { listExecutionCalls: () => { throw new ConnectError(missing, Code.NotFound); } });
   await render(presentation(), [activity([{ kind: Kind.TOOL, name: "zigbee.list_devices", calls: 4, itemized: [4, 5] }])]);
+  await openRow("tool");
   await act(async () => el.querySelector<HTMLButtonElement>(".script-call-more button")!.click());
   await vi.waitFor(() => expect(el.querySelector(".script-call-more-error")).not.toBeNull());
   expect(el.querySelector(".script-call-more-error")!.textContent).toBe(`Could not load the remaining calls: ${missing}`);
@@ -267,11 +298,12 @@ it("says what the call log clipped, kept bare, or only counted", async () => {
     ],
   }) });
   await render(presentation(), [activity([{ kind: Kind.TOOL, name: "zigbee.list_devices", calls: 5, itemized: [4, 5] }])]);
+  await openRow("tool");
   const row = el.querySelector<HTMLElement>('.activity-row[data-kind="tool"]')!;
   await act(async () => row.querySelector<HTMLButtonElement>(".script-call-more button")!.click());
   await vi.waitFor(() => expect(row.querySelector(".script-call-more-note")).not.toBeNull());
   expect(row.querySelector(".script-call-more-note")!.textContent).toBe("1 more call was only counted: the call log is full.");
-  await act(async () => { row.querySelectorAll("details").forEach((d) => { d.open = true; }); });
+  for (const d of row.querySelectorAll<HTMLDetailsElement>(".script-call > details")) await toggle(d, true);
   const args = [...row.querySelectorAll('[aria-label="zigbee.list_devices arguments content"]')].map((n) => n.textContent);
   expect(args.at(-2)).toContain("[clipped: 70,000 bytes in all]");
   expect(args.at(-1)).toContain("[not recorded: the call log is full · 12 bytes]");
@@ -295,6 +327,7 @@ it("opens a row's calls from a bounded list's count, paging in the rest", async 
   const asked = callLog(log);
   await render(presentation(), [commit, activity([{ kind: Kind.EXPLORE, calls: 3, failed: 0, itemized: [0, 1], exploreOmitted: 2,
     explore: [{ action: { case: "read", value: { path: "src/a.ts" } }, call: 0 }] }])]);
+  await openRow("explore");
   const more = row("explore").querySelector<HTMLButtonElement>(".activity-omitted button")!;
   expect(more.textContent).toBe("2 more actions");
   await act(async () => more.click());
@@ -303,4 +336,10 @@ it("opens a row's calls from a bounded list's count, paging in the rest", async 
   // The two itemized calls, then what the log returned from where they end.
   await vi.waitFor(() => expect(names(callsList).length).toBeGreaterThan(2));
   expect(asked[0]).toMatchObject({ offset: 2, kind: Kind.EXPLORE });
+  // Closed and opened again, the list keeps what was paged in and asks nothing again.
+  const paged = names(callsList).length;
+  await toggle(callsList, false);
+  await toggle(callsList, true);
+  expect(names(callsList)).toHaveLength(paged);
+  expect(asked).toHaveLength(1);
 });
