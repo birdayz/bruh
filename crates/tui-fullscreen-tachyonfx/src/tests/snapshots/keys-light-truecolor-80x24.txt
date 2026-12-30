@@ -3,17 +3,17 @@
     Keys
     ────────────────────────────────────────────────────────────────────────
     Composer
-      Enter                              send (queued behind a running turn)
-      Shift-Enter / Alt-Enter / Ctrl-J   new line
-      Esc                                stop the running turn
-      Ctrl-C                             clear, or quit when empty
-      Ctrl-D                             quit
-      Shift-Tab                          next reasoning effort
-      :                                  command line; Tab completes
+      Enter                            send (queued behind a running turn)
+      Shift-/Alt-/Ctrl-Enter, Ctrl-J   new line
+      Ctrl-Space                       dictate (Enter sends, Esc stops)
+      Esc                              stop the running turn
+      Ctrl-C                           clear, or quit when empty
+      Ctrl-D                           quit
+      Shift-Tab                        next reasoning effort
+      :                                command line; Tab completes
     Panels
-      Ctrl-F  (:fork)                    fork the conversation and open the
-      Ctrl-N  (:browser)                 view the browser
-      Ctrl-G  (:panel)                   toggle the session panel
+      Ctrl-F  (:fork)                  fork the conversation and open the fo
+      Ctrl-N  (:browser)               view the browser
 ▎   ↑↓ PgUp/PgDn scroll  ·  Esc close
 ▎
 ▎
@@ -46,61 +46,61 @@
  6  78..80  #8f94ae on #eceefe
  7   0..2   #8f94ae on #eceefe
  7   2..4   #262b4d on #d5dbf4
- 7   4..41  #2b4c99 on #d5dbf4
- 7  41..78  #262b4d on #d5dbf4
+ 7   4..39  #2b4c99 on #d5dbf4
+ 7  39..78  #262b4d on #d5dbf4
  7  78..80  #8f94ae on #eceefe
  8   0..2   #8f94ae on #eceefe
  8   2..4   #262b4d on #d5dbf4
- 8   4..41  #2b4c99 on #d5dbf4
- 8  41..78  #262b4d on #d5dbf4
+ 8   4..39  #2b4c99 on #d5dbf4
+ 8  39..78  #262b4d on #d5dbf4
  8  78..80  #8f94ae on #eceefe
  9   0..2   #8f94ae on #eceefe
  9   2..4   #262b4d on #d5dbf4
- 9   4..41  #2b4c99 on #d5dbf4
- 9  41..78  #262b4d on #d5dbf4
+ 9   4..39  #2b4c99 on #d5dbf4
+ 9  39..78  #262b4d on #d5dbf4
  9  78..80  #8f94ae on #eceefe
 10   0..2   #8f94ae on #eceefe
 10   2..4   #262b4d on #d5dbf4
-10   4..41  #2b4c99 on #d5dbf4
-10  41..78  #262b4d on #d5dbf4
+10   4..39  #2b4c99 on #d5dbf4
+10  39..78  #262b4d on #d5dbf4
 10  78..80  #8f94ae on #eceefe
 11   0..2   #8f94ae on #eceefe
 11   2..4   #262b4d on #d5dbf4
-11   4..41  #2b4c99 on #d5dbf4
-11  41..78  #262b4d on #d5dbf4
+11   4..39  #2b4c99 on #d5dbf4
+11  39..78  #262b4d on #d5dbf4
 11  78..80  #8f94ae on #eceefe
 12   0..2   #8f94ae on #eceefe
 12   2..4   #262b4d on #d5dbf4
-12   4..41  #2b4c99 on #d5dbf4
-12  41..78  #262b4d on #d5dbf4
+12   4..39  #2b4c99 on #d5dbf4
+12  39..78  #262b4d on #d5dbf4
 12  78..80  #8f94ae on #eceefe
 13   0..2   #8f94ae on #eceefe
 13   2..4   #262b4d on #d5dbf4
-13   4..41  #2b4c99 on #d5dbf4
-13  41..78  #262b4d on #d5dbf4
+13   4..39  #2b4c99 on #d5dbf4
+13  39..78  #262b4d on #d5dbf4
 13  78..80  #8f94ae on #eceefe
 14   0..2   #8f94ae on #eceefe
-14   2..78  #262b4d on #d5dbf4
+14   2..4   #262b4d on #d5dbf4
+14   4..39  #2b4c99 on #d5dbf4
+14  39..78  #262b4d on #d5dbf4
 14  78..80  #8f94ae on #eceefe
 15   0..2   #8f94ae on #eceefe
-15   2..4   #262b4d on #d5dbf4
-15   4..10  #2b4c99 on #d5dbf4 bold
-15  10..78  #262b4d on #d5dbf4
+15   2..78  #262b4d on #d5dbf4
 15  78..80  #8f94ae on #eceefe
 16   0..2   #8f94ae on #eceefe
 16   2..4   #262b4d on #d5dbf4
-16   4..41  #2b4c99 on #d5dbf4
-16  41..78  #262b4d on #d5dbf4
+16   4..10  #2b4c99 on #d5dbf4 bold
+16  10..78  #262b4d on #d5dbf4
 16  78..80  #8f94ae on #eceefe
 17   0..2   #8f94ae on #eceefe
 17   2..4   #262b4d on #d5dbf4
-17   4..41  #2b4c99 on #d5dbf4
-17  41..78  #262b4d on #d5dbf4
+17   4..39  #2b4c99 on #d5dbf4
+17  39..78  #262b4d on #d5dbf4
 17  78..80  #8f94ae on #eceefe
 18   0..2   #8f94ae on #eceefe
 18   2..4   #262b4d on #d5dbf4
-18   4..41  #2b4c99 on #d5dbf4
-18  41..78  #262b4d on #d5dbf4
+18   4..39  #2b4c99 on #d5dbf4
+18  39..78  #262b4d on #d5dbf4
 18  78..80  #8f94ae on #eceefe
 19   0..2   #8f94ae on #eceefe
 19   2..78  #262b4d on #d5dbf4

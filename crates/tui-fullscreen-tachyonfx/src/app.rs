@@ -252,6 +252,11 @@ pub struct App {
     pub fx_clock: Instant,
     pub toast: Option<(String, Instant)>,
     pub message: Option<String>,
+    /// Who recognises dictated speech (`docs/specs/speech.md`); none: no
+    /// dictation in this terminal.
+    pub speech: Option<std::sync::Arc<dyn bruh_speech::Dictate>>,
+    /// A dictation writing into the composer.
+    pub dictation: Option<bruh_tui::dictation::Dictating>,
     pub progress: Option<String>,
     pub running_turn: Option<u64>,
     pub turn_started: Option<Instant>,
@@ -436,6 +441,8 @@ impl App {
             quit: Quit::default(),
             sent: 0,
             overlay: None,
+            speech: None,
+            dictation: None,
             sidebar: Sidebar::default(),
             panel_open: false,
             panel_overlay: false,
@@ -1861,6 +1868,8 @@ impl App {
         match event {
             Event::Key(key) if key.kind != KeyEventKind::Release => self.key(key),
             Event::Mouse(mouse) => self.mouse(mouse),
+            // Typed text would land inside the dictated words.
+            Event::Paste(_) if self.dictation.is_some() => Action::None,
             Event::Paste(text) => {
                 self.focus = Focus::Composer;
                 self.composer.paste(&text);
@@ -1948,6 +1957,11 @@ impl App {
         if self.quit.prompt {
             return self.quit_choice(key);
         }
+        // Before Esc stops a turn: while dictating, it stops listening.
+        if self.dictation.is_some() || dictation_toggle(&key) {
+            self.dictation_key(key);
+            return Action::None;
+        }
         let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
         let alt = key.modifiers.contains(KeyModifiers::ALT);
         let shift = key.modifiers.contains(KeyModifiers::SHIFT);
@@ -2028,12 +2042,90 @@ impl App {
         }
     }
 
+    /// A key while dictating, or Ctrl-Space to start (`docs/specs/speech.md`).
+    fn dictation_key(&mut self, key: KeyEvent) {
+        self.message = None;
+        let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
+        let Some(dictating) = &mut self.dictation else {
+            if kit::is_command(self.composer.text()) {
+                self.message = Some("dictation fills the message, not the command line".into());
+                return;
+            }
+            let Some(engine) = &self.speech else {
+                self.message = Some("dictation is not available in this terminal".into());
+                return;
+            };
+            self.focus = Focus::Composer;
+            match bruh_tui::dictation::Dictating::start(engine.as_ref(), &self.composer) {
+                Ok(dictating) => self.dictation = Some(dictating),
+                Err(error) => self.message = Some(format!("dictation: {error}")),
+            }
+            return;
+        };
+        match key.code {
+            KeyCode::Char('c') if ctrl => {
+                if let Some(mut dictating) = self.dictation.take() {
+                    dictating.splice.remove(&mut self.composer);
+                }
+            }
+            KeyCode::Char(' ') if ctrl => dictating.stop(),
+            KeyCode::Esc => dictating.stop(),
+            KeyCode::Enter => {
+                dictating.send = true;
+                dictating.stop();
+            }
+            _ => {}
+        }
+    }
+
+    /// What the running dictation reports: words into the composer, and the
+    /// message sent when Enter stopped it.
+    pub fn dictation_news(&mut self, news: Option<bruh_tui::dictation::News>) -> Action {
+        use bruh_tui::dictation::News;
+        let Some(dictating) = self.dictation.as_mut() else {
+            return Action::None;
+        };
+        self.dirty = true;
+        match news {
+            Some(News::Speech(bruh_speech::Event::Text(text))) => {
+                dictating
+                    .splice
+                    .show(&mut self.composer, &text.committed, &text.tentative);
+                Action::None
+            }
+            Some(News::Speech(bruh_speech::Event::Done(text))) => {
+                dictating.splice.show(&mut self.composer, &text, "");
+                let send = dictating.send;
+                self.dictation = None;
+                if send {
+                    self.composer_key(
+                        KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE),
+                        false,
+                        false,
+                        false,
+                    )
+                } else {
+                    Action::None
+                }
+            }
+            Some(News::Speech(bruh_speech::Event::Failed(error)) | News::Recorder(error)) => {
+                self.dictation = None;
+                self.message = Some(format!("dictation: {error}"));
+                Action::None
+            }
+            None => {
+                self.dictation = None;
+                Action::None
+            }
+        }
+    }
+
     fn composer_key(&mut self, key: KeyEvent, ctrl: bool, alt: bool, shift: bool) -> Action {
         if key.code != KeyCode::Tab {
             self.completion = None;
         }
         match key.code {
-            KeyCode::Enter if shift || alt => self.composer.insert("\n"),
+            KeyCode::Enter if shift || alt || ctrl => self.composer.insert("\n"),
             KeyCode::Char('j') if ctrl => self.composer.insert("\n"),
             KeyCode::Enter => {
                 let text = self.composer.text().to_string();
@@ -2383,4 +2475,10 @@ impl App {
     pub fn exit_ready(&self, offline: bool) -> bool {
         self.quit.requested && (self.running_turn.is_none() || offline)
     }
+}
+
+/// Ctrl-Space, which starts and stops dictation. Terminals send it as NUL,
+/// which arrives as a control space.
+fn dictation_toggle(key: &KeyEvent) -> bool {
+    key.code == KeyCode::Char(' ') && key.modifiers.contains(KeyModifiers::CONTROL)
 }

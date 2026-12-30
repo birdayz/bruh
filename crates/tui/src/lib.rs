@@ -18,7 +18,7 @@ mod command;
 mod connection;
 mod delivery;
 mod diagnostics;
-mod dictation;
+pub mod dictation;
 mod entry;
 mod execution;
 mod frame;

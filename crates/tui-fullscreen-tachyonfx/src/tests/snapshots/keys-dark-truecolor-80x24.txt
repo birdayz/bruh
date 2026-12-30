@@ -3,17 +3,17 @@
     Keys
     ────────────────────────────────────────────────────────────────────────
     Composer
-      Enter                              send (queued behind a running turn)
-      Shift-Enter / Alt-Enter / Ctrl-J   new line
-      Esc                                stop the running turn
-      Ctrl-C                             clear, or quit when empty
-      Ctrl-D                             quit
-      Shift-Tab                          next reasoning effort
-      :                                  command line; Tab completes
+      Enter                            send (queued behind a running turn)
+      Shift-/Alt-/Ctrl-Enter, Ctrl-J   new line
+      Ctrl-Space                       dictate (Enter sends, Esc stops)
+      Esc                              stop the running turn
+      Ctrl-C                           clear, or quit when empty
+      Ctrl-D                           quit
+      Shift-Tab                        next reasoning effort
+      :                                command line; Tab completes
     Panels
-      Ctrl-F  (:fork)                    fork the conversation and open the
-      Ctrl-N  (:browser)                 view the browser
-      Ctrl-G  (:panel)                   toggle the session panel
+      Ctrl-F  (:fork)                  fork the conversation and open the fo
+      Ctrl-N  (:browser)               view the browser
 ▎   ↑↓ PgUp/PgDn scroll  ·  Esc close
 ▎
 ▎
@@ -46,61 +46,61 @@
  6  78..80  #5c6078 on #1a1b26
  7   0..2   #5c6078 on #1a1b26
  7   2..4   #c0caf5 on #24283b
- 7   4..41  #7aa2f7 on #24283b
- 7  41..78  #c0caf5 on #24283b
+ 7   4..39  #7aa2f7 on #24283b
+ 7  39..78  #c0caf5 on #24283b
  7  78..80  #5c6078 on #1a1b26
  8   0..2   #5c6078 on #1a1b26
  8   2..4   #c0caf5 on #24283b
- 8   4..41  #7aa2f7 on #24283b
- 8  41..78  #c0caf5 on #24283b
+ 8   4..39  #7aa2f7 on #24283b
+ 8  39..78  #c0caf5 on #24283b
  8  78..80  #5c6078 on #1a1b26
  9   0..2   #5c6078 on #1a1b26
  9   2..4   #c0caf5 on #24283b
- 9   4..41  #7aa2f7 on #24283b
- 9  41..78  #c0caf5 on #24283b
+ 9   4..39  #7aa2f7 on #24283b
+ 9  39..78  #c0caf5 on #24283b
  9  78..80  #5c6078 on #1a1b26
 10   0..2   #5c6078 on #1a1b26
 10   2..4   #c0caf5 on #24283b
-10   4..41  #7aa2f7 on #24283b
-10  41..78  #c0caf5 on #24283b
+10   4..39  #7aa2f7 on #24283b
+10  39..78  #c0caf5 on #24283b
 10  78..80  #5c6078 on #1a1b26
 11   0..2   #5c6078 on #1a1b26
 11   2..4   #c0caf5 on #24283b
-11   4..41  #7aa2f7 on #24283b
-11  41..78  #c0caf5 on #24283b
+11   4..39  #7aa2f7 on #24283b
+11  39..78  #c0caf5 on #24283b
 11  78..80  #5c6078 on #1a1b26
 12   0..2   #5c6078 on #1a1b26
 12   2..4   #c0caf5 on #24283b
-12   4..41  #7aa2f7 on #24283b
-12  41..78  #c0caf5 on #24283b
+12   4..39  #7aa2f7 on #24283b
+12  39..78  #c0caf5 on #24283b
 12  78..80  #5c6078 on #1a1b26
 13   0..2   #5c6078 on #1a1b26
 13   2..4   #c0caf5 on #24283b
-13   4..41  #7aa2f7 on #24283b
-13  41..78  #c0caf5 on #24283b
+13   4..39  #7aa2f7 on #24283b
+13  39..78  #c0caf5 on #24283b
 13  78..80  #5c6078 on #1a1b26
 14   0..2   #5c6078 on #1a1b26
-14   2..78  #c0caf5 on #24283b
+14   2..4   #c0caf5 on #24283b
+14   4..39  #7aa2f7 on #24283b
+14  39..78  #c0caf5 on #24283b
 14  78..80  #5c6078 on #1a1b26
 15   0..2   #5c6078 on #1a1b26
-15   2..4   #c0caf5 on #24283b
-15   4..10  #7aa2f7 on #24283b bold
-15  10..78  #c0caf5 on #24283b
+15   2..78  #c0caf5 on #24283b
 15  78..80  #5c6078 on #1a1b26
 16   0..2   #5c6078 on #1a1b26
 16   2..4   #c0caf5 on #24283b
-16   4..41  #7aa2f7 on #24283b
-16  41..78  #c0caf5 on #24283b
+16   4..10  #7aa2f7 on #24283b bold
+16  10..78  #c0caf5 on #24283b
 16  78..80  #5c6078 on #1a1b26
 17   0..2   #5c6078 on #1a1b26
 17   2..4   #c0caf5 on #24283b
-17   4..41  #7aa2f7 on #24283b
-17  41..78  #c0caf5 on #24283b
+17   4..39  #7aa2f7 on #24283b
+17  39..78  #c0caf5 on #24283b
 17  78..80  #5c6078 on #1a1b26
 18   0..2   #5c6078 on #1a1b26
 18   2..4   #c0caf5 on #24283b
-18   4..41  #7aa2f7 on #24283b
-18  41..78  #c0caf5 on #24283b
+18   4..39  #7aa2f7 on #24283b
+18  39..78  #c0caf5 on #24283b
 18  78..80  #5c6078 on #1a1b26
 19   0..2   #5c6078 on #1a1b26
 19   2..78  #c0caf5 on #24283b

@@ -114,8 +114,8 @@ Colours follow the terminal: light backgrounds, 256 or 16 colours and
 `NO_COLOR` are detected. `tui.theme` and `tui.colors` in the config, or
 `BRUH_THEME=dark|light` and `BRUH_COLORS=truecolor|256|16|none` for one run,
 override ([full-screen colours](specs/config.md#full-screen-colours)).
-Press F1 for the key map. The renderer is experimental: for sign-in, secrets,
-dictation or the full script call log, use inline. See the [renderer guide](../crates/tui-fullscreen-tachyonfx/README.md)
+Press F1 for the key map. Ctrl-Space dictates, as inline. The renderer is
+experimental: for sign-in, secrets or the full script call log, use inline. See the [renderer guide](../crates/tui-fullscreen-tachyonfx/README.md)
 for the remaining differences and scrollback options.
 
 For an embedded, ChatGPT-style browser UI, run:

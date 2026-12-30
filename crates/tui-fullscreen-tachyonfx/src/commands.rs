@@ -103,7 +103,8 @@ pub fn help() -> Vec<(String, Vec<(String, String)>)> {
             "Composer",
             &[
                 ("Enter", "send (queued behind a running turn)"),
-                ("Shift-Enter / Alt-Enter / Ctrl-J", "new line"),
+                ("Shift-/Alt-/Ctrl-Enter, Ctrl-J", "new line"),
+                ("Ctrl-Space", "dictate (Enter sends, Esc stops)"),
                 ("Esc", "stop the running turn"),
                 ("Ctrl-C", "clear, or quit when empty"),
                 ("Ctrl-D", "quit"),

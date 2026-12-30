@@ -129,9 +129,9 @@ not change an already-open browser.
 ## Chrome
 
 Every row earns its place: the transcript, one blank row, the composer card
-(a padding row, the text, and a last row that only says something while a
-turn runs: a pulse, its time, the running tool, Esc interrupt; or while
-typing a `:` command: what fits), and the status bar. No permanent key
+(a padding row, the text, and a last row that only says something while
+dictating: the clock and its keys; while a turn runs: a pulse, its time, the
+running tool, Esc interrupt; or while typing a `:` command: what fits), and the status bar. No permanent key
 hints: F1 has them; the empty session points at it.
 
 ## Startup
@@ -163,7 +163,7 @@ On exit the transcript's last 2,000 rows are written to the normal screen
 ## Not here
 
 Provider sign-in from the picker, viewing another agent's conversation,
-secrets, dictation, prompt history, `--think` expansion, status palette
+secrets, prompt history, `--think` expansion, status palette
 customization, setting the window title,
 `:delivery`, `:diagnostics`, `:scripts`, plugin commands, queued-message
 previews, images, the script call log past what a result itemized
