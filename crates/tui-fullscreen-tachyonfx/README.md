@@ -163,7 +163,7 @@ On exit the transcript's last 2,000 rows are written to the normal screen
 ## Not here
 
 Provider sign-in from the picker, viewing another agent's conversation,
-secrets, dictation, prompt history, `--think` expansion, status palette
+secrets, prompt history, `--think` expansion, status palette
 customization, setting the window title,
 `:delivery`, `:diagnostics`, `:scripts`, plugin commands, queued-message
 previews, images, the script call log past what a result itemized

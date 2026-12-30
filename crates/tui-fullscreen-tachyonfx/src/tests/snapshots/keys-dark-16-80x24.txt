@@ -3,17 +3,17 @@
     Keys
     ────────────────────────────────────────────────────────────────────────
     Composer
-      Enter                              send (queued behind a running turn)
-      Shift-Enter / Alt-Enter / Ctrl-J   new line
-      Esc                                stop the running turn
-      Ctrl-C                             clear, or quit when empty
-      Ctrl-D                             quit
-      Shift-Tab                          next reasoning effort
-      :                                  command line; Tab completes
+      Enter                            send (queued behind a running turn)
+      Shift-/Alt-/Ctrl-Enter, Ctrl-J   new line
+      Ctrl-Space                       dictate (Enter sends, Esc stops)
+      Esc                              stop the running turn
+      Ctrl-C                           clear, or quit when empty
+      Ctrl-D                           quit
+      Shift-Tab                        next reasoning effort
+      :                                command line; Tab completes
     Panels
-      Ctrl-F  (:fork)                    fork the conversation and open the
-      Ctrl-N  (:browser)                 view the browser
-      Ctrl-G  (:panel)                   toggle the session panel
+      Ctrl-F  (:fork)                  fork the conversation and open the fo
+      Ctrl-N  (:browser)               view the browser
 ▎   ↑↓ PgUp/PgDn scroll  ·  Esc close
 ▎
 ▎
@@ -36,39 +36,39 @@
  6   4..12  LightBlue on Reset bold
  6  78..80  DarkGray on Reset
  7   0..2   DarkGray on Reset
- 7   4..41  LightBlue on Reset
+ 7   4..39  LightBlue on Reset
  7  78..80  DarkGray on Reset
  8   0..2   DarkGray on Reset
- 8   4..41  LightBlue on Reset
+ 8   4..39  LightBlue on Reset
  8  78..80  DarkGray on Reset
  9   0..2   DarkGray on Reset
- 9   4..41  LightBlue on Reset
+ 9   4..39  LightBlue on Reset
  9  78..80  DarkGray on Reset
 10   0..2   DarkGray on Reset
-10   4..41  LightBlue on Reset
+10   4..39  LightBlue on Reset
 10  78..80  DarkGray on Reset
 11   0..2   DarkGray on Reset
-11   4..41  LightBlue on Reset
+11   4..39  LightBlue on Reset
 11  78..80  DarkGray on Reset
 12   0..2   DarkGray on Reset
-12   4..41  LightBlue on Reset
+12   4..39  LightBlue on Reset
 12  78..80  DarkGray on Reset
 13   0..2   DarkGray on Reset
-13   4..41  LightBlue on Reset
+13   4..39  LightBlue on Reset
 13  78..80  DarkGray on Reset
 14   0..2   DarkGray on Reset
+14   4..39  LightBlue on Reset
 14  78..80  DarkGray on Reset
 15   0..2   DarkGray on Reset
-15   4..10  LightBlue on Reset bold
 15  78..80  DarkGray on Reset
 16   0..2   DarkGray on Reset
-16   4..41  LightBlue on Reset
+16   4..10  LightBlue on Reset bold
 16  78..80  DarkGray on Reset
 17   0..2   DarkGray on Reset
-17   4..41  LightBlue on Reset
+17   4..39  LightBlue on Reset
 17  78..80  DarkGray on Reset
 18   0..2   DarkGray on Reset
-18   4..41  LightBlue on Reset
+18   4..39  LightBlue on Reset
 18  78..80  DarkGray on Reset
 19   0..2   DarkGray on Reset
 19  78..80  DarkGray on Reset

@@ -3,24 +3,24 @@
   A reply.      Keys
                 ────────────────────────────────────────────────────────────────────────────────────────
                 Composer
-                  Enter                              send (queued behind a running turn)
-                  Shift-Enter / Alt-Enter / Ctrl-J   new line
-                  Esc                                stop the running turn
-                  Ctrl-C                             clear, or quit when empty
-                  Ctrl-D                             quit
-                  Shift-Tab                          next reasoning effort
-                  :                                  command line; Tab completes
+                  Enter                            send (queued behind a running turn)
+                  Shift-/Alt-/Ctrl-Enter, Ctrl-J   new line
+                  Ctrl-Space                       dictate (Enter sends, Esc stops)
+                  Esc                              stop the running turn
+                  Ctrl-C                           clear, or quit when empty
+                  Ctrl-D                           quit
+                  Shift-Tab                        next reasoning effort
+                  :                                command line; Tab completes
                 Panels
-                  Ctrl-F  (:fork)                    fork the conversation and open the fork
-                  Ctrl-N  (:browser)                 view the browser
-                  Ctrl-G  (:panel)                   toggle the session panel
-                  Alt-↑/↓                            scroll the session panel
-                  :browser-profile                   choose a Firefox profile
-                  Ctrl-P                             provider, model and effort
-                  Ctrl-S                             saved sessions
-                  Ctrl-K                             skills
-                  Ctrl-M  (:mcp)                     MCP servers
-                  Ctrl-B                             background tasks
+                  Ctrl-F  (:fork)                  fork the conversation and open the fork
+                  Ctrl-N  (:browser)               view the browser
+                  Ctrl-G  (:panel)                 toggle the session panel
+                  Alt-↑/↓                          scroll the session panel
+                  :browser-profile                 choose a Firefox profile
+                  Ctrl-P                           provider, model and effort
+                  Ctrl-S                           saved sessions
+                  Ctrl-K                           skills
+                  Ctrl-M  (:mcp)                   MCP servers
                 ↑↓ PgUp/PgDn scroll  ·  Esc close
 ▎
 ▎ Message bruh
@@ -54,96 +54,96 @@
  6 106..120 #5c6078 on #1a1b26
  7   0..14  #5c6078 on #1a1b26
  7  14..16  #c0caf5 on #24283b
- 7  16..53  #7aa2f7 on #24283b
- 7  53..106 #c0caf5 on #24283b
+ 7  16..51  #7aa2f7 on #24283b
+ 7  51..106 #c0caf5 on #24283b
  7 106..120 #5c6078 on #1a1b26
  8   0..14  #5c6078 on #1a1b26
  8  14..16  #c0caf5 on #24283b
- 8  16..53  #7aa2f7 on #24283b
- 8  53..106 #c0caf5 on #24283b
+ 8  16..51  #7aa2f7 on #24283b
+ 8  51..106 #c0caf5 on #24283b
  8 106..120 #5c6078 on #1a1b26
  9   0..14  #5c6078 on #1a1b26
  9  14..16  #c0caf5 on #24283b
- 9  16..53  #7aa2f7 on #24283b
- 9  53..106 #c0caf5 on #24283b
+ 9  16..51  #7aa2f7 on #24283b
+ 9  51..106 #c0caf5 on #24283b
  9 106..120 #5c6078 on #1a1b26
 10   0..14  #5c6078 on #1a1b26
 10  14..16  #c0caf5 on #24283b
-10  16..53  #7aa2f7 on #24283b
-10  53..106 #c0caf5 on #24283b
+10  16..51  #7aa2f7 on #24283b
+10  51..106 #c0caf5 on #24283b
 10 106..120 #5c6078 on #1a1b26
 11   0..14  #5c6078 on #1a1b26
 11  14..16  #c0caf5 on #24283b
-11  16..53  #7aa2f7 on #24283b
-11  53..106 #c0caf5 on #24283b
+11  16..51  #7aa2f7 on #24283b
+11  51..106 #c0caf5 on #24283b
 11 106..120 #5c6078 on #1a1b26
 12   0..14  #5c6078 on #1a1b26
 12  14..16  #c0caf5 on #24283b
-12  16..53  #7aa2f7 on #24283b
-12  53..106 #c0caf5 on #24283b
+12  16..51  #7aa2f7 on #24283b
+12  51..106 #c0caf5 on #24283b
 12 106..120 #5c6078 on #1a1b26
 13   0..14  #5c6078 on #1a1b26
 13  14..16  #c0caf5 on #24283b
-13  16..53  #7aa2f7 on #24283b
-13  53..106 #c0caf5 on #24283b
+13  16..51  #7aa2f7 on #24283b
+13  51..106 #c0caf5 on #24283b
 13 106..120 #5c6078 on #1a1b26
 14   0..14  #5c6078 on #1a1b26
-14  14..106 #c0caf5 on #24283b
+14  14..16  #c0caf5 on #24283b
+14  16..51  #7aa2f7 on #24283b
+14  51..106 #c0caf5 on #24283b
 14 106..120 #5c6078 on #1a1b26
 15   0..14  #5c6078 on #1a1b26
-15  14..16  #c0caf5 on #24283b
-15  16..22  #7aa2f7 on #24283b bold
-15  22..106 #c0caf5 on #24283b
+15  14..106 #c0caf5 on #24283b
 15 106..120 #5c6078 on #1a1b26
 16   0..14  #5c6078 on #1a1b26
 16  14..16  #c0caf5 on #24283b
-16  16..53  #7aa2f7 on #24283b
-16  53..106 #c0caf5 on #24283b
+16  16..22  #7aa2f7 on #24283b bold
+16  22..106 #c0caf5 on #24283b
 16 106..120 #5c6078 on #1a1b26
 17   0..14  #5c6078 on #1a1b26
 17  14..16  #c0caf5 on #24283b
-17  16..53  #7aa2f7 on #24283b
-17  53..106 #c0caf5 on #24283b
+17  16..51  #7aa2f7 on #24283b
+17  51..106 #c0caf5 on #24283b
 17 106..120 #5c6078 on #1a1b26
 18   0..14  #5c6078 on #1a1b26
 18  14..16  #c0caf5 on #24283b
-18  16..53  #7aa2f7 on #24283b
-18  53..106 #c0caf5 on #24283b
+18  16..51  #7aa2f7 on #24283b
+18  51..106 #c0caf5 on #24283b
 18 106..120 #5c6078 on #1a1b26
 19   0..14  #5c6078 on #1a1b26
 19  14..16  #c0caf5 on #24283b
-19  16..53  #7aa2f7 on #24283b
-19  53..106 #c0caf5 on #24283b
+19  16..51  #7aa2f7 on #24283b
+19  51..106 #c0caf5 on #24283b
 19 106..120 #5c6078 on #1a1b26
 20   0..14  #5c6078 on #1a1b26
 20  14..16  #c0caf5 on #24283b
-20  16..53  #7aa2f7 on #24283b
-20  53..106 #c0caf5 on #24283b
+20  16..51  #7aa2f7 on #24283b
+20  51..106 #c0caf5 on #24283b
 20 106..120 #5c6078 on #1a1b26
 21   0..14  #5c6078 on #1a1b26
 21  14..16  #c0caf5 on #24283b
-21  16..53  #7aa2f7 on #24283b
-21  53..106 #c0caf5 on #24283b
+21  16..51  #7aa2f7 on #24283b
+21  51..106 #c0caf5 on #24283b
 21 106..120 #5c6078 on #1a1b26
 22   0..14  #5c6078 on #1a1b26
 22  14..16  #c0caf5 on #24283b
-22  16..53  #7aa2f7 on #24283b
-22  53..106 #c0caf5 on #24283b
+22  16..51  #7aa2f7 on #24283b
+22  51..106 #c0caf5 on #24283b
 22 106..120 #5c6078 on #1a1b26
 23   0..14  #5c6078 on #1a1b26
 23  14..16  #c0caf5 on #24283b
-23  16..53  #7aa2f7 on #24283b
-23  53..106 #c0caf5 on #24283b
+23  16..51  #7aa2f7 on #24283b
+23  51..106 #c0caf5 on #24283b
 23 106..120 #5c6078 on #1a1b26
 24   0..14  #5c6078 on #1a1b26
 24  14..16  #c0caf5 on #24283b
-24  16..53  #7aa2f7 on #24283b
-24  53..106 #c0caf5 on #24283b
+24  16..51  #7aa2f7 on #24283b
+24  51..106 #c0caf5 on #24283b
 24 106..120 #5c6078 on #1a1b26
 25   0..14  #5c6078 on #1a1b26
 25  14..16  #c0caf5 on #24283b
-25  16..53  #7aa2f7 on #24283b
-25  53..106 #c0caf5 on #24283b
+25  16..51  #7aa2f7 on #24283b
+25  51..106 #c0caf5 on #24283b
 25 106..120 #5c6078 on #1a1b26
 26   0..14  #5c6078 on #1a1b26
 26  14..106 #c0caf5 on #24283b

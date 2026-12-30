@@ -10,6 +10,7 @@ bruh-core.workspace = true
 bruh-md.workspace = true
 bruh-proto.workspace = true
 bruh-tui.workspace = true
+bruh-speech.workspace = true
 
 anyhow.workspace = true
 futures-util.workspace = true

@@ -83,6 +83,16 @@ impl Screen {
     }
 }
 
+/// What the running dictation reports, or never without one.
+async fn next_dictation(
+    dictation: &mut Option<bruh_tui::dictation::Dictating>,
+) -> Option<bruh_tui::dictation::News> {
+    match dictation {
+        Some(dictation) => dictation.next().await,
+        None => std::future::pending().await,
+    }
+}
+
 async fn next_news(root: &mut Option<link::Root>) -> Option<link::News> {
     match root {
         Some(root) => root.news.recv().await,
@@ -459,6 +469,7 @@ async fn run(
         palette,
     });
     app.name_saves = names::Saves::new(opts.sessions.clone());
+    app.speech = opts.speech.clone();
     if let Some(shown) = opts.sessions.as_ref().and_then(|sessions| sessions.shown())
         && shown.path.as_deref().map(Path::new) == inbox.session_path().as_deref()
     {
@@ -553,6 +564,9 @@ async fn run(
             || app.blocks.iter().rev().take(8).any(|b| b.volatile())
         {
             Some(painted + TICK)
+        } else if let Some(dictating) = &app.dictation {
+            // The listening clock's next second.
+            Some(Instant::now() + dictating.tick())
         } else {
             app.toast_due()
         };
@@ -659,10 +673,16 @@ async fn run(
                 app.dirty = true;
             }
             Some(update) = task_news.recv() => app.task_update(update),
+            news = next_dictation(&mut app.dictation) => {
+                action = app.dictation_news(news);
+            }
             _ = tokio::time::sleep_until(wake.unwrap_or(now).into()), if wake.is_some() => {
                 app.autoscroll_tick();
                 if app.running_turn.is_some() && painted.elapsed() >= TICK {
                     app.frame = app.frame.wrapping_add(1);
+                    app.dirty = true;
+                }
+                if app.dictation.is_some() {
                     app.dirty = true;
                 }
             }

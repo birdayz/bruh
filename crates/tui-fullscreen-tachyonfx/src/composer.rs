@@ -170,21 +170,73 @@ impl Composer {
     /// The rows shown at `width`, at most `height` of them around the
     /// caret, and where the caret is among them (row, column).
     pub fn view(&mut self, width: usize, height: usize) -> (Vec<String>, (usize, usize)) {
+        let (first, row) = self.window(width, height);
         let cursor = self.cursor;
         let rows = self.rows(width).to_vec();
-        // The caret's row: the last one starting at or before it, a row
-        // break between two rows of a wrapped line belonging to the later.
-        let row = rows
-            .iter()
-            .rposition(|(from, _)| *from <= cursor)
-            .unwrap_or(0);
-        let first = (row + 1).saturating_sub(height);
         let col = self.text[rows[row].0..cursor.max(rows[row].0)].width();
         let shown = rows[first..(first + height).min(rows.len())]
             .iter()
             .map(|(from, to)| self.text[*from..*to].replace('\t', " "))
             .collect();
         (shown, (row - first, col.min(width)))
+    }
+
+    /// The first row shown at `width` and `height`, and the caret's row.
+    fn window(&mut self, width: usize, height: usize) -> (usize, usize) {
+        let cursor = self.cursor;
+        let rows = self.rows(width);
+        // The caret's row: the last one starting at or before it, a row
+        // break between two rows of a wrapped line belonging to the later.
+        let row = rows
+            .iter()
+            .rposition(|(from, _)| *from <= cursor)
+            .unwrap_or(0);
+        ((row + 1).saturating_sub(height), row)
+    }
+
+    /// Where bytes `range` of the text are drawn among the rows [`Self::view`]
+    /// shows: (row, first column, last column) per row they touch.
+    pub fn place(
+        &mut self,
+        width: usize,
+        height: usize,
+        range: std::ops::Range<usize>,
+    ) -> Vec<(usize, usize, usize)> {
+        let (first, _) = self.window(width, height);
+        let rows = self.rows(width).to_vec();
+        let mut placed = Vec::new();
+        for (i, (from, to)) in rows.iter().enumerate().skip(first).take(height) {
+            let (start, end) = (range.start.max(*from), range.end.min(*to));
+            if start >= end {
+                continue;
+            }
+            let col = |at: usize| self.text[*from..at].replace('\t', " ").width();
+            placed.push((i - first, col(start), col(end)));
+        }
+        placed
+    }
+}
+
+/// Dictation writes at the caret and rewrites its own words as they settle.
+impl bruh_tui::dictation::Editor for Composer {
+    fn text(&self) -> &str {
+        &self.text
+    }
+
+    fn cursor(&self) -> usize {
+        self.cursor
+    }
+
+    fn replace_range(&mut self, range: std::ops::Range<usize>, text: &str) {
+        let mut end = range.end.min(self.text.len());
+        let mut start = range.start.min(end);
+        // A range from a text that has since changed under it: append.
+        if !self.text.is_char_boundary(start) || !self.text.is_char_boundary(end) {
+            (start, end) = (self.text.len(), self.text.len());
+        }
+        self.text.replace_range(start..end, text);
+        self.cursor = start + text.len();
+        self.changed();
     }
 }
 
@@ -203,6 +255,23 @@ fn column_byte(line: &str, col: usize) -> usize {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn dictation_splices_at_the_caret_and_takes_itself_back() {
+        use bruh_tui::dictation::Splice;
+        let mut c = Composer::default();
+        c.insert("fix this please");
+        for _ in 0.." please".len() {
+            c.left();
+        }
+        let mut splice = Splice::at(&c);
+        splice.show(&mut c, "und", "dann");
+        assert_eq!(c.text(), "fix this und dann please");
+        splice.show(&mut c, "und dann.", "");
+        assert_eq!(c.text(), "fix this und dann. please");
+        splice.remove(&mut c);
+        assert_eq!(c.text(), "fix this please");
+    }
 
     #[test]
     fn editing_moves_through_lines_and_pastes_normalize_line_endings() {

@@ -3,17 +3,17 @@
     Keys
     ────────────────────────────────────────────────────────────────────────
     Composer
-      Enter                              send (queued behind a running turn)
-      Shift-Enter / Alt-Enter / Ctrl-J   new line
-      Esc                                stop the running turn
-      Ctrl-C                             clear, or quit when empty
-      Ctrl-D                             quit
-      Shift-Tab                          next reasoning effort
-      :                                  command line; Tab completes
+      Enter                            send (queued behind a running turn)
+      Shift-/Alt-/Ctrl-Enter, Ctrl-J   new line
+      Ctrl-Space                       dictate (Enter sends, Esc stops)
+      Esc                              stop the running turn
+      Ctrl-C                           clear, or quit when empty
+      Ctrl-D                           quit
+      Shift-Tab                        next reasoning effort
+      :                                command line; Tab completes
     Panels
-      Ctrl-F  (:fork)                    fork the conversation and open the
-      Ctrl-N  (:browser)                 view the browser
-      Ctrl-G  (:panel)                   toggle the session panel
+      Ctrl-F  (:fork)                  fork the conversation and open the fo
+      Ctrl-N  (:browser)               view the browser
 ▎   ↑↓ PgUp/PgDn scroll  ·  Esc close
 ▎
 ▎
@@ -21,5 +21,5 @@
 --- styles
  3   4..8   Reset on Reset bold
  6   4..12  Reset on Reset bold
-15   4..10  Reset on Reset bold
+16   4..10  Reset on Reset bold
 23   0..6   Reset on Reset bold reversed

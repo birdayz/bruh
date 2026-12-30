@@ -12,6 +12,30 @@ use tokio::sync::mpsc;
 
 use crate::input::Input;
 
+/// An editor dictation writes into: the inline prompt, or another
+/// frontend's composer.
+pub trait Editor {
+    fn text(&self) -> &str;
+    /// Byte offset of the caret.
+    fn cursor(&self) -> usize;
+    /// Replace `range` with `text`, leaving the caret after it.
+    fn replace_range(&mut self, range: std::ops::Range<usize>, text: &str);
+}
+
+impl Editor for Input {
+    fn text(&self) -> &str {
+        Input::text(self)
+    }
+
+    fn cursor(&self) -> usize {
+        Input::cursor(self)
+    }
+
+    fn replace_range(&mut self, range: std::ops::Range<usize>, text: &str) {
+        Input::replace_range(self, range, text)
+    }
+}
+
 /// What the editor shows of a dictation, and where.
 #[derive(Debug, Default, PartialEq, Eq)]
 pub struct Splice {
@@ -26,7 +50,7 @@ pub struct Splice {
 }
 
 impl Splice {
-    pub fn at(input: &Input) -> Self {
+    pub fn at(input: &impl Editor) -> Self {
         let anchor = input.cursor();
         let before = &input.text()[..anchor];
         Self {
@@ -39,7 +63,7 @@ impl Splice {
 
     /// Replace what this dictation put in the editor with `committed` and
     /// `tentative`, leaving the caret after it.
-    pub fn show(&mut self, input: &mut Input, committed: &str, tentative: &str) {
+    pub fn show(&mut self, input: &mut impl Editor, committed: &str, tentative: &str) {
         let mut text = String::new();
         for part in [committed, tentative] {
             if part.is_empty() {
@@ -61,7 +85,7 @@ impl Splice {
     }
 
     /// Take the dictated text back out.
-    pub fn remove(&mut self, input: &mut Input) {
+    pub fn remove(&mut self, input: &mut impl Editor) {
         self.show(input, "", "");
     }
 
@@ -92,7 +116,7 @@ pub struct Dictating {
 
 impl Dictating {
     /// Start listening on `source` (empty: PipeWire's default).
-    pub fn start(engine: &dyn bruh_speech::Dictate, input: &Input) -> Result<Self, String> {
+    pub fn start(engine: &dyn bruh_speech::Dictate, input: &impl Editor) -> Result<Self, String> {
         let session = engine.dictate();
         let source = engine.source();
         let recorder = Recorder::spawn(&source, session.feeder())?;
@@ -102,7 +126,7 @@ impl Dictating {
     pub fn with(
         session: bruh_speech::Dictation,
         recorder: Option<Recorder>,
-        input: &Input,
+        input: &impl Editor,
     ) -> Self {
         Self {
             session,

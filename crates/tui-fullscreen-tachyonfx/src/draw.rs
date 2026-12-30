@@ -380,6 +380,7 @@ impl App {
             Style::default().bg(theme::PANEL),
         );
         let accent = match (focused, command) {
+            _ if self.dictation.is_some() => theme::ERR,
             (false, _) => theme::RULE,
             (true, true) => theme::WARN,
             (true, false) => theme::ACCENT,
@@ -407,6 +408,15 @@ impl App {
                 Style::default().fg(theme::TEXT),
             );
         }
+        // Dictated words still being decided, dim.
+        if let Some(range) = self.dictation.as_ref().and_then(|d| d.splice.dim()) {
+            for (row, from, to) in self.composer.place(width, rows.max(1), range) {
+                let to = to.min(width) as u16;
+                for x in from as u16..to {
+                    buf[(text_x + x, area.y + 1 + row as u16)].set_fg(theme::DIM);
+                }
+            }
+        }
         let info = Rect::new(
             text_x,
             area.y + area.height - 1,
@@ -420,7 +430,12 @@ impl App {
     fn draw_activity(&mut self, buf: &mut Buffer, area: Rect) {
         let mut spans: Vec<Span> = Vec::new();
         let typed = self.composer.text();
-        if self.quit.prompt {
+        if let Some(dictating) = &self.dictation {
+            spans.push(Span::styled(
+                dictating.status(),
+                Style::default().fg(theme::ERR),
+            ));
+        } else if self.quit.prompt {
             spans.push(Span::styled(
                 "A turn is still running: (b)ackground, the daemon continues it · (s)top · (c)ancel",
                 Style::default().fg(theme::WARN),

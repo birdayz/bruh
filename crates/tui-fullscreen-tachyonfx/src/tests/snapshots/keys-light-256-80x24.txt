@@ -3,17 +3,17 @@
     Keys
     ────────────────────────────────────────────────────────────────────────
     Composer
-      Enter                              send (queued behind a running turn)
-      Shift-Enter / Alt-Enter / Ctrl-J   new line
-      Esc                                stop the running turn
-      Ctrl-C                             clear, or quit when empty
-      Ctrl-D                             quit
-      Shift-Tab                          next reasoning effort
-      :                                  command line; Tab completes
+      Enter                            send (queued behind a running turn)
+      Shift-/Alt-/Ctrl-Enter, Ctrl-J   new line
+      Ctrl-Space                       dictate (Enter sends, Esc stops)
+      Esc                              stop the running turn
+      Ctrl-C                           clear, or quit when empty
+      Ctrl-D                           quit
+      Shift-Tab                        next reasoning effort
+      :                                command line; Tab completes
     Panels
-      Ctrl-F  (:fork)                    fork the conversation and open the
-      Ctrl-N  (:browser)                 view the browser
-      Ctrl-G  (:panel)                   toggle the session panel
+      Ctrl-F  (:fork)                  fork the conversation and open the fo
+      Ctrl-N  (:browser)               view the browser
 ▎   ↑↓ PgUp/PgDn scroll  ·  Esc close
 ▎
 ▎
@@ -45,61 +45,61 @@
  6  78..80  @103 on @255
  7   0..2   @103 on @255
  7   2..4   @236 on @189
- 7   4..41  @24 on @189
- 7  41..78  @236 on @189
+ 7   4..39  @24 on @189
+ 7  39..78  @236 on @189
  7  78..80  @103 on @255
  8   0..2   @103 on @255
  8   2..4   @236 on @189
- 8   4..41  @24 on @189
- 8  41..78  @236 on @189
+ 8   4..39  @24 on @189
+ 8  39..78  @236 on @189
  8  78..80  @103 on @255
  9   0..2   @103 on @255
  9   2..4   @236 on @189
- 9   4..41  @24 on @189
- 9  41..78  @236 on @189
+ 9   4..39  @24 on @189
+ 9  39..78  @236 on @189
  9  78..80  @103 on @255
 10   0..2   @103 on @255
 10   2..4   @236 on @189
-10   4..41  @24 on @189
-10  41..78  @236 on @189
+10   4..39  @24 on @189
+10  39..78  @236 on @189
 10  78..80  @103 on @255
 11   0..2   @103 on @255
 11   2..4   @236 on @189
-11   4..41  @24 on @189
-11  41..78  @236 on @189
+11   4..39  @24 on @189
+11  39..78  @236 on @189
 11  78..80  @103 on @255
 12   0..2   @103 on @255
 12   2..4   @236 on @189
-12   4..41  @24 on @189
-12  41..78  @236 on @189
+12   4..39  @24 on @189
+12  39..78  @236 on @189
 12  78..80  @103 on @255
 13   0..2   @103 on @255
 13   2..4   @236 on @189
-13   4..41  @24 on @189
-13  41..78  @236 on @189
+13   4..39  @24 on @189
+13  39..78  @236 on @189
 13  78..80  @103 on @255
 14   0..2   @103 on @255
-14   2..78  @236 on @189
+14   2..4   @236 on @189
+14   4..39  @24 on @189
+14  39..78  @236 on @189
 14  78..80  @103 on @255
 15   0..2   @103 on @255
-15   2..4   @236 on @189
-15   4..10  @24 on @189 bold
-15  10..78  @236 on @189
+15   2..78  @236 on @189
 15  78..80  @103 on @255
 16   0..2   @103 on @255
 16   2..4   @236 on @189
-16   4..41  @24 on @189
-16  41..78  @236 on @189
+16   4..10  @24 on @189 bold
+16  10..78  @236 on @189
 16  78..80  @103 on @255
 17   0..2   @103 on @255
 17   2..4   @236 on @189
-17   4..41  @24 on @189
-17  41..78  @236 on @189
+17   4..39  @24 on @189
+17  39..78  @236 on @189
 17  78..80  @103 on @255
 18   0..2   @103 on @255
 18   2..4   @236 on @189
-18   4..41  @24 on @189
-18  41..78  @236 on @189
+18   4..39  @24 on @189
+18  39..78  @236 on @189
 18  78..80  @103 on @255
 19   0..2   @103 on @255
 19   2..78  @236 on @189
