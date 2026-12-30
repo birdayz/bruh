@@ -104,8 +104,10 @@ function isStructuredCallOutput(raw: string): boolean {
 }
 
 function CallRow({ call }: { call: Trace }) {
-  // Its arguments and result are highlighted only once opened.
+  // Its arguments and result are highlighted once first opened, then kept.
   const [open, setOpen] = useState(false);
+  const [built, setBuilt] = useState(false);
+  if (open && !built) setBuilt(true);
   const failed = call.result.is_error;
   const unsettled = failed && call.result.text.startsWith(UNSETTLED);
   const result = readableCallResult(call.result.text);
@@ -122,7 +124,7 @@ function CallRow({ call }: { call: Trace }) {
         {call.elapsed_ms != null && <span className="script-call-time">{formatDuration(call.elapsed_ms)}</span>}
         <span className="sr-only">{status}</span>
       </summary>
-      {open && <div className="script-call-detail">
+      {(open || built) && <div className="script-call-detail">
         <ScriptSection title="Arguments" label={`${call.name} arguments`} text={prettyJson(call.arguments)} language="json" />
         {!unsettled && <ScriptSection title={failed ? "Error" : "Result"} label={`${call.name} ${failed ? "error" : "result"}`} text={result} language={structured && !failed ? "json" : "text"} error={failed} />}
       </div>}

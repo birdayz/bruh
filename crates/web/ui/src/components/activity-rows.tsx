@@ -312,6 +312,12 @@ function ActivityRow({ group, presentation, callId, effects, cards, renderCall, 
   // reader chose stands, whatever arrives later.
   const [chosen, setChosen] = useState<boolean>();
   const open = chosen ?? (!!card && shownOpen(key, effects));
+  // Built on first open and kept: closing again keeps the calls paged in and
+  // what the reader opened inside.
+  const [built, setBuilt] = useState(false);
+  if (open && !built) setBuilt(true);
+  const [callsBuilt, setCallsBuilt] = useState(false);
+  if (callsOpen && !callsBuilt) setCallsBuilt(true);
   // Every row opens to the calls behind it, whatever it shows of them first:
   // a summary never stands between the reader and what happened. Those past
   // the itemized prefix come from the call log on request.
@@ -342,15 +348,15 @@ function ActivityRow({ group, presentation, callId, effects, cards, renderCall, 
         {failed && <span className="activity-failed">{group.calls > 1 ? `${group.failed} failed` : "failed"}</span>}
         <ChevronDownIcon className="activity-chevron" aria-hidden />
       </summary>
-      {/* Built only while open: a closed row costs its summary line, not its
+      {/* Built once opened: a row never opened costs its summary line, not its
           calls' highlighted arguments and results or its diffs. */}
-      {open && <div className="activity-detail">
+      {(open || built) && <div className="activity-detail">
         {note}
         {own ? <>
           {own}
           <details ref={callsRef} className="activity-calls" open={callsOpen} onToggle={(event) => { if (event.target === event.currentTarget) setCallsOpen(event.currentTarget.open); }}>
             <summary><ChevronRightIcon className="activity-calls-chevron" aria-hidden />{plural(group.calls, "call")}{failed ? ` · ${group.failed} failed` : ""}</summary>
-            {callsOpen && callList}
+            {(callsOpen || callsBuilt) && callList}
           </details>
         </> : callList}
       </div>}

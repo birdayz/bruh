@@ -125,6 +125,8 @@ it("shows an effect's card in its row without a click, and says the commit again
   expect(summaryOf("commit")).toBe("");
   // Its calls stay one click further.
   expect(row("commit").querySelector<HTMLDetailsElement>(".activity-calls")!.open).toBe(false);
+  // ...and are not built until that click.
+  expect(row("commit").querySelector(".script-call")).toBeNull();
   expect(row("commit").querySelector(".activity-calls > summary")!.textContent).toBe("1 call");
   await toggle(details, false);
   expect(summaryOf("commit")).toBe("abc1234 Fix it");
@@ -152,8 +154,8 @@ it("says one push whole on its row, and shows several as their push lines", asyn
   expect(row("push").querySelector(".activity-range")!.textContent).toBe("4f1c2ab..9b2e41f");
   // Nothing left for a push line to add: the row opens to its calls.
   expect(row("push").querySelector<HTMLDetailsElement>(":scope > details")!.open).toBe(false);
-  expect(row("push").querySelector(".push-line")).toBeNull();
   await openRow("push");
+  expect(row("push").querySelector(".push-line")).toBeNull();
   expect(names(row("push"))).toEqual(["bash"]);
 
   await render(presentation(), [push("main", "4f1c2ab9d0"), push("release"), activity([group])]);
@@ -171,6 +173,8 @@ it("shows a few messages without a click, and keeps many behind the row", async 
   expect(row("message").querySelector<HTMLDetailsElement>(":scope > details")!.open).toBe(true);
   expect(row("message").querySelectorAll(".message-card")).toHaveLength(2);
   expect(summaryOf("message")).toBe("");
+  // A fresh card: the row above was open, so it stays built.
+  await act(async () => root.render(null));
   await render(presentation(), [...["a", "b", "c", "d", "e"].map(sent), activity([group])]);
   expect(row("message").querySelector<HTMLDetailsElement>(":scope > details")!.open).toBe(false);
   expect(summaryOf("message")).toBe("a, b, c, d, e");
@@ -235,6 +239,8 @@ it("opens every row to the calls behind it, whatever it summarizes first", async
     const details = row.querySelector<HTMLDetailsElement>(":scope > details")!;
     if (!details.open) await toggle(details, true);
     const calls = row.querySelector<HTMLDetailsElement>(".activity-calls");
+    // An open row's calls list waits for its own click.
+    if (calls) expect(names(row), row.getAttribute("data-kind")!).toEqual([]);
     if (calls) await toggle(calls, true);
     expect(names(row).length, row.getAttribute("data-kind")!).toBeGreaterThan(0);
   }
@@ -264,6 +270,12 @@ it("pages a group's calls past the itemized ones from the call log", async () =>
   expect(row.querySelector('[aria-label="zigbee.list_devices arguments"]')).not.toBeNull();
   expect(row.querySelectorAll(".script-call-failed")).toHaveLength(1);
   expect(row.querySelector(".script-call-more")).toBeNull();
+  // Closed and opened again, the row keeps what was paged in and asks nothing again.
+  await toggle(row.querySelector<HTMLDetailsElement>(":scope > details")!, false);
+  await openRow("tool");
+  expect(names(row)).toHaveLength(4);
+  expect(row.querySelector('[aria-label="zigbee.list_devices arguments"]')).not.toBeNull();
+  expect(asked).toHaveLength(1);
 });
 
 it("says why the remaining calls did not load, and keeps the way to retry", async () => {

@@ -435,7 +435,8 @@ streams, only the streaming block re-renders:
 - A closed disclosure inside a script's card — an activity row, its list of
   calls, one call — builds nothing inside it until it is opened, so a card
   costs its heading and summary lines, not its calls' highlighted arguments and
-  results or its diffs. Opening one builds it then.
+  results or its diffs. Opening one builds it then, and it stays built when
+  closed again, keeping the calls paged into it and what was opened inside.
 - KaTeX loads when a message first contains `$$` math, Mermaid when a diagram is
   first drawn; until KaTeX arrives, math shows as its TeX source.
 
