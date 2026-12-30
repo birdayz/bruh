@@ -200,7 +200,10 @@ pub(crate) async fn await_release(
         tokio::time::sleep(delay).await;
         delay = (delay * 2).min(hold.poll * 4);
         let comment = read_comment(g, node).await?;
-        if comment.and_then(|c| other_holder(&c.body, run, hold)).is_none() {
+        if comment
+            .and_then(|c| other_holder(&c.body, run, hold))
+            .is_none()
+        {
             return Ok(());
         }
     }
@@ -924,16 +927,8 @@ async fn post_run(
     let mut files = HashMap::new();
     if current && already.is_none() && !sorted.new.is_empty() {
         let root = opts.repo_root.as_deref();
-        files = commentable_lines(
-            g,
-            repo,
-            pr,
-            root,
-            &data.base,
-            &rep.target.head,
-            &sorted.new,
-        )
-        .await?;
+        files =
+            commentable_lines(g, repo, pr, root, &data.base, &rep.target.head, &sorted.new).await?;
     }
     let mut inline: Vec<ReviewComment> = Vec::new();
     let mut outside: Vec<&Finding> = Vec::new();
@@ -1299,16 +1294,8 @@ async fn dry_run(
     let mut files = HashMap::new();
     if current && already.is_none() && !sorted.new.is_empty() {
         let root = opts.repo_root.as_deref();
-        files = commentable_lines(
-            g,
-            repo,
-            pr,
-            root,
-            &data.base,
-            &rep.target.head,
-            &sorted.new,
-        )
-        .await?;
+        files =
+            commentable_lines(g, repo, pr, root, &data.base, &rep.target.head, &sorted.new).await?;
     }
     let inline: Vec<ReviewComment> = sorted
         .new

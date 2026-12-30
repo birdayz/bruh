@@ -136,13 +136,8 @@ impl Live {
         std::fs::write(self.out.join(&core.result), lens_result(core, &head, &[])).unwrap();
         between();
         self.status().await;
-        let f = crate::testutil::finding(
-            "client/spec",
-            "high",
-            "pkg/client/a.go",
-            Some(4),
-            "Wrong",
-        );
+        let f =
+            crate::testutil::finding("client/spec", "high", "pkg/client/a.go", Some(4), "Wrong");
         std::fs::write(
             self.out.join(&client.result),
             lens_result(client, &head, &[f]),
@@ -169,11 +164,21 @@ async fn a_run_with_quick_progress_updates_makes_few_calls() {
     let mut l = live().await;
     l.two_old_threads();
     l.five_updates(|| {}).await;
-    assert_eq!(l.calls(0), (1, 1, 1), "{:?}", l.fake.with(|s| s.log.clone()));
+    assert_eq!(
+        l.calls(0),
+        (1, 1, 1),
+        "{:?}",
+        l.fake.with(|s| s.log.clone())
+    );
     let mark = l.mark();
     post(&l.post_opts(), &mut String::new()).await.unwrap();
     // Writes: the posting checklist, the review, two threads, the outcome.
-    assert_eq!(l.calls(mark), (1, 2, 5), "{:?}", l.fake.with(|s| s.log.clone()));
+    assert_eq!(
+        l.calls(mark),
+        (1, 2, 5),
+        "{:?}",
+        l.fake.with(|s| s.log.clone())
+    );
     l.fake.with(|s| {
         assert_eq!(s.posted.len(), 1);
         assert_eq!(s.posted[0].comments.len(), 1, "inline from the local diff");
@@ -189,7 +194,12 @@ async fn a_spaced_progress_update_reads_one_comment_and_edits_it() {
     let mut l = live().await;
     l.two_old_threads();
     l.five_updates(|| age(&l.out, 61)).await;
-    assert_eq!(l.calls(0), (1, 5, 5), "{:?}", l.fake.with(|s| s.log.clone()));
+    assert_eq!(
+        l.calls(0),
+        (1, 5, 5),
+        "{:?}",
+        l.fake.with(|s| s.log.clone())
+    );
     l.fake.with(|s| {
         assert_eq!(s.count("GraphQL read_query"), 1);
         assert_eq!(s.count("GraphQL comment_query"), 4);
@@ -329,7 +339,10 @@ async fn a_rate_limit_on_a_read_is_named_and_not_retried() {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_rate_limited_status_warns_and_the_post_stands() {
     for (retry, want) in [
-        (0, "primary rate limit exceeded, resets at 2030-01-01T00:00:00Z"),
+        (
+            0,
+            "primary rate limit exceeded, resets at 2030-01-01T00:00:00Z",
+        ),
         (60, "secondary rate limit exceeded, retry after 60 s"),
     ] {
         let fake = start("abc").await;
@@ -390,7 +403,11 @@ async fn a_rejected_position_lists_in_the_summary_but_a_rate_limit_fails() {
         assert!(s.posted.is_empty());
         assert_eq!(s.count("GraphQL add_review_mutation"), 1);
         assert_eq!(s.bruh_statuses(), [("abc".into(), "error".into())]);
-        assert!(!s.summaries()[0].1.contains("Findings not on a changed line"));
+        assert!(
+            !s.summaries()[0]
+                .1
+                .contains("Findings not on a changed line")
+        );
     });
 }
 

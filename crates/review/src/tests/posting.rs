@@ -14,7 +14,9 @@ use crate::pr::{Hold, bruh_threads, holder};
 use crate::report::{decide, merge, verify};
 use crate::status::StatusFile;
 use crate::testutil::*;
-use crate::{PostOptions, Recheck, StatusOptions, Usage, fail, post, read_json, status, write_json};
+use crate::{
+    PostOptions, Recheck, StatusOptions, Usage, fail, post, read_json, status, write_json,
+};
 
 const SUMMARY: &str = "<!-- bruh-code-review summary -->";
 

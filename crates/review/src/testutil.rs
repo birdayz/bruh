@@ -526,7 +526,8 @@ fn graphql(f: &mut FakeState, req: &Value) -> Response {
         .strip_prefix("IC_")
         .and_then(|i| i.parse::<i64>().ok())
         .unwrap_or(0);
-    let rate_limit = json!({"remaining": f.remaining.unwrap_or(5000), "resetAt": "2030-01-01T00:00:00Z"});
+    let rate_limit =
+        json!({"remaining": f.remaining.unwrap_or(5000), "resetAt": "2030-01-01T00:00:00Z"});
     match query {
         READ_QUERY => {
             if vars["threads"] == true && f.threads_error {
@@ -568,11 +569,7 @@ fn graphql(f: &mut FakeState, req: &Value) -> Response {
         COMMENT_QUERY => match f.comments.get(&comment_id) {
             Some(body) => json_response(json!({"data": {"rateLimit": rate_limit,
                 "node": comment_json(comment_id, Some(body))}})),
-            None => no_node(
-                json!({"rateLimit": rate_limit, "node": null}),
-                "node",
-                &id,
-            ),
+            None => no_node(json!({"rateLimit": rate_limit, "node": null}), "node", &id),
         },
         ADD_COMMENT_MUTATION => {
             f.creates += 1;
@@ -646,9 +643,7 @@ fn graphql(f: &mut FakeState, req: &Value) -> Response {
                 return refuse("Line could not be resolved");
             }
             let n = f.reviews.len() + 1;
-            let ids = (0..comments.len())
-                .map(|i| format!("RC{n}-{i}"))
-                .collect();
+            let ids = (0..comments.len()).map(|i| format!("RC{n}-{i}")).collect();
             let url = format!("https://example/review/{n}");
             let body = input["body"].as_str().unwrap_or_default().to_string();
             f.reviews.push(FakeReview {

@@ -15,10 +15,10 @@ use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 
 use crate::github::{
-    ADD_COMMENT_MUTATION, ADD_REVIEW_MUTATION, AddedComment, AddedReview, COMMENT_QUERY,
-    CallError, CommentData, CommitStatus, DELETE_COMMENT_MUTATION, FINISH_THREAD_MUTATION,
-    FinishedThread, GraphqlResponse, PrFile, READ_QUERY, ReadData, UPDATE_COMMENT_MUTATION,
-    UpdatedComment, commentable, github, is_bruh_review, limited, next_page, rate_limited,
+    ADD_COMMENT_MUTATION, ADD_REVIEW_MUTATION, AddedComment, AddedReview, COMMENT_QUERY, CallError,
+    CommentData, CommitStatus, DELETE_COMMENT_MUTATION, FINISH_THREAD_MUTATION, FinishedThread,
+    GraphqlResponse, PrFile, READ_QUERY, ReadData, UPDATE_COMMENT_MUTATION, UpdatedComment,
+    commentable, github, is_bruh_review, limited, next_page, rate_limited,
 };
 use crate::pr::{bruh_threads, is_summary};
 use crate::testutil::*;
@@ -542,10 +542,7 @@ async fn fake_pagination_matches_githubs() {
     // GitHub's Link header holds absolute URLs, next before last; so does the fake's.
     let (fake, _dir) = busy_fake().await;
     let resp = reqwest::Client::new()
-        .get(format!(
-            "{}/repos/o/r/pulls/7/files?per_page=100",
-            fake.url
-        ))
+        .get(format!("{}/repos/o/r/pulls/7/files?per_page=100", fake.url))
         .bearer_auth("secret")
         .send()
         .await
@@ -592,13 +589,26 @@ async fn fake_graphql_answers_have_githubs_shape() {
         ask(&fake, COMMENT_QUERY, by_id.clone()).await,
         &["graphql/comment_query"],
     );
-    let answer = ask(&fake, ADD_COMMENT_MUTATION, json!({"subject": "PR_7", "body": "x"})).await;
+    let answer = ask(
+        &fake,
+        ADD_COMMENT_MUTATION,
+        json!({"subject": "PR_7", "body": "x"}),
+    )
+    .await;
     same("add comment", answer, &["graphql/add_comment_mutation"]);
     let edit = json!({"id": format!("IC_{summary}"), "body": "x"});
     let answer = ask(&fake, UPDATE_COMMENT_MUTATION, edit.clone()).await;
-    same("update comment", answer, &["graphql/update_comment_mutation"]);
+    same(
+        "update comment",
+        answer,
+        &["graphql/update_comment_mutation"],
+    );
     let answer = ask(&fake, DELETE_COMMENT_MUTATION, by_id.clone()).await;
-    same("delete comment", answer, &["graphql/delete_comment_mutation"]);
+    same(
+        "delete comment",
+        answer,
+        &["graphql/delete_comment_mutation"],
+    );
     let answer = ask(&fake, UPDATE_COMMENT_MUTATION, edit).await;
     failed(
         "update deleted",

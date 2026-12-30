@@ -457,10 +457,7 @@ pub(crate) fn local_patches(
     .ok()?;
     let changes = parse_numstat(&renames).ok()?;
     let mut patches = Vec::new();
-    for change in changes
-        .iter()
-        .filter(|c| paths.contains(&c.path.as_str()))
-    {
+    for change in changes.iter().filter(|c| paths.contains(&c.path.as_str())) {
         let specs: Vec<String> = change
             .paths()
             .map(|p| format!(":(top,literal){p}"))

@@ -681,16 +681,9 @@ async fn update_gitlab(o: &StatusOptions, out: &mut String) -> Result<String> {
     st.repo = project.clone();
     let pr = run.target.pr;
     let mr_info = crate::gitlab::get_mr(&g, &project, pr).await?;
-    let comments = crate::pr::await_summary_gitlab(
-        &g,
-        &project,
-        pr,
-        &mr_info.web_url,
-        &run.id,
-        o.hold,
-        out,
-    )
-    .await?;
+    let comments =
+        crate::pr::await_summary_gitlab(&g, &project, pr, &mr_info.web_url, &run.id, o.hold, out)
+            .await?;
     let summary = summary_of(&comments);
     let lines = summary.map(|c| history(&c.body)).unwrap_or_default();
     write_json(&path, &st)?;

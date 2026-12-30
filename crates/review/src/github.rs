@@ -201,7 +201,10 @@ pub(crate) struct Client {
 #[derive(Debug)]
 pub(crate) enum CallError {
     /// An HTTP status GitHub answered with.
-    Api { status: u16, body: String },
+    Api {
+        status: u16,
+        body: String,
+    },
     /// The errors of a GraphQL answer.
     Graphql(Vec<GraphqlError>),
     /// A primary or secondary rate limit.
@@ -1077,7 +1080,12 @@ pub(crate) async fn read_pull_request(
         out.id = p.id;
         out.head = p.head_ref_oid;
         out.base = p.base_ref_oid;
-        take(p.comments, &mut out.comments, &mut want.comments, &mut comments);
+        take(
+            p.comments,
+            &mut out.comments,
+            &mut want.comments,
+            &mut comments,
+        );
         take(p.reviews, &mut out.reviews, &mut want.reviews, &mut reviews);
         take(
             p.review_threads,
