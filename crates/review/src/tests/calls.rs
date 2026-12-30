@@ -7,7 +7,7 @@ use std::time::Duration;
 use super::posting::{age, finding, finished, finished_run, open_threads, opts, seen, start};
 use crate::github::{ReviewComment, commentable, finding_marker, github, review_marker};
 use crate::model::{Finding, Run};
-use crate::pr::{Hold, holder, list_threads};
+use crate::pr::{Hold, commentable_lines, holder, list_threads};
 use crate::report::{merge, verify};
 use crate::status::{StatusFile, lock};
 use crate::target::local_patches;
@@ -216,6 +216,19 @@ async fn an_unchanged_checklist_is_not_edited_until_the_hold_needs_it() {
     age(&l.out, 61);
     l.status().await;
     assert_eq!(l.calls(mark), (0, 0, 0), "nothing new to show");
+    // Spend alone is nothing new.
+    age(&l.out, 61);
+    let spent = StatusOptions {
+        usage: Some(Usage {
+            requests: 9,
+            input: 9000,
+            output: 90,
+            ..Usage::default()
+        }),
+        ..l.status_opts()
+    };
+    status(&spent, &mut String::new()).await.unwrap();
+    assert_eq!(l.calls(mark), (0, 0, 0), "only the spend changed");
     // A quarter of the hold limit: written again, so the hold stays fresh.
     age(&l.out, 900);
     l.status().await;
@@ -228,6 +241,10 @@ async fn few_points_left_skip_progress_edits_but_not_the_post() {
     l.fake.with(|s| s.remaining = Some(100));
     l.five_updates(|| age(&l.out, 61)).await;
     l.fake.with(|s| assert_eq!((s.creates, s.edits), (1, 0)));
+    // The hold is refreshed all the same once it is a quarter of its limit old.
+    age(&l.out, 900);
+    l.status().await;
+    l.fake.with(|s| assert_eq!((s.creates, s.edits), (1, 1)));
     post(&l.post_opts(), &mut String::new()).await.unwrap();
     let body = l.summary();
     assert!(body.contains("### bruh code review: NAK"), "{body}");
@@ -484,9 +501,21 @@ async fn cleanup_over_rest_leaves_another_runs_summary() {
         s.limit_graphql = Some("");
         s.statuses.clear();
     });
-    post(&l.post_opts(), &mut String::new()).await.unwrap_err();
+    let mark = l.mark();
+    let err = post(&l.post_opts(), &mut String::new())
+        .await
+        .unwrap_err()
+        .to_string();
+    assert!(err.contains("rate limit"), "{err}");
     assert_eq!(l.summary(), other);
-    l.fake.with(|s| assert!(s.statuses.is_empty()));
+    l.fake.with(|s| {
+        assert!(s.statuses.is_empty());
+        // REST looked, and wrote nothing.
+        assert_eq!(
+            s.log[mark..].last().unwrap(),
+            "GET /repos/o/r/issues/7/comments"
+        );
+    });
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -514,15 +543,23 @@ async fn a_waiter_stops_when_the_holder_loses_its_marker() {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_comment_mutation_without_a_comment_is_an_error() {
     let empty = [
-        (
-            "update_comment",
-            serde_json::json!({"data": {"updateIssueComment": {"issueComment": null}}}),
-        ),
-        (
-            "add_comment",
-            serde_json::json!({"data": {"addComment": {"commentEdge": {"node": null}}}}),
-        ),
-    ];
+        serde_json::Value::Null,
+        serde_json::json!({"id": "IC_101"}),
+        serde_json::json!({"url": "https://example/comment/101"}),
+    ]
+    .into_iter()
+    .flat_map(|c| {
+        [
+            (
+                "update_comment",
+                serde_json::json!({"data": {"updateIssueComment": {"issueComment": c}}}),
+            ),
+            (
+                "add_comment",
+                serde_json::json!({"data": {"addComment": {"commentEdge": {"node": c}}}}),
+            ),
+        ]
+    });
     for (document, answer) in empty {
         let fake = start("abc").await;
         if document == "update_comment" {
@@ -771,9 +808,72 @@ async fn a_dry_run_shows_the_threads_a_pending_review_holds_back() {
     assert_eq!(plan["still_open"], serde_json::json!(["T-RC1-0"]), "{out}");
 }
 
+// The stale refusal releases its hold through REST when the edit is rate limited.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_rate_limited_stale_release_goes_through_rest() {
+    let l = live().await;
+    l.five_updates(|| {}).await;
+    l.fake.with(|s| {
+        s.head = "0".repeat(40);
+        s.limit_graphql = Some("update_comment");
+        s.statuses.clear();
+    });
+    let mark = l.mark();
+    let err = post(&l.post_opts(), &mut String::new()).await.unwrap_err();
+    assert!(err.is_stale(), "{err}");
+    let body = l.summary();
+    assert!(
+        holder(&body).is_none() && body.contains("was not posted: the PR head is now"),
+        "{body}"
+    );
+    let st: StatusFile = read_json(&l.out.join("status.json")).unwrap();
+    assert!(st.done);
+    l.fake.with(|s| {
+        assert!(s.statuses.is_empty(), "{:?}", s.statuses);
+        assert_eq!(
+            s.log[mark..],
+            [
+                "GraphQL read_query",
+                "GraphQL update_comment_mutation",
+                "GET /repos/o/r/issues/7/comments",
+                "PATCH /repos/o/r/issues/comments/101",
+            ]
+        );
+    });
+}
+
+// A finding about a whole file needs no patch at all.
+#[tokio::test(flavor = "multi_thread")]
+async fn findings_without_a_line_ask_for_no_patch() {
+    let fake = start("abc").await;
+    let mut whole = finding("F1", "correctness/logic", 1, "Whole file");
+    whole.line = None;
+    let (_d, path) = finished_run("r1", "abc", vec![whole], Some(Vec::new()));
+    post(&opts(&fake, &path), &mut String::new()).await.unwrap();
+    fake.with(|s| assert_eq!(s.count("GET /repos/o/r/pulls/7/files"), 0));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn only_the_lines_findings_name_are_indexed() {
+    let l = live().await;
+    let g = github(Some(&l.fake.github())).unwrap();
+    let mut range = finding("F1", "client/spec", 4, "Range");
+    range.path = "pkg/client/a.go".into();
+    range.start_line = Some(3);
+    let base = git_t(l.repo.path(), &["rev-parse", "HEAD~1"]);
+    let head = &l.run.target.head;
+    let root = Some(l.repo.path());
+    let lines = commentable_lines(&g, "o/r", 7, root, &base, head, &[&range])
+        .await
+        .unwrap();
+    let mut found: Vec<i64> = lines["pkg/client/a.go"].keys().copied().collect();
+    found.sort_unstable();
+    assert_eq!((lines.len(), found), (1, vec![3, 4]));
+}
+
 fn lines_of(dir: &Path, path: &str) -> Vec<i64> {
     let patches = local_patches(Some(dir), "HEAD~1", "HEAD", &[path]).unwrap();
-    let mut lines: Vec<i64> = commentable(&patches[0].1).into_keys().collect();
+    let mut lines: Vec<i64> = commentable(&patches[0].1, |_| true).into_keys().collect();
     lines.sort_unstable();
     lines
 }
@@ -805,4 +905,15 @@ fn local_patches_cover_what_github_would() {
     assert_eq!(lines_of(dir, "kept.txt"), (17..=23).collect::<Vec<_>>());
     assert_eq!(lines_of(dir, "blank.txt"), (4..=9).collect::<Vec<_>>());
     assert!(local_patches(Some(dir), "HEAD~1", &"0".repeat(40), &["kept.txt"]).is_none());
+
+    // The base branch moved on: only what the PR changed counts.
+    git_t(dir, &["checkout", "-q", "-b", "moved", "HEAD~1"]);
+    write(dir, "kept.txt", &text.replace("line 5\n", "five\n"));
+    git_t(dir, &["commit", "-q", "-am", "base moved"]);
+    let patches = local_patches(Some(dir), "moved", "main", &["kept.txt"]).unwrap();
+    assert!(
+        !patches[0].1.contains("five") && patches[0].1.contains("+twenty"),
+        "{}",
+        patches[0].1
+    );
 }

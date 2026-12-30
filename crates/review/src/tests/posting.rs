@@ -323,9 +323,13 @@ async fn status_follows_the_run_pending_then_verdict_or_error() {
     );
     let desc = fake.with(|s| s.statuses[1].description.clone());
     assert_eq!(desc, "NAK: 1 blocking reason");
-    // A later progress update leaves the finished summary alone.
+    // A later progress update leaves the finished summary alone, also once the hold would be
+    // due for a refresh.
+    age(&out, 7200);
+    let mark = fake.with(|s| s.log.len());
     status(&so, &mut String::new()).await.unwrap();
     assert_eq!(summary(&fake), body);
+    assert_eq!(fake.with(|s| s.log.len()), mark);
     let (creates, comments) = fake.with(|s| (s.creates, s.comments.len()));
     assert!(creates == 1 && comments == 1, "{creates} {comments}");
 
@@ -355,6 +359,10 @@ async fn status_follows_the_run_pending_then_verdict_or_error() {
     fail(&so2, "the verifier crashed", &mut String::new())
         .await
         .unwrap();
+    age(&out2, 7200);
+    let mark = fake.with(|s| s.log.len());
+    status(&so2, &mut String::new()).await.unwrap();
+    assert_eq!(fake.with(|s| s.log.len()), mark);
     let last = fake.with(|s| s.statuses.last().cloned().unwrap());
     assert!(last.state == "error" && last.sha == head, "{last:?}");
     let body = summary(&fake);

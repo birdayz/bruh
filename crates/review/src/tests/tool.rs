@@ -568,7 +568,7 @@ fn commentable_lines() {
     let want: HashMap<i64, i64> = [(1, 1), (2, 1), (3, 1), (4, 1), (11, 2), (12, 2)]
         .into_iter()
         .collect();
-    assert_eq!(commentable(patch), want);
+    assert_eq!(commentable(patch, |_| true), want);
 }
 
 #[test]

@@ -61,7 +61,7 @@ fn rest_responses_parse() {
     assert!(!files.is_empty());
     for f in &files {
         assert!(
-            !f.filename.is_empty() && !commentable(&f.patch).is_empty(),
+            !f.filename.is_empty() && !commentable(&f.patch, |_| true).is_empty(),
             "{}: no commentable lines in its patch",
             f.filename
         );
@@ -76,7 +76,7 @@ fn rest_responses_parse() {
     );
     let edited: RestComment = response("rest/patch_issue_comment");
     assert!(
-        comments.iter().any(|c| c.id == edited.id) && edited.html_url.contains("#issuecomment-"),
+        edited.id > 0 && edited.html_url.contains("#issuecomment-"),
         "{edited:?}"
     );
     assert_eq!(fixture("rest/post_status")["status"], 201);
@@ -155,6 +155,17 @@ fn read_query_parses() {
             .any(|t| t.is_outdated && t.line.is_none() && t.original_line.is_some()),
         "no outdated thread"
     );
+    let current = threads
+        .iter()
+        .find(|t| !t.is_outdated && !t.is_resolved)
+        .unwrap();
+    assert!(
+        current.line.is_some()
+            && !current.path.is_empty()
+            && current.comments.total_count == 1
+            && current.comments.nodes[0].id.starts_with("PRRC_"),
+        "{current:?}"
+    );
     let managed = bruh_threads(threads);
     assert!(
         managed.len() == 1
@@ -175,6 +186,11 @@ fn read_query_parses() {
 
 #[test]
 fn last_pages_have_a_null_cursor() {
+    let raw = fixture("graphql/read_query_last");
+    for c in ["comments", "reviews", "reviewThreads"] {
+        let info = &raw["response"]["data"]["repository"]["pullRequest"][c]["pageInfo"];
+        assert_eq!(info.get("endCursor"), Some(&Value::Null), "{c}");
+    }
     let pr = data::<ReadData>("graphql/read_query_last")
         .repository
         .pull_request;
@@ -190,17 +206,26 @@ fn last_pages_have_a_null_cursor() {
 
 #[test]
 fn comment_answers_parse() {
+    // The read is recorded by the script, the two writes together by hand.
     let node = data::<CommentData>("graphql/comment_query").node.unwrap();
     assert!(node.id > 0 && node.node_id.starts_with("IC_") && !node.body.is_empty());
+    assert!(node.html_url.contains("#issuecomment-"), "{node:?}");
     let added = data::<AddedComment>("graphql/add_comment_mutation")
         .add_comment
         .comment_edge
         .node;
-    assert_eq!((added.id, &added.node_id), (node.id, &node.node_id));
+    assert!(
+        added.id > 0 && added.node_id.starts_with("IC_"),
+        "{added:?}"
+    );
+    assert!(added.html_url.contains("#issuecomment-"), "{added:?}");
     let edited = data::<UpdatedComment>("graphql/update_comment_mutation")
         .update_issue_comment
         .issue_comment;
-    assert_eq!(edited.html_url, added.html_url);
+    assert_eq!(
+        (edited.id, edited.node_id, edited.html_url),
+        (added.id, added.node_id, added.html_url)
+    );
     let _: Value = data("graphql/delete_comment_mutation");
     for name in [
         "graphql/comment_query_deleted",
@@ -569,6 +594,10 @@ async fn fake_rest_answers_have_githubs_shape() {
         )
         .await
         .unwrap();
+    assert!(
+        comments.as_array().is_some_and(|a| a.len() >= 3),
+        "{comments}"
+    );
     assert_shape(
         "GET issue comments",
         &comments,
@@ -713,39 +742,68 @@ async fn fake_graphql_answers_have_githubs_shape() {
     );
 }
 
-// The recorder only reads: every `gh` goes through `call`, as a GraphQL query or a GET.
+// The recorder only reads. A copy runs against stand-ins for `gh`, which notes what it is
+// asked to send, and `jq`, which hands its arguments on: the test needs neither.
 #[test]
-fn the_recorder_only_reads() {
-    let script = include_str!("../../contract/record.sh");
-    let get = regex::Regex::new(r#"^call "repos/[^" ]*"$"#).unwrap();
-    let past_call = regex::Regex::new(r"(^|\$\(|[|;&]\s*)(gh|curl)\s").unwrap();
-    let mut recorded = 0;
-    for line in script
-        .lines()
-        .map(str::trim)
-        .filter(|l| !l.starts_with('#'))
-    {
-        if line.starts_with("call ") {
-            assert!(
-                line == r#"call graphql --input "$tmp/request""# || get.is_match(line),
-                "not a read: {line}"
-            );
-            recorded += 1;
+fn the_recorder_sends_only_reads() {
+    // `gh api -i graphql --input FILE`: the query is what `jq` was given after `--arg q`.
+    let gh = r#"#!/bin/sh
+case "$*" in
+"api -i graphql --input "*) awk 'p=="q" {print "graphql " $0; exit} {p=$0}' "$5" >>"$SENT" ;;
+"api -i repos/"*) if [ $# = 3 ]; then echo "GET $3"; else echo "OTHER $*"; fi >>"$SENT" ;;
+*) echo "OTHER $*" >>"$SENT" ;;
+esac
+printf 'HTTP/2.0 200 OK\n\n{}\n'
+"#;
+    let jq = "#!/bin/sh\nprintf '%s\\n' \"$@\"\n";
+    let curl = "#!/bin/sh\necho \"OTHER curl $*\" >>\"$SENT\"\n";
+    // Runs the script with `name`'s document replaced by `text`; what it sent.
+    let run = |replace: Option<(&str, &str)>| {
+        let tmp = tempfile::tempdir().unwrap();
+        let at = |p: &str| tmp.path().join(p);
+        for dir in ["contract", "queries", "bin"] {
+            std::fs::create_dir(at(dir)).unwrap();
         }
-        let wrapper = line.starts_with(r#"gh api -i "$@""#);
-        assert!(
-            wrapper || !past_call.is_match(line),
-            "a request past `call`: {line}"
-        );
-        if let Some(args) = line.strip_prefix("gql ") {
-            let document = args.split_whitespace().nth(1).unwrap_or_default();
-            assert!(
-                ["read_query", "comment_query"].contains(&document),
-                "not a query: {line}"
-            );
+        for (name, document) in GRAPHQL_DOCUMENTS {
+            let text = match replace {
+                Some((n, text)) if n == *name => text,
+                _ => document,
+            };
+            std::fs::write(at("queries").join(name), text).unwrap();
         }
+        let script = include_str!("../../contract/record.sh");
+        std::fs::write(at("contract/record.sh"), script).unwrap();
+        for (name, stub) in [("gh", gh), ("jq", jq), ("curl", curl)] {
+            bruh_testkit::write_executable(&at("bin").join(name), stub, 0o755);
+        }
+        let path = std::env::var("PATH").unwrap_or_default();
+        let out = std::process::Command::new("bash")
+            .arg(at("contract/record.sh"))
+            .args(["o/r", "7"])
+            .env("PATH", format!("{}:{path}", at("bin").display()))
+            .env("BRUH_QUERIES", at("queries"))
+            .env("SENT", at("sent"))
+            .output()
+            .unwrap();
+        let sent = std::fs::read_to_string(at("sent")).unwrap_or_default();
+        let stderr = String::from_utf8_lossy(&out.stderr).into_owned();
+        (out.status.success(), sent, stderr)
+    };
+    let read =
+        |line: &str| line.starts_with("GET repos/o/r/") || line.starts_with("graphql query(");
+
+    let (ok, sent, stderr) = run(None);
+    assert!(ok, "{stderr}");
+    assert!(sent.lines().all(read), "{sent}");
+    let graphql = sent.lines().filter(|l| l.starts_with("graphql ")).count();
+    assert_eq!((graphql, sent.lines().count()), (5, 8), "{sent}");
+
+    // A mutation saved under a query's name is refused before anything sends it.
+    for name in ["read_query", "comment_query"] {
+        let (ok, sent, stderr) = run(Some((name, DELETE_COMMENT_MUTATION)));
+        assert!(!ok && stderr.contains("not a query"), "{name}: {stderr}");
+        assert!(sent.lines().all(read), "{name}: {sent}");
     }
-    assert!(recorded >= 3, "{recorded}");
 }
 
 // Every REST call the client makes is one the fake answers, so has a recording: the paths

@@ -9,7 +9,7 @@
 //! answered is left alone. PRs reviewed before RFC 0023 are not migrated: their old items
 //! carry none of these markers, so nothing here touches them.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -417,11 +417,11 @@ pub(crate) async fn list_threads(g: &Client, repo: &str, pr: i64) -> Result<Vec<
     Ok(bruh_threads(data.threads))
 }
 
-/// The lines of the findings' files a review can comment on: from the local diff of the
+/// Of the lines the findings name, those a review can comment on: from the local diff of the
 /// merge base with the head, as GitHub diffs a PR, and from the API only when those commits
-/// are not here.
+/// are not here. A patch can be huge, so only those lines are indexed.
 #[allow(clippy::too_many_arguments)]
-async fn commentable_lines(
+pub(crate) async fn commentable_lines(
     g: &Client,
     repo: &str,
     pr: i64,
@@ -430,7 +430,18 @@ async fn commentable_lines(
     head: &str,
     findings: &[&Finding],
 ) -> Result<HashMap<String, HashMap<i64, i64>>> {
-    let paths: Vec<&str> = findings.iter().map(|f| f.path.as_str()).collect();
+    let mut wanted: HashMap<&str, HashSet<i64>> = HashMap::new();
+    for f in findings {
+        if let Some(line) = f.line {
+            let lines = wanted.entry(&f.path).or_default();
+            lines.insert(line);
+            lines.extend(f.start_line);
+        }
+    }
+    if wanted.is_empty() {
+        return Ok(HashMap::new());
+    }
+    let paths: Vec<&str> = wanted.keys().copied().collect();
     let patches = match local_patches(root, base, head, &paths) {
         Some(patches) => patches,
         None => g
@@ -442,7 +453,11 @@ async fn commentable_lines(
     };
     Ok(patches
         .into_iter()
-        .map(|(path, patch)| (path, commentable(&patch)))
+        .filter_map(|(path, patch)| {
+            let lines = wanted.get(path.as_str())?;
+            let found = commentable(&patch, |l| lines.contains(&l));
+            Some((path, found))
+        })
         .collect())
 }
 
@@ -1289,14 +1304,14 @@ async fn release_failed(
     Ok(Some(done.html_url))
 }
 
-/// [`release_failed`] through REST, which has its own quota.
-async fn release_failed_over_rest(
+/// Rewrites the summary `run` holds through REST, which has its own quota, for when GraphQL
+/// does not answer; its URL, or `None` when not ours.
+async fn edit_held_over_rest(
     g: &Client,
     repo: &str,
     pr: i64,
     run: &str,
-    head: &str,
-    error: &str,
+    body: impl FnOnce(&str) -> String,
 ) -> Result<Option<String>> {
     let comments: Vec<RestComment> = g
         .get_all(&format!("/repos/{repo}/issues/{pr}/comments?per_page=100"))
@@ -1309,10 +1324,19 @@ async fn release_failed_over_rest(
     let Some(summary) = summary else {
         return Ok(None);
     };
-    let body = json!({"body": failed_summary(&summary.body, run, head, error, None)});
+    let body = json!({"body": body(&summary.body)});
     let path = format!("/repos/{repo}/issues/comments/{}", summary.id);
     let done: RestComment = g.json(Method::PATCH, &path, Some(&body)).await?;
     Ok(Some(done.html_url))
+}
+
+/// Marks the run's status file done, so no later progress update overwrites the outcome.
+fn mark_done(dir: &Path) -> Result<()> {
+    if let Some(mut st) = status_file(dir) {
+        st.done = true;
+        write_json(&dir.join("status.json"), &st)?;
+    }
+    Ok(())
 }
 
 /// A run that failed after it took the summary: the status is `error`, the summary says
@@ -1332,15 +1356,15 @@ async fn ended_badly(
         let released = match release_failed(g, repo, pr, run, head, error).await {
             Ok(url) => url,
             // A spent GraphQL quota must not strand the hold.
-            Err(_) => release_failed_over_rest(g, repo, pr, run, head, error).await?,
+            Err(_) => {
+                let body = |old: &str| failed_summary(old, run, head, error, None);
+                edit_held_over_rest(g, repo, pr, run, body).await?
+            }
         };
         let Some(url) = released else {
             return Ok(()); // not ours: nothing to release
         };
-        if let Some(mut st) = status_file(dir) {
-            st.done = true;
-            write_json(&dir.join("status.json"), &st)?;
-        }
+        mark_done(dir)?;
         set_status(g, repo, head, "error", "review failed", &url, out).await
     }
     .await;
@@ -1354,33 +1378,39 @@ async fn ended_badly(
 async fn release_stale(t: &Target<'_>, data: PullRequest, out: &mut String) {
     let head = &t.rep.target.head;
     let result: Result<()> = async {
-        let Some(summary) = summary_of(&data.comments)
-            .filter(|c| holder(&c.body).is_some_and(|(r, _)| r == t.run_id))
+        let Some(summary) = summary_of(&data.comments).filter(|c| held_by(&c.body, &t.run_id))
         else {
             return Ok(());
         };
         let threads = bruh_threads(data.threads);
-        let lines = with_history(
-            history(&summary.body),
-            &t.run_id,
-            history_line(&t.run_id, &now_when(), head, "not posted: the PR moved on"),
-        );
-        let body = render_summary(&Ending {
-            heading: "not posted".into(),
-            head,
-            report: None,
-            open: threads.iter().filter(|t| !t.resolved).collect(),
-            outside: Vec::new(),
-            notes: vec![format!(
-                "The review of `{}` was not posted: the PR head is now `{}`.",
-                short(head),
-                short(&data.head)
-            )],
-            history: lines,
-        });
-        finish_summary(t, &data.id, &summary.node_id, &body)
-            .await
-            .map(|_| ())
+        let not_posted = |old: &str| {
+            let lines = with_history(
+                history(old),
+                &t.run_id,
+                history_line(&t.run_id, &now_when(), head, "not posted: the PR moved on"),
+            );
+            render_summary(&Ending {
+                heading: "not posted".into(),
+                head,
+                report: None,
+                open: threads.iter().filter(|t| !t.resolved).collect(),
+                outside: Vec::new(),
+                notes: vec![format!(
+                    "The review of `{}` was not posted: the PR head is now `{}`.",
+                    short(head),
+                    short(&data.head)
+                )],
+                history: lines,
+            })
+        };
+        let body = not_posted(&summary.body);
+        let Err(e) = finish_summary(t, &data.id, &summary.node_id, &body).await else {
+            return Ok(());
+        };
+        match edit_held_over_rest(&t.g, &t.repo, t.pr, &t.run_id, not_posted).await? {
+            Some(_) => mark_done(&t.dir),
+            None => Err(e),
+        }
     }
     .await;
     if let Err(e) = result {

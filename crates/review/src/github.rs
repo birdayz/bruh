@@ -437,8 +437,8 @@ fn next_link() -> &'static Regex {
     RE.get_or_init(|| Regex::new(r#"<([^>]+)>;[\t\n\f\r ]*rel="next""#).unwrap())
 }
 
-/// Maps each right-side line in a file's patch to its hunk number.
-pub(crate) fn commentable(patch: &str) -> HashMap<i64, i64> {
+/// Maps the right-side lines of a file's patch that `keep` asks for to their hunk numbers.
+pub(crate) fn commentable(patch: &str, keep: impl Fn(i64) -> bool) -> HashMap<i64, i64> {
     let mut lines = HashMap::new();
     let (mut right, mut hunk) = (0i64, 0i64);
     for l in patch.split('\n') {
@@ -452,7 +452,9 @@ pub(crate) fn commentable(patch: &str) -> HashMap<i64, i64> {
             }
         } else if hunk == 0 {
         } else if l.starts_with('+') || l.starts_with(' ') {
-            lines.insert(right, hunk);
+            if keep(right) {
+                lines.insert(right, hunk);
+            }
             right += 1;
         }
         // "-" and "\" lines are not on the right side; an empty string is the final newline.

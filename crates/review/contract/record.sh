@@ -63,6 +63,11 @@ live="live: gh api against $repo#$pr"
 # gql FIXTURE DOCUMENT VARIABLES_JSON [TRIM_JQ] [QUERY]
 gql() {
     local query=${5:-$(doc "$2")}
+    # Nothing but a query is sent, wherever its text came from.
+    case $query in
+        'query('*) ;;
+        *) echo "refusing to send $2: not a query" >&2; exit 1 ;;
+    esac
     jq -n --arg q "$query" --argjson v "$3" '{query: $q, variables: $v}' >"$tmp/request"
     call graphql --input "$tmp/request"
     local request

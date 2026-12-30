@@ -239,9 +239,13 @@ pub(crate) fn live_body(
     step: &str,
 ) -> String {
     let st: StatusFile = read_json(&dir.join("status.json")).unwrap_or_default();
-    let mut b = render_status(dir, run, &st, usage, step);
+    framed(render_status(dir, run, &st, usage, step), &run.id, history)
+}
+
+/// A checklist with the history and the run's hold under it.
+fn framed(mut b: String, run: &str, history: &[String]) -> String {
     b += &history_section(history);
-    b += &live_marker(&run.id);
+    b += &live_marker(run);
     b += "\n";
     b += SUMMARY_MARKER;
     neutralize(&b)
@@ -435,8 +439,10 @@ pub(crate) async fn lock(dir: &Path) -> Result<Lock> {
 /// Shows the run's checklist in the PR's summary comment, creating the summary when there is
 /// none, and returns its URL; `status: <url>` goes to `out`. While another run's live
 /// checklist holds the summary it waits (see [`Hold`]). A finished run's summary is left
-/// as it is. On GitHub an update soon after the last one, or one that would show nothing
-/// new, writes nothing.
+/// as it is. On GitHub the summary is read and edited only when due: not within 60 s of the
+/// last edit, nor for an unchanged checklist, until a quarter of the hold limit has passed.
+/// Only a due edit waits for another holder. A `pending` status still to be set is tried
+/// by any call.
 pub async fn status(opts: &StatusOptions, out: &mut String) -> Result<String> {
     // Waiting for another run happens before the run's own lock, which a long wait would
     // otherwise make look abandoned.
@@ -607,11 +613,11 @@ async fn update_github(o: &StatusOptions, run: &Run, out: &mut String) -> Result
     if node.is_empty() && !peek.done {
         read = Some((node, read_unheld(o, &g, &repo, run, out).await?));
     }
-    loop {
+    let url = loop {
         let held = lock(dir).await?;
         let (run, mut st) = open_run(o)?;
         if st.done {
-            break;
+            break st.url;
         }
         if st.repo != repo {
             st = StatusFile {
@@ -622,7 +628,8 @@ async fn update_github(o: &StatusOptions, run: &Run, out: &mut String) -> Result
         }
         let now = gofmt::now().0;
         let refresh = now - st.edited >= o.hold.limit.as_secs() as i64 / 4;
-        let checklist = essence(&render_status(dir, &run, &st, o.usage, ""));
+        let checklist = render_status(dir, &run, &st, o.usage, "");
+        let digest = essence(&checklist);
         // Another call may have cached a summary since.
         let data = read
             .take()
@@ -636,9 +643,7 @@ async fn update_github(o: &StatusOptions, run: &Run, out: &mut String) -> Result
                 read = Some((String::new(), data));
                 continue;
             }
-            None if !refresh
-                && (now - st.edited < PROGRESS_INTERVAL || checklist == st.essence) =>
-            {
+            None if !refresh && (now - st.edited < PROGRESS_INTERVAL || digest == st.essence) => {
                 None
             }
             None => {
@@ -665,8 +670,8 @@ async fn update_github(o: &StatusOptions, run: &Run, out: &mut String) -> Result
                 .as_ref()
                 .map(|c| history(&c.body))
                 .unwrap_or_default();
-            write_json(&path, &st)?; // the start time the checklist shows
-            let body = live_body(dir, &run, o.usage, &lines, "");
+            write_json(&path, &st)?; // keeps the start time the checklist shows
+            let body = framed(checklist, &run.id, &lines);
             let comment = match &summary {
                 Some(c) => edit_comment(&g, &c.node_id, &body).await?,
                 None => Some(add_comment(&g, &subject, &body).await?),
@@ -681,7 +686,7 @@ async fn update_github(o: &StatusOptions, run: &Run, out: &mut String) -> Result
             st.node_id = comment.node_id;
             st.url = comment.html_url;
             st.edited = now;
-            st.essence = checklist;
+            st.essence = digest;
             write_json(&path, &st)?;
         }
         if !st.pending {
@@ -690,9 +695,8 @@ async fn update_github(o: &StatusOptions, run: &Run, out: &mut String) -> Result
             st.pending = true;
             write_json(&path, &st)?;
         }
-        break;
-    }
-    let url = read_json::<StatusFile>(&path).unwrap_or_default().url;
+        break st.url;
+    };
     *out += &format!("status: {url}\n");
     Ok(url)
 }

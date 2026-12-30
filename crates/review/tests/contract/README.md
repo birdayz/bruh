@@ -31,8 +31,8 @@ Each file is `{recorded, source, request, status, headers?, response}`.
 | `graphql/error_undefined_field.json` | the read with a field GitHub lacks | live: `errors` and no `data` |
 | `graphql/error_not_found.json` | the read for a PR that does not exist | live: `errors` with partial `data` |
 | `graphql/error_rate_limited.json` | any request | **documented**, not provoked: `RATE_LIMITED` |
-| `rest/get_issue_comments.json` | `GET …/issues/{pr}/comments`, only to clean up a failed run when GraphQL does not answer | live |
-| `rest/patch_issue_comment.json` | `PATCH …/issues/comments/{id}`, same | by hand, once: an already hidden comment edited to its identical body |
+| `rest/get_issue_comments.json` | `GET …/issues/{pr}/comments`, only to clean up a failed or stale run when GraphQL does not answer | synthetic, from before; a re-record replaces it |
+| `rest/patch_issue_comment.json` | `PATCH …/issues/comments/{id}`, same | synthetic, from before: an already hidden comment edited to its identical body |
 | `rest/get_files.json` | `GET …/pulls/{pr}/files`, only without the commits locally | live |
 | `rest/get_files_paged.json` | same, `per_page=1` | live, for the `Link` header |
 | `rest/post_status.json` | `POST …/statuses/{sha}` | by hand, once: the PR's head, under the throwaway context `bruh/review-contract-probe`, which nothing requires |
@@ -47,7 +47,8 @@ With network and a logged-in `gh`, from the repository root:
 crates/review/contract/record.sh owner/name pr
 ```
 
-The script only reads, and `cargo test` fails if a write is added to it. It takes the GraphQL documents
+The script only reads: it sends no GraphQL document but a query, and `cargo test` runs it
+against a stand-in `gh` and fails on anything else. It takes the GraphQL documents
 from the client itself (`cargo run -p bruh-review --example dump-queries`, or the directory
 `BRUH_QUERIES` names). The PR needs bruh's summary comment and a bruh review, an open bruh
 thread on current code, and an outdated thread without a finding marker. Replace identifying

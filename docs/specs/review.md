@@ -199,6 +199,8 @@ finding list, and a review only for new inline findings. It hides nothing.
     if another run holds it) and edits it. A summary that was deleted or has lost its marker
     is found or created again, and nothing cached for another repository is used. A `pending`
     status that failed for anything but a rate limit is set by the next update, edit or not.
+    An update is a later `status` call: `execute` fails when its first one does, before any
+    reviewer starts, and the summary it took stays held until the hold limit.
     The post at the end writes the last state whatever the throttle skipped.
 - **Post** (end of `execute`, or `review.post`): refuse a stale head first — nothing is
   posted, no status set, no thread changed; a summary this run holds is released, saying
@@ -244,7 +246,7 @@ finding list, and a review only for new inline findings. It hides nothing.
   summary and the reviewed commit's status, no review and no thread change.
 - **Calls.** On GitHub a run that goes well uses GraphQL for everything but the commit
   status, which has no mutation: two `POST statuses/{sha}` (`pending`, then the outcome),
-  and one more for a `pending` that failed and is tried again. REST also serves the two
+  and one more when a caller's later update tries a failed `pending` again. REST also serves the two
   fallbacks below, commentable lines and failure cleanup. The token needs
   `pull-requests: write` and `statuses: write` (Actions' `GITHUB_TOKEN` can have both).
   - **Read.** One query returns the PR's node id, head and base, the issue comments, the
@@ -261,7 +263,8 @@ finding list, and a review only for new inline findings. It hides nothing.
     lines of context. Only when those commits are not available locally does REST
     `GET pulls/{n}/files` answer.
   - **Failure cleanup.** A run that fails holding the summary releases it and sets `error`.
-    When that fails through GraphQL, a spent quota for one, it lists the issue comments and
+    A run refused as stale releases it too, setting no status. When that fails through
+    GraphQL, a spent quota for one, it lists the issue comments and
     edits the summary it still holds through REST (`GET issues/{n}/comments`,
     `PATCH issues/comments/{id}`), saying the open threads could not be listed.
   - **Writes are checked.** A comment mutation that answers without the comment's id and URL
@@ -345,7 +348,8 @@ breaks, missing optional evidence and complete phase/error details.
 
 The GitHub client is tested against GitHub's response shapes, offline: the contract
 recordings in `crates/review/tests/contract/` (recorded live against a draft PR, then made
-anonymous; documented shapes only for what cannot be provoked) are parsed by the client's
+anonymous; documented shapes for what cannot be provoked, and older synthetic ones for the
+two REST comment requests) are parsed by the client's
 deserializers, the fake GitHub must answer each request in the same shape, every GraphQL
 document the client sends must have a recording of exactly that string, and every REST path
 in the client must be one the fake answers, with a recording. Tests count the calls of a
