@@ -114,8 +114,9 @@ impl ReviewTool {
                      and renders report.md; with post: true it re-checks the PR's open bruh threads, \
                      shows its progress in the PR's one summary comment, sets the bruh/review \
                      commit status, resolves fixed threads and posts a review of new findings \
-                     only. Deletes its agents. Returns {{run, verdict, report_md, report}} \
-                     (plus summary_url and review_url when posted); with verify: false the reviewer results, for review.runVerifier. \
+                     only. A rate-limited status is only a warning in log and leaves the \
+                     commit's earlier one: go by the verdict. Deletes its agents. Returns {{run, verdict, report_md, report}} \
+                     (plus summary_url, review_url and log when posted); with verify: false the reviewer results, for review.runVerifier. \
                      Refuses a plan whose lenses, scopes or prompts changed. Takes minutes: run \
                      the script with background: true."
                 ),
@@ -156,7 +157,9 @@ impl ReviewTool {
                  review.execute or review.runVerifier returned. Writes the PR's summary comment, \
                  sets the bruh/review commit status, resolves fixed bruh threads with \
                  'Fixed in <sha>.' and posts a review only of new inline findings; refuses if \
-                 the PR moved past the reviewed commit. Returns {review_url, summary_url, log}."
+                 the PR moved past the reviewed commit. A rate-limited status is only a \
+                 warning in log and leaves the commit's earlier one: go by the verdict. \
+                 Returns {review_url, summary_url, log}."
                     .to_string(),
                 json!({
                     "type": "object",

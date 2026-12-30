@@ -1,18 +1,18 @@
 //! What a posting run costs on GitHub: GraphQL for everything but the commit status, one
 //! read before it writes, progress edits throttled, and rate limits reported, not retried.
 
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
+use std::sync::Arc;
 use std::time::Duration;
 
 use super::posting::{age, finding, finished, finished_run, open_threads, opts, seen, start};
-use crate::github::{ReviewComment, commentable, finding_marker, github, review_marker};
+use crate::github::{ReviewComment, finding_marker, github, review_marker};
 use crate::model::{Finding, Run};
-use crate::pr::{Hold, commentable_lines, holder, list_threads};
+use crate::pr::{Hold, holder, list_threads};
 use crate::report::{merge, verify};
 use crate::status::{StatusFile, lock};
-use crate::target::local_patches;
 use crate::testutil::*;
-use crate::{PostOptions, StatusOptions, Usage, post, read_json, status, write_json};
+use crate::{PostOptions, StatusOptions, Usage, fail, post, read_json, status, write_json};
 
 fn hold() -> Hold {
     Hold {
@@ -21,7 +21,7 @@ fn hold() -> Hold {
     }
 }
 
-/// A planned run of PR 7 in a real repository, and the fake with its head and base.
+/// A planned run of PR 7 in a real repository, and the fake with its head and files.
 struct Live {
     repo: tempfile::TempDir,
     _tmp: tempfile::TempDir,
@@ -32,7 +32,6 @@ struct Live {
 
 async fn live() -> Live {
     let (repo, head) = new_repo();
-    let base = git_t(repo.path(), &["rev-parse", "HEAD~1"]);
     let tmp = tempfile::tempdir().unwrap();
     let (out, mut run) = init(crate::testutil::opts(
         repo.path(),
@@ -43,9 +42,11 @@ async fn live() -> Live {
     run.target.pr = 7;
     run.target.repo = "o/r".into();
     write_json(&out.join("run.json"), &run).unwrap();
+    let patch =
+        "@@ -1,3 +1,4 @@\n package client\n \n+// A returns two.\n+func A() int { return 2 }";
     let fake = FakeGitHub::start(FakeState {
         head,
-        base,
+        files: vec![("pkg/client/a.go".into(), patch.into())],
         ..FakeState::default()
     })
     .await;
@@ -157,8 +158,8 @@ impl Live {
 }
 
 // Five progress updates close together cost one read, one comment and the pending status;
-// the post reads once, writes, and reads the threads once more for the summary. The commit
-// status is the only REST call, twice, and the file patches come from local git.
+// the post reads once, writes, and reads the threads once more for the summary. REST is the
+// commit status, twice, and one page of files for the line the new finding names.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_run_with_quick_progress_updates_makes_few_calls() {
     let mut l = live().await;
@@ -175,16 +176,16 @@ async fn a_run_with_quick_progress_updates_makes_few_calls() {
     // Writes: the posting checklist, the review, two threads, the outcome.
     assert_eq!(
         l.calls(mark),
-        (1, 2, 5),
+        (2, 2, 5),
         "{:?}",
         l.fake.with(|s| s.log.clone())
     );
     l.fake.with(|s| {
         assert_eq!(s.posted.len(), 1);
-        assert_eq!(s.posted[0].comments.len(), 1, "inline from the local diff");
+        assert_eq!(s.posted[0].comments.len(), 1, "inline from the files");
         assert_eq!(s.resolved.len(), 2);
         assert_eq!(s.statuses.len(), 2);
-        assert_eq!(s.count("GET /repos/o/r/pulls/7/files"), 0);
+        assert_eq!(s.count("GET /repos/o/r/pulls/7/files"), 1);
     });
 }
 
@@ -699,6 +700,21 @@ async fn a_failed_read_releases_the_summary() {
     let l = live().await;
     l.five_updates(|| {}).await;
     l.fake.with(|s| s.threads_error = true);
+    // A dry run fails the same way and cleans up nothing.
+    let held = l.summary();
+    let status_file = std::fs::read(l.out.join("status.json")).unwrap();
+    let mark = l.mark();
+    let dry = PostOptions {
+        dry_run: true,
+        ..l.post_opts()
+    };
+    post(&dry, &mut String::new()).await.unwrap_err();
+    assert_eq!(l.calls(mark), (0, 1, 0));
+    assert_eq!(l.summary(), held);
+    assert_eq!(
+        std::fs::read(l.out.join("status.json")).unwrap(),
+        status_file
+    );
     let err = post(&l.post_opts(), &mut String::new())
         .await
         .unwrap_err()
@@ -830,9 +846,13 @@ async fn a_rate_limited_stale_release_goes_through_rest() {
     assert!(st.done);
     l.fake.with(|s| {
         assert!(s.statuses.is_empty(), "{:?}", s.statuses);
+        // The first page says the PR moved; then the release reads the summary and the
+        // threads, and writes through REST.
         assert_eq!(
             s.log[mark..],
             [
+                "GraphQL read_query",
+                "GraphQL read_query",
                 "GraphQL read_query",
                 "GraphQL update_comment_mutation",
                 "GET /repos/o/r/issues/7/comments",
@@ -853,67 +873,92 @@ async fn findings_without_a_line_ask_for_no_patch() {
     fake.with(|s| assert_eq!(s.count("GET /repos/o/r/pulls/7/files"), 0));
 }
 
+// The first page already says the PR moved: nothing more is read to refuse it, and a limit on
+// the next page cannot turn the refusal into a failure.
 #[tokio::test(flavor = "multi_thread")]
-async fn only_the_lines_findings_name_are_indexed() {
+async fn a_stale_first_page_refuses_before_the_next_page() {
     let l = live().await;
-    let g = github(Some(&l.fake.github())).unwrap();
-    let mut range = finding("F1", "client/spec", 4, "Range");
-    range.path = "pkg/client/a.go".into();
-    range.start_line = Some(3);
-    let base = git_t(l.repo.path(), &["rev-parse", "HEAD~1"]);
-    let head = &l.run.target.head;
-    let root = Some(l.repo.path());
-    let lines = commentable_lines(&g, "o/r", 7, root, &base, head, &[&range])
-        .await
-        .unwrap();
-    let mut found: Vec<i64> = lines["pkg/client/a.go"].keys().copied().collect();
-    found.sort_unstable();
-    assert_eq!((lines.len(), found), (1, vec![3, 4]));
-}
-
-fn lines_of(dir: &Path, path: &str) -> Vec<i64> {
-    let patches = local_patches(Some(dir), "HEAD~1", "HEAD", &[path]).unwrap();
-    let mut lines: Vec<i64> = commentable(&patches[0].1, |_| true).into_keys().collect();
-    lines.sort_unstable();
-    lines
-}
-
-// GitHub's patch: three lines of context, and a rename's content delta only.
-#[test]
-fn local_patches_cover_what_github_would() {
-    let tmp = tempfile::tempdir().unwrap();
-    let dir = tmp.path();
-    git_t(dir, &["init", "-q", "-b", "main"]);
-    let text: String = (1..=30).map(|i| format!("line {i}\n")).collect();
-    write(dir, "old name.txt", &text);
-    write(dir, "kept.txt", &text);
-    write(dir, "blank.txt", "one\n\nthree\n\nfive\n\nseven\n");
-    git_t(dir, &["add", "."]);
-    git_t(dir, &["commit", "-q", "-m", "base"]);
-    git_t(dir, &["mv", "old name.txt", "new ä [1].txt"]);
-    write(dir, "new ä [1].txt", &text.replace("line 10\n", "ten\n"));
-    write(dir, "kept.txt", &text.replace("line 20\n", "twenty\n"));
-    // A user's settings must not move the lines.
-    git_t(dir, &["config", "diff.context", "9"]);
-    git_t(dir, &["config", "diff.noprefix", "true"]);
-    git_t(dir, &["config", "diff.suppressBlankEmpty", "true"]);
-    // Blank context lines, and a change at the end of the file.
-    write(dir, "blank.txt", "one\n\nthree\n\nfive\n\nSEVEN\n\nnine\n");
-    git_t(dir, &["add", "."]);
-    git_t(dir, &["commit", "-q", "-m", "change"]);
-    assert_eq!(lines_of(dir, "new ä [1].txt"), (7..=13).collect::<Vec<_>>());
-    assert_eq!(lines_of(dir, "kept.txt"), (17..=23).collect::<Vec<_>>());
-    assert_eq!(lines_of(dir, "blank.txt"), (4..=9).collect::<Vec<_>>());
-    assert!(local_patches(Some(dir), "HEAD~1", &"0".repeat(40), &["kept.txt"]).is_none());
-
-    // The base branch moved on: only what the PR changed counts.
-    git_t(dir, &["checkout", "-q", "-b", "moved", "HEAD~1"]);
-    write(dir, "kept.txt", &text.replace("line 5\n", "five\n"));
-    git_t(dir, &["commit", "-q", "-am", "base moved"]);
-    let patches = local_patches(Some(dir), "moved", "main", &["kept.txt"]).unwrap();
+    l.five_updates(|| {}).await;
+    l.fake.with(|s| {
+        s.head = "0".repeat(40);
+        for _ in 0..2 {
+            s.reviews.push(FakeReview::default());
+        }
+        s.paged = true;
+        s.limit_next_pages = true;
+        s.statuses.clear();
+        s.reads.clear();
+    });
+    let err = post(&l.post_opts(), &mut String::new()).await.unwrap_err();
+    assert!(err.is_stale(), "{err}");
+    let body = l.summary();
     assert!(
-        !patches[0].1.contains("five") && patches[0].1.contains("+twenty"),
-        "{}",
-        patches[0].1
+        holder(&body).is_none() && body.contains("was not posted"),
+        "{body}"
     );
+    l.fake.with(|s| {
+        assert!(s.statuses.is_empty(), "{:?}", s.statuses);
+        assert!(
+            s.reads.iter().all(|v| v["reviewsAfter"].is_null()),
+            "{:?}",
+            s.reads
+        );
+    });
+}
+
+// A progress edit in flight when the run is ended: the release waits for it, so that the edit
+// cannot write the checklist back over the outcome.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_release_waits_for_a_progress_edit_in_flight() {
+    let l = live().await;
+    l.status().await;
+    let head = &l.run.target.head;
+    let core = &l.run.reviewers[0];
+    std::fs::write(l.out.join(&core.result), lens_result(core, head, &[])).unwrap();
+    age(&l.out, 61);
+    let go = Arc::new(tokio::sync::Notify::new());
+    l.fake.with(|s| s.stall_edit = Some(go.clone()));
+    let so = l.status_opts();
+    let progress = tokio::spawn(async move { status(&so, &mut String::new()).await.unwrap() });
+    seen(&l.fake, &progress, "stalled", 1).await;
+    // GraphQL reads fail from here on, so the release goes through REST.
+    l.fake.with(|s| s.limit_graphql = Some("read_query"));
+    let so = l.status_opts();
+    let mut ending =
+        tokio::spawn(async move { fail(&so, "boom", &mut String::new()).await.unwrap() });
+    let early = tokio::time::timeout(Duration::from_millis(500), &mut ending).await;
+    assert!(
+        early.is_err(),
+        "released while a progress edit was in flight"
+    );
+    go.notify_one();
+    finished(progress).await;
+    finished(ending).await;
+    let body = l.summary();
+    assert!(
+        holder(&body).is_none() && body.contains("### bruh code review: failed"),
+        "{body}"
+    );
+    let st: StatusFile = read_json(&l.out.join("status.json")).unwrap();
+    assert!(st.done);
+    let last = l.fake.with(|s| s.bruh_statuses().pop().unwrap().1);
+    assert_eq!(last, "error");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_review_mutation_without_a_review_is_an_error() {
+    let fake = start("abc").await;
+    let empty = serde_json::json!({"data": {"addPullRequestReview": {"pullRequestReview": null}}});
+    fake.with(|s| s.replay = Some(("add_review", empty)));
+    let f = finding("F1", "correctness/logic", 1, "Wrong");
+    let (_d, path) = finished_run("r1", "abc", vec![f], Some(Vec::new()));
+    let err = post(&opts(&fake, &path), &mut String::new())
+        .await
+        .unwrap_err()
+        .to_string();
+    assert!(err.contains("GitHub posted no review"), "{err}");
+    fake.with(|s| {
+        assert_eq!(s.bruh_statuses(), [("abc".into(), "error".into())]);
+        assert!(s.summaries()[0].1.contains("### bruh code review: failed"));
+    });
 }

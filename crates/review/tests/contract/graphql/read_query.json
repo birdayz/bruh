@@ -1,11 +1,11 @@
 {
   "recorded": "2026-12-30",
-  "source": "live: gh api against octo-org/example#42",
+  "source": "live: gh api against octo-org/example#42; baseRefOid removed from query and answer by hand on 2026-12-31",
   "request": {
     "method": "POST",
     "path": "/graphql",
     "document": "read_query",
-    "query": "query($owner: String!, $name: String!, $pr: Int!, $comments: Boolean!, $commentsAfter: String, $reviews: Boolean!, $reviewsAfter: String, $threads: Boolean!, $threadsAfter: String) {\n  rateLimit { remaining resetAt }\n  repository(owner: $owner, name: $name) { pullRequest(number: $pr) {\n    id headRefOid baseRefOid\n    comments(first: 100, after: $commentsAfter) @include(if: $comments) {\n      pageInfo { hasNextPage endCursor }\n      nodes { id databaseId body url } }\n    reviews(first: 100, after: $reviewsAfter) @include(if: $reviews) {\n      pageInfo { hasNextPage endCursor }\n      nodes { body url state } }\n    reviewThreads(first: 100, after: $threadsAfter) @include(if: $threads) {\n      pageInfo { hasNextPage endCursor }\n      nodes { id isResolved isOutdated viewerCanResolve viewerCanReply path line originalLine\n        comments(first: 50) { totalCount\n          nodes { id body url pullRequestReview { body } } } }\n    } } } }",
+    "query": "query($owner: String!, $name: String!, $pr: Int!, $comments: Boolean!, $commentsAfter: String, $reviews: Boolean!, $reviewsAfter: String, $threads: Boolean!, $threadsAfter: String) {\n  rateLimit { remaining resetAt }\n  repository(owner: $owner, name: $name) { pullRequest(number: $pr) {\n    id headRefOid\n    comments(first: 100, after: $commentsAfter) @include(if: $comments) {\n      pageInfo { hasNextPage endCursor }\n      nodes { id databaseId body url } }\n    reviews(first: 100, after: $reviewsAfter) @include(if: $reviews) {\n      pageInfo { hasNextPage endCursor }\n      nodes { body url state } }\n    reviewThreads(first: 100, after: $threadsAfter) @include(if: $threads) {\n      pageInfo { hasNextPage endCursor }\n      nodes { id isResolved isOutdated viewerCanResolve viewerCanReply path line originalLine\n        comments(first: 50) { totalCount\n          nodes { id body url pullRequestReview { body } } } }\n    } } } }",
     "variables": {
       "owner": "octo-org",
       "name": "example",
@@ -29,7 +29,6 @@
         "pullRequest": {
           "id": "PR_kwDOExample0001",
           "headRefOid": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
-          "baseRefOid": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
           "comments": {
             "pageInfo": {
               "hasNextPage": false,

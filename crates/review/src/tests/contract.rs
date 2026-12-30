@@ -61,7 +61,7 @@ fn rest_responses_parse() {
     assert!(!files.is_empty());
     for f in &files {
         assert!(
-            !f.filename.is_empty() && !commentable(&f.patch, |_| true).is_empty(),
+            !f.filename.is_empty() && !commentable(&f.patch).is_empty(),
             "{}: no commentable lines in its patch",
             f.filename
         );
@@ -129,7 +129,7 @@ fn read_query_parses() {
     assert!(read.rate_limit.unwrap().remaining > 0);
     let pr = read.repository.pull_request;
     assert!(pr.id.starts_with("PR_"), "{}", pr.id);
-    assert!(pr.head_ref_oid.len() == 40 && pr.base_ref_oid.len() == 40);
+    assert_eq!(pr.head_ref_oid.len(), 40);
     let comments = pr.comments.unwrap().nodes;
     assert!(
         comments
@@ -643,6 +643,7 @@ async fn fake_rest_answers_have_githubs_shape() {
 async fn fake_pagination_matches_githubs() {
     // GitHub's Link header holds absolute URLs, next before last; so does the fake's.
     let (fake, _dir) = busy_fake().await;
+    fake.with(|s| s.paged = true);
     let resp = reqwest::Client::new()
         .get(format!("{}/repos/o/r/pulls/7/files?per_page=100", fake.url))
         .bearer_auth("secret")

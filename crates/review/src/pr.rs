@@ -9,7 +9,7 @@
 //! answered is left alone. PRs reviewed before RFC 0023 are not migrated: their old items
 //! carry none of these markers, so nothing here touches them.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -31,7 +31,7 @@ use crate::model::{Finding, Report, Run, short};
 use crate::report::{carried_note, one_line};
 use crate::spend::Usage;
 use crate::status::{StatusFile, live_body};
-use crate::target::{hex, local_patches};
+use crate::target::hex;
 use crate::{Error, Result, gofmt, read_file, read_json, write_json};
 
 /// Ends the summary comment.
@@ -227,7 +227,7 @@ pub(crate) async fn await_summary(
 ) -> Result<PullRequest> {
     let mut data = match first {
         Some(data) => data,
-        None => read_pull_request(g, repo, pr, want).await?,
+        None => read_pull_request(g, repo, pr, want, None).await?,
     };
     loop {
         let held = summary_of(&data.comments)
@@ -236,7 +236,7 @@ pub(crate) async fn await_summary(
             return Ok(data);
         };
         await_release(g, &node, run, hold, &other, out).await?;
-        data = read_pull_request(g, repo, pr, want).await?;
+        data = read_pull_request(g, repo, pr, want, None).await?;
     }
 }
 
@@ -413,52 +413,8 @@ pub(crate) fn bruh_threads(nodes: Vec<Thread>) -> Vec<BruhThread> {
 }
 
 pub(crate) async fn list_threads(g: &Client, repo: &str, pr: i64) -> Result<Vec<BruhThread>> {
-    let data = read_pull_request(g, repo, pr, Want::THREADS).await?;
+    let data = read_pull_request(g, repo, pr, Want::THREADS, None).await?;
     Ok(bruh_threads(data.threads))
-}
-
-/// Of the lines the findings name, those a review can comment on: from the local diff of the
-/// merge base with the head, as GitHub diffs a PR, and from the API only when those commits
-/// are not here. A patch can be huge, so only those lines are indexed.
-#[allow(clippy::too_many_arguments)]
-pub(crate) async fn commentable_lines(
-    g: &Client,
-    repo: &str,
-    pr: i64,
-    root: Option<&Path>,
-    base: &str,
-    head: &str,
-    findings: &[&Finding],
-) -> Result<HashMap<String, HashMap<i64, i64>>> {
-    let mut wanted: HashMap<&str, HashSet<i64>> = HashMap::new();
-    for f in findings {
-        if let Some(line) = f.line {
-            let lines = wanted.entry(&f.path).or_default();
-            lines.insert(line);
-            lines.extend(f.start_line);
-        }
-    }
-    if wanted.is_empty() {
-        return Ok(HashMap::new());
-    }
-    let paths: Vec<&str> = wanted.keys().copied().collect();
-    let patches = match local_patches(root, base, head, &paths) {
-        Some(patches) => patches,
-        None => g
-            .get_all::<PrFile>(&format!("/repos/{repo}/pulls/{pr}/files?per_page=100"))
-            .await?
-            .into_iter()
-            .map(|f| (f.filename, f.patch))
-            .collect(),
-    };
-    Ok(patches
-        .into_iter()
-        .filter_map(|(path, patch)| {
-            let lines = wanted.get(path.as_str())?;
-            let found = commentable(&patch, |l| lines.contains(&l));
-            Some((path, found))
-        })
-        .collect())
 }
 
 /// The same finding: same rule, same file, within ten lines.
@@ -816,7 +772,8 @@ struct Target<'a> {
 /// Posts `report.json` to its PR: the summary, the `bruh/review` status and, when there are
 /// new inline findings, one review of them; fixed threads are resolved. Progress lines go to
 /// `out` as they happen. A PR head that moved past the reviewed commit is refused with an
-/// error that [`Error::is_stale`], having posted nothing.
+/// error that [`Error::is_stale`], having posted nothing. A rate-limited status write is only a
+/// warning in `out` and leaves the commit's earlier status, so go by the verdict.
 pub async fn post(opts: &PostOptions, out: &mut String) -> Result<PostOutcome> {
     let data = read_file(&opts.report)?;
     let rep: Report = serde_json::from_slice(&data)
@@ -865,7 +822,8 @@ pub async fn post(opts: &PostOptions, out: &mut String) -> Result<PostOutcome> {
         dir,
         digest,
     };
-    let data = match read_pull_request(&t.g, &t.repo, t.pr, Want::ALL).await {
+    let reviewed = (!opts.allow_stale).then_some(rep.target.head.as_str());
+    let data = match read_pull_request(&t.g, &t.repo, t.pr, Want::ALL, reviewed).await {
         Ok(data) => data,
         // A run that holds the summary releases it, as for any later failure.
         Err(e) => {
@@ -893,12 +851,12 @@ pub async fn post(opts: &PostOptions, out: &mut String) -> Result<PostOutcome> {
             rep.target.head
         );
         if !opts.dry_run {
-            release_stale(&t, data, out).await;
+            release_stale(&t, &head, out).await;
         }
         return Err(Error::stale(why));
     }
     if opts.dry_run {
-        return dry_run(&t, opts, current, data, out).await;
+        return dry_run(&t, current, data, out).await;
     }
     match post_run(&t, opts, current, data, out).await {
         Ok(o) => Ok(o),
@@ -969,10 +927,14 @@ async fn post_run(
     let marker = review_marker(&rep.target.head, &t.digest);
     let already = data.reviews.iter().find(|r| r.body.contains(&marker));
     let mut files = HashMap::new();
-    if current && already.is_none() && !sorted.new.is_empty() {
-        let root = opts.repo_root.as_deref();
-        files =
-            commentable_lines(g, repo, pr, root, &data.base, &rep.target.head, &sorted.new).await?;
+    // GraphQL has no patches; the files are read only for a finding that names a line.
+    if current && already.is_none() && sorted.new.iter().any(|f| f.line.is_some()) {
+        let list: Vec<PrFile> = g
+            .get_all(&format!("/repos/{repo}/pulls/{pr}/files?per_page=100"))
+            .await?;
+        for f in list {
+            files.insert(f.filename, commentable(&f.patch));
+        }
     }
     let mut inline: Vec<ReviewComment> = Vec::new();
     let mut outside: Vec<&Finding> = Vec::new();
@@ -1237,7 +1199,7 @@ async fn delete_duplicates(g: &Client, comments: &[IssueComment], keep: &str, ou
     }
 }
 
-/// An issue comment as REST answers it: failure cleanup only.
+/// An issue comment as REST answers it: releasing a hold when GraphQL does not.
 #[derive(Deserialize, Default, Debug)]
 #[serde(default)]
 pub(crate) struct RestComment {
@@ -1253,25 +1215,29 @@ fn held_by(body: &str, run: &str) -> bool {
     holder(body).is_some_and(|(r, _)| r == run)
 }
 
-/// The summary of a failed run; `threads` is `None` when they could not be listed.
-fn failed_summary(
+/// The summary of a run that ends without posting: `what` for its history line, `note` under
+/// the heading; `threads` is `None` when they could not be listed.
+#[allow(clippy::too_many_arguments)]
+fn ended_summary(
     old: &str,
     run: &str,
     head: &str,
-    error: &str,
+    heading: &str,
+    what: &str,
+    note: &str,
     threads: Option<&[BruhThread]>,
 ) -> String {
     let lines = with_history(
         history(old),
         run,
-        history_line(run, &now_when(), head, "failed"),
+        history_line(run, &now_when(), head, what),
     );
-    let mut notes = vec![format!("The review failed: {}", one_line(error))];
+    let mut notes = vec![note.to_string()];
     if threads.is_none() {
         notes.push("The open threads could not be listed.".into());
     }
     render_summary(&Ending {
-        heading: "failed".into(),
+        heading: heading.into(),
         head,
         report: None,
         open: threads
@@ -1285,58 +1251,63 @@ fn failed_summary(
     })
 }
 
-/// Writes the failure into the summary `run` holds; its URL, or `None` when not ours.
-async fn release_failed(
+/// Ends the summary `run` holds without an outcome to post, through REST, which has its own
+/// quota, when GraphQL does not answer, and marks the run done. All of it under the run's
+/// lock, so that no progress edit lands after it. Returns the summary's URL, or `None` when
+/// the run holds none.
+async fn release_hold(
     g: &Client,
     repo: &str,
     pr: i64,
     run: &str,
-    head: &str,
-    error: &str,
+    dir: &Path,
+    summary: impl Fn(&str, Option<&[BruhThread]>) -> String,
 ) -> Result<Option<String>> {
-    let data = read_pull_request(g, repo, pr, Want::COMMENTS).await?;
-    let Some(summary) = summary_of(&data.comments).filter(|c| held_by(&c.body, run)) else {
-        return Ok(None);
+    let _lock = crate::status::lock(dir).await?;
+    let held = |c: &&IssueComment| held_by(&c.body, run);
+    let over_graphql: Result<Option<String>> = async {
+        let data = read_pull_request(g, repo, pr, Want::COMMENTS, None).await?;
+        let Some(c) = summary_of(&data.comments).filter(held) else {
+            return Ok(None);
+        };
+        let threads = list_threads(g, repo, pr).await.ok();
+        let body = summary(&c.body, threads.as_deref());
+        let done = put_summary(g, &data.id, Some(&c.node_id), &body).await?;
+        Ok(Some(done.html_url))
+    }
+    .await;
+    let url = match over_graphql {
+        Ok(url) => url,
+        Err(_) => {
+            let comments: Vec<IssueComment> = g
+                .get_all::<RestComment>(&format!("/repos/{repo}/issues/{pr}/comments?per_page=100"))
+                .await?
+                .into_iter()
+                .map(|c| IssueComment {
+                    id: c.id,
+                    body: c.body,
+                    html_url: c.html_url,
+                    ..IssueComment::default()
+                })
+                .collect();
+            match summary_of(&comments).filter(held) {
+                None => None,
+                Some(c) => {
+                    let body = json!({"body": summary(&c.body, None)});
+                    let path = format!("/repos/{repo}/issues/comments/{}", c.id);
+                    let done: RestComment = g.json(Method::PATCH, &path, Some(&body)).await?;
+                    Some(done.html_url)
+                }
+            }
+        }
     };
-    let threads = list_threads(g, repo, pr).await.ok();
-    let body = failed_summary(&summary.body, run, head, error, threads.as_deref());
-    let done = put_summary(g, &data.id, Some(&summary.node_id), &body).await?;
-    Ok(Some(done.html_url))
-}
-
-/// Rewrites the summary `run` holds through REST, which has its own quota, for when GraphQL
-/// does not answer; its URL, or `None` when not ours.
-async fn edit_held_over_rest(
-    g: &Client,
-    repo: &str,
-    pr: i64,
-    run: &str,
-    body: impl FnOnce(&str) -> String,
-) -> Result<Option<String>> {
-    let comments: Vec<RestComment> = g
-        .get_all(&format!("/repos/{repo}/issues/{pr}/comments?per_page=100"))
-        .await?;
-    let summary = comments
-        .iter()
-        .filter(|c| is_summary(&c.body))
-        .min_by_key(|c| c.id)
-        .filter(|c| held_by(&c.body, run));
-    let Some(summary) = summary else {
-        return Ok(None);
-    };
-    let body = json!({"body": body(&summary.body)});
-    let path = format!("/repos/{repo}/issues/comments/{}", summary.id);
-    let done: RestComment = g.json(Method::PATCH, &path, Some(&body)).await?;
-    Ok(Some(done.html_url))
-}
-
-/// Marks the run's status file done, so no later progress update overwrites the outcome.
-fn mark_done(dir: &Path) -> Result<()> {
-    if let Some(mut st) = status_file(dir) {
+    if url.is_some()
+        && let Some(mut st) = status_file(dir)
+    {
         st.done = true;
         write_json(&dir.join("status.json"), &st)?;
     }
-    Ok(())
+    Ok(url)
 }
 
 /// A run that failed after it took the summary: the status is `error`, the summary says
@@ -1352,19 +1323,14 @@ async fn ended_badly(
     error: &str,
     out: &mut String,
 ) {
+    let note = format!("The review failed: {}", one_line(error));
     let result: Result<()> = async {
-        let released = match release_failed(g, repo, pr, run, head, error).await {
-            Ok(url) => url,
-            // A spent GraphQL quota must not strand the hold.
-            Err(_) => {
-                let body = |old: &str| failed_summary(old, run, head, error, None);
-                edit_held_over_rest(g, repo, pr, run, body).await?
-            }
+        let failed = |old: &str, threads: Option<&[BruhThread]>| {
+            ended_summary(old, run, head, "failed", "failed", &note, threads)
         };
-        let Some(url) = released else {
+        let Some(url) = release_hold(g, repo, pr, run, dir, failed).await? else {
             return Ok(()); // not ours: nothing to release
         };
-        mark_done(dir)?;
         set_status(g, repo, head, "error", "review failed", &url, out).await
     }
     .await;
@@ -1375,45 +1341,18 @@ async fn ended_badly(
 
 /// A run refused as stale releases the summary it holds: the summary says the review was
 /// not posted. No review, no thread change, no status.
-async fn release_stale(t: &Target<'_>, data: PullRequest, out: &mut String) {
+async fn release_stale(t: &Target<'_>, now_head: &str, out: &mut String) {
     let head = &t.rep.target.head;
-    let result: Result<()> = async {
-        let Some(summary) = summary_of(&data.comments).filter(|c| held_by(&c.body, &t.run_id))
-        else {
-            return Ok(());
-        };
-        let threads = bruh_threads(data.threads);
-        let not_posted = |old: &str| {
-            let lines = with_history(
-                history(old),
-                &t.run_id,
-                history_line(&t.run_id, &now_when(), head, "not posted: the PR moved on"),
-            );
-            render_summary(&Ending {
-                heading: "not posted".into(),
-                head,
-                report: None,
-                open: threads.iter().filter(|t| !t.resolved).collect(),
-                outside: Vec::new(),
-                notes: vec![format!(
-                    "The review of `{}` was not posted: the PR head is now `{}`.",
-                    short(head),
-                    short(&data.head)
-                )],
-                history: lines,
-            })
-        };
-        let body = not_posted(&summary.body);
-        let Err(e) = finish_summary(t, &data.id, &summary.node_id, &body).await else {
-            return Ok(());
-        };
-        match edit_held_over_rest(&t.g, &t.repo, t.pr, &t.run_id, not_posted).await? {
-            Some(_) => mark_done(&t.dir),
-            None => Err(e),
-        }
-    }
-    .await;
-    if let Err(e) = result {
+    let note = format!(
+        "The review of `{}` was not posted: the PR head is now `{}`.",
+        short(head),
+        short(now_head)
+    );
+    let not_posted = |old: &str, threads: Option<&[BruhThread]>| {
+        let what = "not posted: the PR moved on";
+        ended_summary(old, &t.run_id, head, "not posted", what, &note, threads)
+    };
+    if let Err(e) = release_hold(&t.g, &t.repo, t.pr, &t.run_id, &t.dir, not_posted).await {
         *out += &format!("warning: could not release the summary: {e}\n");
     }
 }
@@ -1421,7 +1360,6 @@ async fn release_stale(t: &Target<'_>, data: PullRequest, out: &mut String) {
 /// What a post would do, as JSON on `out`; nothing changes on GitHub.
 async fn dry_run(
     t: &Target<'_>,
-    opts: &PostOptions,
     current: bool,
     data: PullRequest,
     out: &mut String,
@@ -1437,10 +1375,14 @@ async fn dry_run(
     let threads = bruh_threads(data.threads);
     let sorted = sort_findings(rep, t.run.as_ref(), &threads);
     let mut files = HashMap::new();
-    if current && already.is_none() && !sorted.new.is_empty() {
-        let root = opts.repo_root.as_deref();
-        files =
-            commentable_lines(g, repo, pr, root, &data.base, &rep.target.head, &sorted.new).await?;
+    // GraphQL has no patches; the files are read only for a finding that names a line.
+    if current && already.is_none() && sorted.new.iter().any(|f| f.line.is_some()) {
+        let list: Vec<PrFile> = g
+            .get_all(&format!("/repos/{repo}/pulls/{pr}/files?per_page=100"))
+            .await?;
+        for f in list {
+            files.insert(f.filename, commentable(&f.patch));
+        }
     }
     let inline: Vec<ReviewComment> = sorted
         .new

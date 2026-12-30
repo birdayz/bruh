@@ -244,8 +244,6 @@ pub struct FakeState {
     pub posted: Vec<ReviewRequest>,
     /// Reject a review with inline comments, as for a bad position.
     pub reject: bool,
-    /// The PR's base branch commit.
-    pub base: String,
     /// The viewer has an unsubmitted review on the PR.
     pub pending_review: bool,
     /// Replies come back without a comment and without an error.
@@ -256,8 +254,12 @@ pub struct FakeState {
     pub limit_statuses: Option<u64>,
     /// GraphQL points left, as `rateLimit` says; 5000 when `None`.
     pub remaining: Option<i64>,
-    /// Give every connection one item per page.
+    /// Give every connection, and the files, one page after the other.
     pub paged: bool,
+    /// Answer every page of a read after the first as rate limited.
+    pub limit_next_pages: bool,
+    /// Holds the next comment edit until notified: it lands only then.
+    pub stall_edit: Option<Arc<tokio::sync::Notify>>,
     /// Answer the GraphQL documents whose name starts with the first with the second.
     pub replay: Option<(&'static str, Value)>,
     /// The variables of every read of the PR.
@@ -534,7 +536,10 @@ fn graphql(f: &mut FakeState, req: &Value) -> Response {
         .find(|(_, d)| *d == query)
         .map_or("unknown", |(n, _)| n);
     f.log.push(format!("GraphQL {name}"));
-    if f.limit_graphql.is_some_and(|p| name.starts_with(p)) {
+    let next_page = CURSORS
+        .iter()
+        .any(|(key, _)| req["variables"][key].is_string());
+    if f.limit_graphql.is_some_and(|p| name.starts_with(p)) || f.limit_next_pages && next_page {
         let mut response = json_response(json!({"errors": [{"type": "RATE_LIMITED",
             "message": "API rate limit exceeded for user ID 1."}]}));
         response
@@ -588,7 +593,7 @@ fn graphql(f: &mut FakeState, req: &Value) -> Response {
                     "Could not resolve to a PullRequest with the number of 7.".into(),
                 );
             }
-            let mut pr = json!({"id": "PR_7", "headRefOid": f.head, "baseRefOid": f.base});
+            let mut pr = json!({"id": "PR_7", "headRefOid": f.head});
             if vars["comments"] == true {
                 let nodes = f
                     .comments
@@ -753,10 +758,23 @@ async fn handle(
     if headers.get("authorization").and_then(|v| v.to_str().ok()) != Some("Bearer secret") {
         return (StatusCode::UNAUTHORIZED, "no auth").into_response();
     }
+    let req: Value = serde_json::from_slice(&body).unwrap_or(Value::Null);
+    let stall = {
+        let mut f = state.lock().unwrap();
+        let stall = (req["query"] == UPDATE_COMMENT_MUTATION)
+            .then(|| f.stall_edit.take())
+            .flatten();
+        if stall.is_some() {
+            f.log.push("stalled".into());
+        }
+        stall
+    };
+    if let Some(stall) = stall {
+        stall.notified().await;
+    }
     let mut f = state.lock().unwrap();
     let path = uri.path().to_string();
     let query = uri.query().unwrap_or("");
-    let req: Value = serde_json::from_slice(&body).unwrap_or(Value::Null);
     if path == "/graphql" && method == Method::POST {
         return graphql(&mut f, &req);
     }
@@ -786,8 +804,8 @@ async fn handle(
             json_response(note(id, &text("body")))
         }
         ("GET", "/repos/o/r/pulls/7/files") => {
-            // The files are on the second page, for the client to follow the link.
-            if !query.split('&').any(|kv| kv.starts_with("page=")) {
+            // Paged, the files are on the second page, for the client to follow the link.
+            if f.paged && !query.split('&').any(|kv| kv.starts_with("page=")) {
                 let host = headers
                     .get("host")
                     .and_then(|h| h.to_str().ok())

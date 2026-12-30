@@ -437,8 +437,8 @@ fn next_link() -> &'static Regex {
     RE.get_or_init(|| Regex::new(r#"<([^>]+)>;[\t\n\f\r ]*rel="next""#).unwrap())
 }
 
-/// Maps the right-side lines of a file's patch that `keep` asks for to their hunk numbers.
-pub(crate) fn commentable(patch: &str, keep: impl Fn(i64) -> bool) -> HashMap<i64, i64> {
+/// Maps each right-side line in a file's patch to its hunk number.
+pub(crate) fn commentable(patch: &str) -> HashMap<i64, i64> {
     let mut lines = HashMap::new();
     let (mut right, mut hunk) = (0i64, 0i64);
     for l in patch.split('\n') {
@@ -452,9 +452,7 @@ pub(crate) fn commentable(patch: &str, keep: impl Fn(i64) -> bool) -> HashMap<i6
             }
         } else if hunk == 0 {
         } else if l.starts_with('+') || l.starts_with(' ') {
-            if keep(right) {
-                lines.insert(right, hunk);
-            }
+            lines.insert(right, hunk);
             right += 1;
         }
         // "-" and "\" lines are not on the right side; an empty string is the final newline.
@@ -829,8 +827,6 @@ pub(crate) struct PullRequestData {
     pub id: String,
     #[serde(deserialize_with = "nullable")]
     pub head_ref_oid: String,
-    #[serde(deserialize_with = "nullable")]
-    pub base_ref_oid: String,
     pub comments: Option<Page<IssueComment>>,
     pub reviews: Option<Page<PostedReview>>,
     pub review_threads: Option<Page<Thread>>,
@@ -948,7 +944,7 @@ pub(crate) struct ResolvedThread {
 pub(crate) const READ_QUERY: &str = "query($owner: String!, $name: String!, $pr: Int!, $comments: Boolean!, $commentsAfter: String, $reviews: Boolean!, $reviewsAfter: String, $threads: Boolean!, $threadsAfter: String) {
   rateLimit { remaining resetAt }
   repository(owner: $owner, name: $name) { pullRequest(number: $pr) {
-    id headRefOid baseRefOid
+    id headRefOid
     comments(first: 100, after: $commentsAfter) @include(if: $comments) {
       pageInfo { hasNextPage endCursor }
       nodes { id databaseId body url } }
@@ -1028,7 +1024,6 @@ impl Want {
 pub(crate) struct PullRequest {
     pub id: String,
     pub head: String,
-    pub base: String,
     pub comments: Vec<IssueComment>,
     pub reviews: Vec<PostedReview>,
     pub threads: Vec<Thread>,
@@ -1047,11 +1042,14 @@ fn take<T>(page: Option<Page<T>>, into: &mut Vec<T>, more: &mut bool, after: &mu
     }
 }
 
+/// Reads every page of what `want` asks for; with `reviewed`, stops at the first page when the
+/// PR's head is another commit, since that refuses the post whatever else there is.
 pub(crate) async fn read_pull_request(
     g: &Client,
     repo: &str,
     pr: i64,
     mut want: Want,
+    reviewed: Option<&str>,
 ) -> Result<PullRequest> {
     let Some((owner, name)) = repo.split_once('/') else {
         return Err(Error::from(format!(
@@ -1071,7 +1069,9 @@ pub(crate) async fn read_pull_request(
         let p = data.repository.pull_request;
         out.id = p.id;
         out.head = p.head_ref_oid;
-        out.base = p.base_ref_oid;
+        if reviewed.is_some_and(|sha| sha != out.head) {
+            break;
+        }
         take(
             p.comments,
             &mut out.comments,
