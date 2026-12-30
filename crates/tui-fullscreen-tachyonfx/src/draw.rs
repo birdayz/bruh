@@ -368,9 +368,10 @@ impl App {
         }
     }
 
-    /// The composer: a card with a bar on its left. Its last row says what
-    /// a running turn is doing (and how to stop it), or which commands fit
-    /// what is typed after `:`; otherwise it is the card's padding.
+    /// The composer: a card with a bar on its left. Its last row says how a
+    /// dictation is going, what a running turn is doing (and how to stop it),
+    /// or which commands fit what is typed after `:`; otherwise it is the
+    /// card's padding.
     fn draw_composer(&mut self, buf: &mut Buffer, area: Rect, width: usize) -> Option<(u16, u16)> {
         self.map.composer = area;
         let focused = self.focus == Focus::Composer && self.overlay.is_none();

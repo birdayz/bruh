@@ -1382,3 +1382,43 @@ fn ctrl_enter_is_a_new_line() {
     assert_eq!(action, Action::None);
     assert_eq!(app.composer.text(), "one\n");
 }
+
+#[tokio::test]
+async fn ctrl_c_takes_the_dictated_words_back_and_esc_keeps_them() {
+    use crossterm::event::{KeyCode, KeyEvent};
+    let ctrl =
+        |c| crossterm::event::Event::Key(KeyEvent::new(KeyCode::Char(c), KeyModifiers::CONTROL));
+    for (stop, kept) in [(ctrl('c'), ""), (key(KeyCode::Esc), "Hallo")] {
+        let mut app = app();
+        app.load(&[], 0);
+        let (session, far) = bruh_speech::Dictation::channel();
+        app.dictation = Some(bruh_tui::dictation::Dictating::with(
+            session,
+            None,
+            &app.composer,
+        ));
+        far.events
+            .send(bruh_speech::Event::Text(bruh_speech::Text {
+                committed: "Hallo".into(),
+                tentative: String::new(),
+            }))
+            .unwrap();
+        let news = app.dictation.as_mut().unwrap().next().await;
+        app.dictation_news(news);
+        // A paste would land inside the dictated words.
+        app.event(crossterm::event::Event::Paste("x".into()));
+        assert_eq!(app.composer.text(), "Hallo");
+        assert_eq!(app.event(stop), Action::None, "the turn is not stopped");
+        if kept.is_empty() {
+            assert!(app.dictation.is_none());
+        } else {
+            assert!(app.dictation.as_ref().unwrap().finishing);
+            far.events
+                .send(bruh_speech::Event::Done("Hallo".into()))
+                .unwrap();
+            let news = app.dictation.as_mut().unwrap().next().await;
+            assert_eq!(app.dictation_news(news), Action::None, "Esc does not send");
+        }
+        assert_eq!(app.composer.text(), kept);
+    }
+}

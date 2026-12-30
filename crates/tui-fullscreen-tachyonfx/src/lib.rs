@@ -626,8 +626,12 @@ async fn run(
             Ok(()) = panel.changed() => {
                 app.replace_panel(panel.borrow_and_update().clone());
             }
+            // Do not change composers beneath a dictation or a quit prompt.
             result = next_fork(&mut pending_fork),
-                if !app.quit.requested && !app.quit.prompt && app.overlay.is_none() => {
+                if !app.quit.requested
+                    && !app.quit.prompt
+                    && app.overlay.is_none()
+                    && app.dictation.is_none() => {
                 pending_fork = None;
                 match result.and_then(|open| if app.switching { Ok(false) } else { open() }) {
                     Ok(true) => app.switching = true,

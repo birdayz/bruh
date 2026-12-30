@@ -129,9 +129,9 @@ not change an already-open browser.
 ## Chrome
 
 Every row earns its place: the transcript, one blank row, the composer card
-(a padding row, the text, and a last row that only says something while a
-turn runs: a pulse, its time, the running tool, Esc interrupt; or while
-typing a `:` command: what fits), and the status bar. No permanent key
+(a padding row, the text, and a last row that only says something while
+dictating: the clock and its keys; while a turn runs: a pulse, its time, the
+running tool, Esc interrupt; or while typing a `:` command: what fits), and the status bar. No permanent key
 hints: F1 has them; the empty session points at it.
 
 ## Startup
