@@ -244,29 +244,30 @@ finding list, and a review only for new inline findings. It hides nothing.
   the hold sets `error` and says so in the summary. A run's `status.json` marks it done, so
   a late progress update leaves the outcome alone. `--allow-stale` (library only) posts the
   summary and the reviewed commit's status, no review and no thread change.
-- **Calls.** On GitHub a run that goes well uses GraphQL for everything but the commit
-  status, which has no mutation: two `POST statuses/{sha}` (`pending`, then the outcome),
-  and one more when a caller's later update tries a failed `pending` again. REST also serves the two
-  fallbacks below, commentable lines and failure cleanup. The token needs
-  `pull-requests: write` and `statuses: write` (Actions' `GITHUB_TOKEN` can have both).
-  - **Read.** One query returns the PR's node id, head and base, the issue comments, the
-    reviews, the review threads and `rateLimit`. Only connections with more pages are asked
-    again. Planning asks for the threads alone.
+- **Calls.** On GitHub everything is GraphQL except two things it has no answer for: the
+  commit status, which has no mutation, and the files' patches. A run that goes well and
+  posts an inline finding sends `POST statuses/{sha}` twice (`pending`, then the outcome) and
+  `GET pulls/{n}/files` once per 100 files; a caller's later update can try a failed
+  `pending` again. The token needs `pull-requests: write` and `statuses: write` (Actions'
+  `GITHUB_TOKEN` can have both).
+  - **Read.** One query returns the PR's node id and head, the issue comments, the reviews,
+    the review threads and `rateLimit`. Only connections with more pages are asked again.
+    A first page whose head is not the reviewed one refuses the post without reading another.
+    Planning asks for the threads alone.
   - **Write.** `addComment`, `updateIssueComment`, `deleteIssueComment`,
     `addPullRequestReview` (event `COMMENT`, `threads`), and per finished thread one request
     with `addPullRequestReviewThreadReply` and `resolveReviewThread`. GitHub adds a reply
     to the viewer's unsubmitted review when there is one, so then no reply is sent and the
     thread stays open. It runs the resolve even when the reply in front of it fails; that is
     reported.
-  - **Commentable lines.** GraphQL has no file patches, so they come from local git: the
-    diff of the merge base of the PR's base and head with the head, rename aware, three
-    lines of context. Only when those commits are not available locally does REST
-    `GET pulls/{n}/files` answer.
-  - **Failure cleanup.** A run that fails holding the summary releases it and sets `error`.
-    A run refused as stale releases it too, setting no status. When that fails through
-    GraphQL, a spent quota for one, it lists the issue comments and
-    edits the summary it still holds through REST (`GET issues/{n}/comments`,
-    `PATCH issues/comments/{id}`), saying the open threads could not be listed.
+  - **Commentable lines.** From `GET pulls/{n}/files`, read only when a new finding names a
+    line.
+  - **Releasing a hold.** A run that fails or is refused as stale while it holds the summary
+    releases it under the run's lock, so that no progress edit lands after it; a failed run
+    sets `error`, a stale one no status. When that fails through GraphQL, a spent quota for
+    one, it lists the issue comments and edits the summary it still holds through REST (`GET
+    issues/{n}/comments`, `PATCH issues/comments/{id}`), saying the open threads could not be
+    listed. Without the lock nothing is released.
   - **Writes are checked.** A comment mutation that answers without the comment's id and URL
     is a failure.
   - **Rate limits.** A rate-limit answer (REST 403 or 429, GraphQL `RATE_LIMITED`, primary

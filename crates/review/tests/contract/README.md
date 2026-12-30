@@ -31,9 +31,9 @@ Each file is `{recorded, source, request, status, headers?, response}`.
 | `graphql/error_undefined_field.json` | the read with a field GitHub lacks | live: `errors` and no `data` |
 | `graphql/error_not_found.json` | the read for a PR that does not exist | live: `errors` with partial `data` |
 | `graphql/error_rate_limited.json` | any request | **documented**, not provoked: `RATE_LIMITED` |
-| `rest/get_issue_comments.json` | `GET …/issues/{pr}/comments`, only to clean up a failed or stale run when GraphQL does not answer | synthetic, from before; a re-record replaces it |
+| `rest/get_issue_comments.json` | `GET …/issues/{pr}/comments`, only to release a failed or stale run's summary when GraphQL does not answer | synthetic, from before; a re-record replaces it |
 | `rest/patch_issue_comment.json` | `PATCH …/issues/comments/{id}`, same | synthetic, from before: an already hidden comment edited to its identical body |
-| `rest/get_files.json` | `GET …/pulls/{pr}/files`, only without the commits locally | live |
+| `rest/get_files.json` | `GET …/pulls/{pr}/files`, for the lines of new findings | live |
 | `rest/get_files_paged.json` | same, `per_page=1` | live, for the `Link` header |
 | `rest/post_status.json` | `POST …/statuses/{sha}` | by hand, once: the PR's head, under the throwaway context `bruh/review-contract-probe`, which nothing requires |
 | `rest/post_status_documented.json` | same | GitHub's documented example (`status`): a status with a `target_url`, as bruh sets it |
