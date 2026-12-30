@@ -1,0 +1,21 @@
+{
+  "recorded": "2026-12-30",
+  "source": "live: gh api against octo-org/example#42 while the account's REST quota was used up",
+  "request": {
+    "method": "POST",
+    "path": "/repos/{repo}/statuses/{sha}"
+  },
+  "status": 403,
+  "headers": {
+    "x-ratelimit-limit": "5000",
+    "x-ratelimit-remaining": "0",
+    "x-ratelimit-reset": "1798666019",
+    "x-ratelimit-resource": "core",
+    "x-ratelimit-used": "5000"
+  },
+  "response": {
+    "message": "API rate limit exceeded for user ID 1. If you reach out to GitHub Support for help, please include the request ID 0000:000000:000000:000000:00000000 and timestamp 2026-12-30 21:18:27 UTC. For more on scraping GitHub and how it may affect your rights, please review our Terms of Service (https://docs.github.com/en/site-policy/github-terms/github-terms-of-service)",
+    "documentation_url": "https://docs.github.com/en/rest/using-the-rest-api/getting-started-with-the-rest-api#rate-limiting",
+    "status": "403"
+  }
+}

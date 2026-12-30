@@ -1,0 +1,30 @@
+{
+  "recorded": "2026-12-30",
+  "source": "documented: GitHub's GraphQL docs, rate limits (status 200 with an error of type RATE_LIMITED); not provoked live",
+  "request": {
+    "method": "POST",
+    "path": "/graphql",
+    "document": "read_query",
+    "query": "query($owner: String!, $name: String!, $pr: Int!, $comments: Boolean!, $commentsAfter: String, $reviews: Boolean!, $reviewsAfter: String, $threads: Boolean!, $threadsAfter: String) {\n  rateLimit { remaining resetAt }\n  repository(owner: $owner, name: $name) { pullRequest(number: $pr) {\n    id headRefOid baseRefOid\n    comments(first: 100, after: $commentsAfter) @include(if: $comments) {\n      pageInfo { hasNextPage endCursor }\n      nodes { id databaseId body url } }\n    reviews(first: 100, after: $reviewsAfter) @include(if: $reviews) {\n      pageInfo { hasNextPage endCursor }\n      nodes { body url state } }\n    reviewThreads(first: 100, after: $threadsAfter) @include(if: $threads) {\n      pageInfo { hasNextPage endCursor }\n      nodes { id isResolved isOutdated viewerCanResolve viewerCanReply path line originalLine\n        comments(first: 50) { totalCount\n          nodes { id body url pullRequestReview { body } } } }\n    } } } }",
+    "variables": {
+      "owner": "octo-org",
+      "name": "example",
+      "pr": 42,
+      "comments": true,
+      "commentsAfter": null,
+      "reviews": true,
+      "reviewsAfter": null,
+      "threads": true,
+      "threadsAfter": null
+    }
+  },
+  "status": 200,
+  "response": {
+    "errors": [
+      {
+        "type": "RATE_LIMITED",
+        "message": "API rate limit exceeded for user ID 1."
+      }
+    ]
+  }
+}

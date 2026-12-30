@@ -1,0 +1,35 @@
+{
+  "recorded": "2026-12-30",
+  "source": "live: gh api against octo-org/example#42",
+  "request": {
+    "method": "POST",
+    "path": "/graphql",
+    "document": "update_comment_mutation",
+    "query": "mutation($id: ID!, $body: String!) {\n  updateIssueComment(input: {id: $id, body: $body}) { issueComment { id databaseId url } } }",
+    "variables": {
+      "id": "IC_kwDOExample0002",
+      "body": "contract probe comment, edited\n\n<!-- bruh-code-review summary -->"
+    }
+  },
+  "status": 200,
+  "response": {
+    "data": {
+      "updateIssueComment": null
+    },
+    "errors": [
+      {
+        "type": "NOT_FOUND",
+        "path": [
+          "updateIssueComment"
+        ],
+        "locations": [
+          {
+            "line": 2,
+            "column": 40
+          }
+        ],
+        "message": "Could not resolve to a node with the global id of 'IC_kwDOExample0002'."
+      }
+    ]
+  }
+}

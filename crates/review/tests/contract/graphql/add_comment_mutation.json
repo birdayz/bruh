@@ -1,0 +1,28 @@
+{
+  "recorded": "2026-12-30",
+  "source": "live: gh api against octo-org/example#42",
+  "request": {
+    "method": "POST",
+    "path": "/graphql",
+    "document": "add_comment_mutation",
+    "query": "mutation($subject: ID!, $body: String!) {\n  addComment(input: {subjectId: $subject, body: $body}) { commentEdge { node { id databaseId url } } } }",
+    "variables": {
+      "subject": "PR_kwDOExample0001",
+      "body": "contract probe comment\n\n<!-- bruh-code-review summary -->"
+    }
+  },
+  "status": 200,
+  "response": {
+    "data": {
+      "addComment": {
+        "commentEdge": {
+          "node": {
+            "id": "IC_kwDOExample0002",
+            "databaseId": 1001,
+            "url": "https://github.com/octo-org/example/pull/42#issuecomment-1001"
+          }
+        }
+      }
+    }
+  }
+}

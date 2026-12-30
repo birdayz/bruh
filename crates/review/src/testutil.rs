@@ -508,12 +508,8 @@ fn graphql(f: &mut FakeState, req: &Value) -> Response {
         .map_or("unknown", |(n, _)| n);
     f.log.push(format!("GraphQL {name}"));
     if f.limit_graphql.is_some_and(|p| name.starts_with(p)) {
-        let mut response = graphql_error(
-            Value::Null,
-            "RATE_LIMITED",
-            "rateLimit",
-            "API rate limit exceeded for user ID 1.".into(),
-        );
+        let mut response = json_response(json!({"errors": [{"type": "RATE_LIMITED",
+            "message": "API rate limit exceeded for user ID 1."}]}));
         response
             .headers_mut()
             .insert("x-ratelimit-reset", RESET.parse().unwrap());

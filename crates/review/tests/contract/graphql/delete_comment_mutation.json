@@ -1,0 +1,21 @@
+{
+  "recorded": "2026-12-30",
+  "source": "live: gh api against octo-org/example#42",
+  "request": {
+    "method": "POST",
+    "path": "/graphql",
+    "document": "delete_comment_mutation",
+    "query": "mutation($id: ID!) {\n  deleteIssueComment(input: {id: $id}) { clientMutationId } }",
+    "variables": {
+      "id": "IC_kwDOExample0002"
+    }
+  },
+  "status": 200,
+  "response": {
+    "data": {
+      "deleteIssueComment": {
+        "clientMutationId": null
+      }
+    }
+  }
+}

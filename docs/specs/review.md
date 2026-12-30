@@ -226,8 +226,9 @@ finding list, and a review only for new inline findings. It hides nothing.
   in the summary rather than repeated in its compact blocking list. Rendering does
   not truncate, rewrite or re-rate the raw findings retained in `report.json`.
   No new inline finding, no review. A report already posted (its review marker is
-  on the PR) posts no review again. GitHub rejecting an inline position (422) lists those
-  findings in the summary instead. Then the summary gets the outcome — verdict and commit,
+  on the PR) posts no review again. GitHub refusing the review as unprocessable (an inline
+  position it cannot resolve, or the viewer's own pending review) lists those findings in the
+  summary instead; any other failure, a rate limit among them, fails the post. Then the summary gets the outcome — verdict and commit,
   spend, configuration warnings, blocking reasons, every open bruh thread with a link, the
   findings not on a changed line, lenses, refuted findings, and the history (one line per
   run: time, commit, verdict, new / fixed / still-open counts; a re-post of the same run
@@ -329,9 +330,11 @@ Exact GitHub Markdown regressions cover visible issue/fix, fenced code, links, l
 breaks, missing optional evidence and complete phase/error details.
 
 The GitHub client is tested against GitHub's response shapes, offline: the contract
-recordings in `crates/review/tests/contract/` (synthetic fixtures in the shape GitHub
-answers with; documented examples for what cannot be recorded without posting or
-deleting) are parsed by the client's deserializers, the fake GitHub must answer each request in the same shape, every
-GraphQL document the client sends must have a recording of exactly that string, and every
-REST path in the client must be one the fake answers, with a recording.
-`crates/review/contract/record.sh` re-records them by hand; its README says when and how.
+recordings in `crates/review/tests/contract/` (recorded live against a draft PR, then made
+anonymous; documented shapes only for what cannot be provoked) are parsed by the client's
+deserializers, the fake GitHub must answer each request in the same shape, every GraphQL
+document the client sends must have a recording of exactly that string, and every REST path
+in the client must be one the fake answers, with a recording. Tests count the calls of a
+run, its progress updates, a waiting run and a post, and cover rate limits, a summary
+deleted meanwhile and a rejected inline position. `crates/review/contract/record.sh`
+re-records by hand; its README says when and how.
