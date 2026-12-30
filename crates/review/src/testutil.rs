@@ -258,6 +258,10 @@ pub struct FakeState {
     pub remaining: Option<i64>,
     /// Give every connection one item per page.
     pub paged: bool,
+    /// Answer every GraphQL request with this.
+    pub replay: Option<Value>,
+    /// Answer this many commit statuses with a 503.
+    pub failing_statuses: usize,
     /// Issue comments by id; a new one gets the next id from 101.
     pub comments: BTreeMap<i64, String>,
     /// The last issue comment id handed out: GitHub never reuses one.
@@ -515,7 +519,25 @@ fn graphql(f: &mut FakeState, req: &Value) -> Response {
             .insert("x-ratelimit-reset", RESET.parse().unwrap());
         return response;
     }
+    if let Some(answer) = &f.replay {
+        return json_response(answer.clone());
+    }
     let vars = &req["variables"];
+    // Only PR 7 of o/r is here: a request naming another one is refused.
+    let wrong_target = match query {
+        READ_QUERY => vars["owner"] != "o" || vars["name"] != "r" || vars["pr"] != 7,
+        ADD_COMMENT_MUTATION => vars["subject"] != "PR_7",
+        ADD_REVIEW_MUTATION => {
+            vars["input"]["pullRequestId"] != "PR_7"
+                || vars["input"]["commitOID"] != f.head.as_str()
+        }
+        _ => false,
+    };
+    if wrong_target {
+        f.unexpected
+            .push(format!("GraphQL {name} for another target: {vars}"));
+        return json_response(json!({"errors": [{"message": "not the fake's pull request"}]}));
+    }
     let text = |k: &str| vars[k].as_str().unwrap_or_default().to_string();
     let id = text("id");
     let comment_id = id
@@ -741,6 +763,10 @@ async fn handle(
             json_response(Value::Array(list))
         }
         ("POST", "/repos/o/r/statuses/{sha}") => {
+            if f.failing_statuses > 0 {
+                f.failing_statuses -= 1;
+                return (StatusCode::SERVICE_UNAVAILABLE, "unavailable").into_response();
+            }
             if let Some(retry) = f.limit_statuses {
                 let mut response = (
                     StatusCode::FORBIDDEN,

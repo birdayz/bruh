@@ -5,6 +5,8 @@
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+use tokio::task::JoinHandle;
+
 use crate::github::{
     MARKER_PREFIX, ReviewComment, Thread, ThreadComment, ThreadComments, finding_marker,
     parse_finding_marker, review_marker,
@@ -131,6 +133,30 @@ pub(super) async fn start(head: &str) -> FakeGitHub {
     })
     .await
 }
+
+/// Waits until the fake has seen `entry` `times`, while `task` runs; a task that ends early or
+/// stops asking fails the test instead of hanging it.
+pub(super) async fn seen<T>(fake: &FakeGitHub, task: &JoinHandle<T>, entry: &str, times: usize) {
+    let log = || fake.with(|s| s.log.clone());
+    let wait = async {
+        while fake.with(|s| s.count(entry)) < times {
+            assert!(!task.is_finished(), "ended early: {:?}", log());
+            tokio::time::sleep(Duration::from_millis(2)).await;
+        }
+    };
+    if tokio::time::timeout(PATIENCE, wait).await.is_err() {
+        panic!("no {times} `{entry}`: {:?}", log());
+    }
+}
+
+pub(super) async fn finished<T>(task: JoinHandle<T>) -> T {
+    tokio::time::timeout(PATIENCE, task)
+        .await
+        .expect("the task hangs")
+        .unwrap()
+}
+
+const PATIENCE: Duration = Duration::from_secs(30);
 
 /// Makes the run's last summary write `secs` older.
 pub(super) fn age(run_dir: &Path, secs: i64) {
@@ -805,17 +831,7 @@ async fn concurrent_runs_serialize_on_the_summary() {
         (o, log)
     });
     // B is waiting: it has looked at the comments again and again, and written nothing.
-    let polls = || {
-        fake.with(|s| {
-            s.log
-                .iter()
-                .filter(|l| *l == "GraphQL comment_query")
-                .count()
-        })
-    };
-    while polls() < 3 {
-        tokio::time::sleep(Duration::from_millis(2)).await;
-    }
+    seen(&fake, &b, "GraphQL comment_query", 3).await;
     fake.with(|s| {
         assert!(
             s.edits == 0 && s.creates == 0 && s.posted.is_empty() && s.statuses.is_empty(),
@@ -827,7 +843,7 @@ async fn concurrent_runs_serialize_on_the_summary() {
     post(&opts(&fake, &path_a), &mut String::new())
         .await
         .unwrap();
-    let (ob, log) = b.await.unwrap();
+    let (ob, log) = finished(b).await;
     ob.unwrap();
     assert!(log.contains("waiting for run runa"), "{log}");
     fake.with(|s| {

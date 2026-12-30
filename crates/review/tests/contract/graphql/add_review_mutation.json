@@ -1,6 +1,6 @@
 {
   "recorded": "2026-12-30",
-  "source": "live: gh api against octo-org/example#42",
+  "source": "live, once: probe writes made by hand on 2026-12-30 against a draft PR (octo-org/example#42); record.sh makes none, so this is re-recorded by hand",
   "request": {
     "method": "POST",
     "path": "/graphql",

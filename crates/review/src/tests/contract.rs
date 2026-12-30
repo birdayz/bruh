@@ -40,10 +40,10 @@ fn response<T: DeserializeOwned>(name: &str) -> T {
     serde_json::from_value(v).unwrap_or_else(|e| panic!("{name}: the client cannot parse it: {e}"))
 }
 
-fn data<T: DeserializeOwned + Default>(name: &str) -> T {
-    response::<GraphqlResponse<T>>(name)
-        .into_data()
-        .unwrap_or_else(|e| panic!("{name}: {e}"))
+fn data<T: DeserializeOwned>(name: &str) -> T {
+    let answer: GraphqlResponse<T> = response(name);
+    assert!(answer.errors.is_empty(), "{name}: {:?}", answer.errors);
+    answer.data.unwrap_or_else(|| panic!("{name}: no data"))
 }
 
 /// The one kind of the errors GitHub answered `name` with.
@@ -211,7 +211,13 @@ fn review_and_thread_mutations_parse() {
 }
 
 #[test]
-fn graphql_errors_are_errors() {
+fn graphql_rate_limit_is_recorded() {
+    assert_eq!(error_kind("graphql/error_rate_limited"), "RATE_LIMITED");
+}
+
+// The recorded failures through the client, as a post meets them.
+#[tokio::test(flavor = "multi_thread")]
+async fn graphql_errors_fail_a_post_and_write_nothing() {
     for (name, want) in [
         (
             "graphql/error_undefined_field",
@@ -222,13 +228,36 @@ fn graphql_errors_are_errors() {
             "Could not resolve to a PullRequest with the number of 999999999.",
         ),
     ] {
-        let err = response::<GraphqlResponse<ReadData>>(name)
-            .into_data()
+        let fake = FakeGitHub::start(FakeState {
+            replay: Some(fixture(name)["response"].clone()),
+            ..FakeState::default()
+        })
+        .await;
+        let tmp = tempfile::tempdir().unwrap();
+        let rep = Report {
+            version: 1,
+            target: crate::Target {
+                kind: "pr".into(),
+                pr: 7,
+                repo: "o/r".into(),
+                head: "abc".into(),
+                ..crate::Target::default()
+            },
+            ..Report::default()
+        };
+        crate::write_json(&tmp.path().join("report.json"), &rep).unwrap();
+        let opts = crate::PostOptions {
+            report: tmp.path().join("report.json"),
+            github: Some(fake.github()),
+            ..crate::PostOptions::default()
+        };
+        let err = crate::post(&opts, &mut String::new())
+            .await
             .unwrap_err()
             .to_string();
         assert_eq!(err, format!("GitHub GraphQL: {want}"), "{name}");
+        fake.with(|s| assert_eq!(s.log, ["GraphQL read_query"], "{name}"));
     }
-    assert_eq!(error_kind("graphql/error_rate_limited"), "RATE_LIMITED");
 }
 
 // (c) Every GraphQL document the client sends has a recording of exactly that string.
@@ -573,7 +602,8 @@ async fn fake_graphql_answers_have_githubs_shape() {
         assert_shape(name, &answer, fixtures, Keys::Same, &[]);
     };
     let failed = |name: &'static str, answer: Value, fixtures: &[&str]| {
-        assert_shape(name, &answer, fixtures, Keys::Subset, &["/errors/0/type"]);
+        let read = &["/errors/0/type", "/errors/0/message"];
+        assert_shape(name, &answer, fixtures, Keys::Subset, read);
     };
     same(
         "read",

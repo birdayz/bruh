@@ -189,19 +189,24 @@ finding list, and a review only for new inline findings. It hides nothing.
   spend so far and the history, and holds it with `<!-- bruh-code-review live run=<id>
   since=<unix> -->`; the first update sets `pending` on the reviewed head. Another run that
   finds the summary held, written within the hold limit (default two hours, `Hold`), waits
-  until it is released, then holds it itself. It polls that one comment, after 30 s and then
-  backing off to 2 min. A hold not refreshed within the limit is a gone run's and is ignored.
+  until it is released, then holds it itself. On GitHub it polls that one comment, after 30 s
+  and then backing off to 2 min; on GitLab it lists the MR's notes, every `Hold.poll` or every
+  15 s, whichever is shorter. A hold not refreshed within the limit is a gone run's and is ignored.
   - **Progress updates** (GitHub). The first one reads the PR and keeps the summary's node
-    id in `status.json`. A later one does nothing within 60 s of the last edit. After that
+    id in `status.json`. A later one does not edit within 60 s of the last edit. After that
     it skips an edit that would change only times and spend, unless a quarter of the hold
     limit has passed; otherwise it reads that one comment (to keep its history, and to wait
-    if another run holds it) and edits it. A deleted summary is created again. The post at
-    the end writes the last state whatever the throttle skipped.
+    if another run holds it) and edits it. A summary that was deleted or has lost its marker
+    is found or created again, and nothing cached for another repository is used. A `pending`
+    status that failed for anything but a rate limit is set by the next update, edit or not.
+    The post at the end writes the last state whatever the throttle skipped.
 - **Post** (end of `execute`, or `review.post`): refuse a stale head first — nothing is
   posted, no status set, no thread changed; a summary this run holds is released, saying
   the review was not posted. Otherwise wait out another run's hold and take it, delete any
-  summary but the oldest (two runs that raced to create it), read the threads afresh, and
-  sort:
+  summary but the oldest (two runs that raced to create it), and sort the threads. On GitHub
+  they are those of the last read before this run took the hold (made again after a wait), so
+  a reply that arrives between that read and the hold does not count; the summary's list is
+  read once more after posting or resolving.
   - **fixed** — given to a reviewer that finished without an error and reviewed the file
     (a carried file was not reviewed), and not reported again: reply
     `Fixed in <short sha>.` (once) and resolve;
@@ -257,7 +262,9 @@ finding list, and a review only for new inline findings. It hides nothing.
   - **Rate limits.** A rate-limit answer (REST 403 or 429, GraphQL `RATE_LIMITED`, primary
     or secondary) is an error that names the limit and when it resets; nothing is retried.
     A commit status refused for that reason only warns: the summary and review stand, and
-    the status stays missing or `pending`. With fewer than 200 GraphQL points left,
+    the commit keeps the status it had: none, `pending`, or an earlier run's outcome on the
+    same commit, possibly a stale `success`. Take the verdict from the run (its exit status
+    and summary), not from a status it could not set. With fewer than 200 GraphQL points left,
     progress edits are skipped (the hold is still refreshed, and the outcome still posted).
   On GitLab — REST API v4 under `/api/v4/projects/:id`: `GET merge_requests/{iid}`,
   `merge_requests/{iid}/diffs`, `merge_requests/{iid}/notes`,

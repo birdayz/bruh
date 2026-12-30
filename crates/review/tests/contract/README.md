@@ -6,27 +6,28 @@ read them offline: the client's deserializers must parse them, the fake GitHub
 (`src/testutil.rs`) must answer in the same shape, and every GraphQL document the client
 sends must have a recording of exactly that string.
 
-`crates/review/contract/record.sh` recorded them against a draft PR of bruh's own, and every
-value that identifies a repository, user or commit was then replaced with a fake one
-(`octo-org/example#42`, user `example-user`, made-up ids, SHAs, cursors, paths and patches).
-Ids, SHAs and line numbers agree across files.
+They were recorded against a draft PR of bruh's own, and every value that identifies a
+repository, user or commit was then replaced with a fake one (`octo-org/example#42`, user
+`example-user`, made-up ids, SHAs, cursors, paths and patches). Ids, SHAs and line numbers
+agree across files. `crates/review/contract/record.sh` re-records the reads and the commit
+status. The writes were made by hand, once; each such file says so in its `source`.
 
 Each file is `{recorded, source, request, status, headers?, response}`.
 
 | Fixture | Request | Source |
 |---|---|---|
 | `graphql/read_query.json` | the pull request: comments, reviews, threads | live: the probe comment and review, an open bruh thread and an outdated one (`line` null) |
-| `graphql/read_query_resolved.json` | the same after the reply and resolve | live |
+| `graphql/read_query_resolved.json` | the same after the reply and resolve | by hand, once |
 | `graphql/read_query_last.json` | the same after the last cursors | live: empty pages, `endCursor: null` |
 | `graphql/comment_query.json` | one issue comment by node id | live |
-| `graphql/comment_query_deleted.json` | the same once deleted | live: `NOT_FOUND` |
-| `graphql/add_comment_mutation.json` | `addComment` | live |
-| `graphql/update_comment_mutation.json` | `updateIssueComment` | live |
-| `graphql/update_comment_deleted.json` | the same on a deleted comment | live: `NOT_FOUND` |
-| `graphql/delete_comment_mutation.json` | `deleteIssueComment` | live |
-| `graphql/add_review_mutation.json` | `addPullRequestReview` with a thread | live |
-| `graphql/add_review_rejected.json` | the same with a line outside the diff | live: `UNPROCESSABLE` |
-| `graphql/finish_thread_mutation.json` | the reply and `resolveReviewThread` | live |
+| `graphql/comment_query_deleted.json` | the same once deleted | by hand, once: `NOT_FOUND` |
+| `graphql/add_comment_mutation.json` | `addComment` | by hand, once |
+| `graphql/update_comment_mutation.json` | `updateIssueComment` | by hand, once |
+| `graphql/update_comment_deleted.json` | the same on a deleted comment | by hand, once: `NOT_FOUND` |
+| `graphql/delete_comment_mutation.json` | `deleteIssueComment` | by hand, once |
+| `graphql/add_review_mutation.json` | `addPullRequestReview` with a thread | by hand, once |
+| `graphql/add_review_rejected.json` | the same with a line outside the diff | by hand, once: `UNPROCESSABLE` |
+| `graphql/finish_thread_mutation.json` | the reply and `resolveReviewThread` | by hand, once |
 | `graphql/error_undefined_field.json` | the read with a field GitHub lacks | live: `errors` and no `data` |
 | `graphql/error_not_found.json` | the read for a PR that does not exist | live: `errors` with partial `data` |
 | `graphql/error_rate_limited.json` | any request | **documented**, not provoked: `RATE_LIMITED` |
@@ -44,12 +45,17 @@ With network and a logged-in `gh`, from the repository root:
 crates/review/contract/record.sh owner/name pr
 ```
 
-The target must be your own draft PR with added lines; for the outdated thread it needs one
-whose line has changed since. The script posts and deletes probe comments, leaves one
-submitted probe review behind (GitHub cannot delete it) and takes the GraphQL documents from
-the client itself (`cargo run -p bruh-review --example dump-queries`, or the directory
-`BRUH_QUERIES` names), so after changing a query, re-record: the contract tests fail while a
-recorded query differs from the client's. Replace identifying values in the output with
-fakes before committing it, and keep `post_status_documented.json`,
-`post_status_rate_limited.json` and `graphql/error_rate_limited.json`, which the script does
-not write. `cargo test` never runs it.
+The script only reads, except for one commit status on the PR's head under the throwaway
+context `bruh/review-contract-probe`, which nothing requires. It takes the GraphQL documents
+from the client itself (`cargo run -p bruh-review --example dump-queries`, or the directory
+`BRUH_QUERIES` names). The PR needs bruh's summary comment and a bruh review, an open bruh
+thread on current code, and an outdated thread without a finding marker. Replace identifying
+values in the output with fakes before committing it. `cargo test` never runs the script.
+
+It does not write `graphql/read_query_resolved.json`, `comment_query_deleted.json`, any
+`*_mutation.json` or `*_rejected.json`, `update_comment_deleted.json`,
+`rest/post_status_documented.json`, `rest/post_status_rate_limited.json` or
+`graphql/error_rate_limited.json`. The contract tests fail while a recording's query differs
+from the client's: after changing a mutation, record it by hand on a draft PR of your own;
+after changing the read, also copy the new query into `read_query_resolved.json` (record it
+again if the answer's shape changed) and `error_rate_limited.json`.

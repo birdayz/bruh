@@ -46,9 +46,9 @@ const FIXED_MARKER: &str = "<!-- bruh-code-review fixed -->";
 pub const STATUS_CONTEXT: &str = "bruh/review";
 
 /// How long another run's live checklist holds the summary, and how long a waiting run
-/// waits before it first looks again (then backing off to four times that). A run refreshes
-/// its hold well within `limit`, so that is how long it may go without before it counts as
-/// gone.
+/// waits before it first looks again: on GitHub it then backs off to four times that, on
+/// GitLab it keeps looking at that interval, at most 15 s apart. A run refreshes its hold
+/// well within `limit`, so that is how long it may go without before it counts as gone.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Hold {
     pub limit: Duration,
@@ -274,7 +274,7 @@ pub(crate) async fn put_summary(
 }
 
 /// Sets the `bruh/review` commit status on `sha`, the one thing GraphQL cannot do. A rate
-/// limit only warns: the status stays missing or pending.
+/// limit only warns: the commit keeps the status it had, possibly an earlier run's `success`.
 pub(crate) async fn set_status(
     g: &Client,
     repo: &str,
@@ -840,7 +840,26 @@ pub async fn post(opts: &PostOptions, out: &mut String) -> Result<PostOutcome> {
         dir,
         digest,
     };
-    let data = read_pull_request(&t.g, &t.repo, t.pr, Want::ALL).await?;
+    let data = match read_pull_request(&t.g, &t.repo, t.pr, Want::ALL).await {
+        Ok(data) => data,
+        // A run that holds the summary releases it, as for any later failure.
+        Err(e) => {
+            if !opts.dry_run && status_file(&t.dir).is_some_and(|st| !st.done) {
+                ended_badly(
+                    &t.g,
+                    &t.repo,
+                    t.pr,
+                    &t.run_id,
+                    &rep.target.head,
+                    &t.dir,
+                    &e.to_string(),
+                    out,
+                )
+                .await;
+            }
+            return Err(e);
+        }
+    };
     let head = data.head.clone();
     let current = head == rep.target.head;
     if !current && !opts.allow_stale {
@@ -1089,6 +1108,12 @@ async fn add_review(g: &Client, subject: &str, req: &ReviewRequest) -> Result<St
     Ok(url)
 }
 
+/// GitHub adds a reply to the viewer's unsubmitted review, where nobody sees it, so a thread
+/// that still needs one is left open while there is such a review.
+fn held_back(t: &BruhThread, pending: bool) -> bool {
+    pending && !t.fixed_reply && t.can_reply
+}
+
 /// Replies `reply` in each thread and resolves it, both in one request; returns how many
 /// were resolved. Failures are reported and leave the thread for the next run; only a rate
 /// limit is fatal.
@@ -1105,15 +1130,14 @@ async fn resolve_fixed(
             *out += &format!("warning: this token may not resolve thread {}\n", t.id);
             continue;
         }
-        let replies = !t.fixed_reply && t.can_reply;
-        // GitHub would add the reply to that unsubmitted review, where nobody sees it.
-        if replies && pending {
+        if held_back(t, pending) {
             *out += &format!(
                 "warning: you have a pending review on this PR, so thread {} stays open: submit or discard it\n",
                 t.id
             );
             continue;
         }
+        let replies = !t.fixed_reply && t.can_reply;
         let body = format!("{reply}\n\n{FIXED_MARKER}");
         let vars = json!({"id": t.id, "body": body, "reply": replies});
         let answer = match g
@@ -1289,6 +1313,7 @@ async fn dry_run(
     if let Some(r) = already {
         *out += &format!("already posted: {}\n", r.url);
     }
+    let pending = data.reviews.iter().any(|r| r.state == "PENDING");
     let threads = bruh_threads(data.threads);
     let sorted = sort_findings(rep, t.run.as_ref(), &threads);
     let mut files = HashMap::new();
@@ -1304,12 +1329,26 @@ async fn dry_run(
         .collect();
     let review = (!inline.is_empty()).then(|| build_review(rep, &t.digest, "<summary>", inline));
     let ids = |v: &[&BruhThread]| v.iter().map(|t| t.id.clone()).collect::<Vec<_>>();
+    let resolves = |v: &[&BruhThread]| {
+        v.iter()
+            .filter(|t| current && !held_back(t, pending))
+            .map(|t| t.id.clone())
+            .collect::<Vec<_>>()
+    };
+    let mut still_open = ids(&sorted.still_open);
+    still_open.extend(
+        [&sorted.fixed, &sorted.refuted, &sorted.preexisting]
+            .into_iter()
+            .flatten()
+            .filter(|t| current && held_back(t, pending))
+            .map(|t| t.id.clone()),
+    );
     let plan = json!({
         "review": review,
-        "resolve": if current { ids(&sorted.fixed) } else { Vec::new() },
-        "resolve_refuted": if current { ids(&sorted.refuted) } else { Vec::new() },
-        "resolve_preexisting": if current { ids(&sorted.preexisting) } else { Vec::new() },
-        "still_open": ids(&sorted.still_open),
+        "resolve": resolves(&sorted.fixed),
+        "resolve_refuted": resolves(&sorted.refuted),
+        "resolve_preexisting": resolves(&sorted.preexisting),
+        "still_open": still_open,
         "replied": ids(&sorted.replied),
         "unchecked": ids(&sorted.unchecked),
     });

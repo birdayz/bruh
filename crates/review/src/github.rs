@@ -427,17 +427,6 @@ pub(crate) struct GraphqlError {
     pub message: String,
 }
 
-impl<T: Default> GraphqlResponse<T> {
-    /// The data, or the errors as one error.
-    #[cfg(test)]
-    pub(crate) fn into_data(self) -> Result<T> {
-        if !self.errors.is_empty() {
-            return Err(Error::from(graphql_message(&self.errors)));
-        }
-        Ok(self.data.unwrap_or_default())
-    }
-}
-
 /// The next page's URL in a `Link` header.
 pub(crate) fn next_page(link: &str) -> Option<String> {
     next_link().captures(link).map(|c| c[1].to_string())

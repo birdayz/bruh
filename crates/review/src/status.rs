@@ -20,7 +20,7 @@ use crate::model::{Report, Run, SEVERITY_NAMES, short};
 use crate::outcome::load_outcome;
 use crate::pr::{
     Hold, SUMMARY_MARKER, add_comment, await_release, await_summary, edit_comment, history,
-    history_section, live_marker, other_holder, set_status, summary_of,
+    history_section, is_summary, live_marker, other_holder, set_status, summary_of,
 };
 use crate::report::{assign_run_reviewers, lens_base};
 use crate::spend::{Spend, Usage};
@@ -582,42 +582,69 @@ async fn read_unheld(
     .await
 }
 
+/// The summary's node id, when the cached one belongs to `repo`.
+fn cached_node(st: &StatusFile, repo: &str) -> String {
+    if st.repo == repo {
+        st.node_id.clone()
+    } else {
+        String::new()
+    }
+}
+
 /// The first update reads the PR and takes the summary. A later one looks only at that
-/// comment, and only when it has something to write: it skips within [`PROGRESS_INTERVAL`]
-/// of the last write, and, until the hold is a quarter of its limit old, an unchanged
-/// checklist or a nearly spent rate limit.
+/// comment, and only when it has something to write: it skips the edit within
+/// [`PROGRESS_INTERVAL`] of the last one, and, until the hold is a quarter of its limit old,
+/// for an unchanged checklist or a nearly spent rate limit. A `pending` status still to be
+/// set is set whether or not the comment is edited.
 async fn update_github(o: &StatusOptions, run: &Run, out: &mut String) -> Result<String> {
     let dir = &o.run_dir;
     let path = dir.join("status.json");
     let (g, repo) = client_for(o, run)?;
     let peek: StatusFile = read_json(&path).unwrap_or_default();
-    let mut read = if peek.node_id.is_empty() && !peek.done {
-        Some(read_unheld(o, &g, &repo, run, out).await?)
-    } else {
-        None
-    };
+    // A read of the PR, with the summary the cache held when it was made.
+    let mut read = None;
+    let node = cached_node(&peek, &repo);
+    if node.is_empty() && !peek.done {
+        read = Some((node, read_unheld(o, &g, &repo, run, out).await?));
+    }
     loop {
         let held = lock(dir).await?;
         let (run, mut st) = open_run(o)?;
         if st.done {
             break;
         }
-        st.repo = repo.clone();
+        if st.repo != repo {
+            st = StatusFile {
+                started: st.started,
+                repo: repo.clone(),
+                ..StatusFile::default()
+            };
+        }
         let now = gofmt::now().0;
         let refresh = now - st.edited >= o.hold.limit.as_secs() as i64 / 4;
         let checklist = essence(&render_status(dir, &run, &st, o.usage, ""));
-        let (summary, subject) = match read.take() {
-            Some(data) => (summary_of(&data.comments).cloned(), data.id),
+        // Another call may have cached a summary since.
+        let data = read
+            .take()
+            .filter(|(node, _)| *node == st.node_id)
+            .map(|(_, data)| data);
+        let write = match data {
+            Some(data) => Some((summary_of(&data.comments).cloned(), data.id)),
             None if st.node_id.is_empty() => {
                 drop(held);
-                read = Some(read_unheld(o, &g, &repo, &run, out).await?);
+                let data = read_unheld(o, &g, &repo, &run, out).await?;
+                read = Some((String::new(), data));
                 continue;
             }
+            None if !refresh
+                && (now - st.edited < PROGRESS_INTERVAL || checklist == st.essence) =>
+            {
+                None
+            }
             None => {
-                if !refresh && (now - st.edited < PROGRESS_INTERVAL || checklist == st.essence) {
-                    break;
-                }
-                let comment = read_comment(&g, &st.node_id).await?;
+                let comment = read_comment(&g, &st.node_id)
+                    .await?
+                    .filter(|c| is_summary(&c.body));
                 let other = comment
                     .as_ref()
                     .and_then(|c| other_holder(&c.body, &run.id, o.hold));
@@ -626,36 +653,37 @@ async fn update_github(o: &StatusOptions, run: &Run, out: &mut String) -> Result
                     if let Some(other) = other {
                         await_release(&g, &st.node_id, &run.id, o.hold, &other, out).await?;
                     }
-                    read = Some(read_unheld(o, &g, &repo, &run, out).await?);
+                    let data = read_unheld(o, &g, &repo, &run, out).await?;
+                    read = Some((st.node_id, data));
                     continue;
                 }
-                if g.few_points_left() && !refresh {
-                    break;
-                }
-                (comment, String::new())
+                (!g.few_points_left() || refresh).then(|| (comment, String::new()))
             }
         };
-        let lines = summary
-            .as_ref()
-            .map(|c| history(&c.body))
-            .unwrap_or_default();
-        write_json(&path, &st)?; // the start time the checklist shows
-        let body = live_body(dir, &run, o.usage, &lines, "");
-        let comment = match &summary {
-            Some(c) => edit_comment(&g, &c.node_id, &body).await?,
-            None => Some(add_comment(&g, &subject, &body).await?),
-        };
-        let Some(comment) = comment else {
-            drop(held);
-            read = Some(read_unheld(o, &g, &repo, &run, out).await?);
-            continue;
-        };
-        st.comment_id = comment.id;
-        st.node_id = comment.node_id;
-        st.url = comment.html_url;
-        st.edited = now;
-        st.essence = checklist;
-        write_json(&path, &st)?;
+        if let Some((summary, subject)) = write {
+            let lines = summary
+                .as_ref()
+                .map(|c| history(&c.body))
+                .unwrap_or_default();
+            write_json(&path, &st)?; // the start time the checklist shows
+            let body = live_body(dir, &run, o.usage, &lines, "");
+            let comment = match &summary {
+                Some(c) => edit_comment(&g, &c.node_id, &body).await?,
+                None => Some(add_comment(&g, &subject, &body).await?),
+            };
+            let Some(comment) = comment else {
+                drop(held);
+                let data = read_unheld(o, &g, &repo, &run, out).await?;
+                read = Some((st.node_id, data));
+                continue;
+            };
+            st.comment_id = comment.id;
+            st.node_id = comment.node_id;
+            st.url = comment.html_url;
+            st.edited = now;
+            st.essence = checklist;
+            write_json(&path, &st)?;
+        }
         if !st.pending {
             let head = &run.target.head;
             set_status(&g, &repo, head, "pending", "reviewing", &st.url, out).await?;

@@ -4,12 +4,12 @@
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use super::posting::{age, finding, finished_run, open_threads, opts, start};
+use super::posting::{age, finding, finished, finished_run, open_threads, opts, seen, start};
 use crate::github::{ReviewComment, commentable, finding_marker, review_marker};
 use crate::model::{Finding, Run};
 use crate::pr::{Hold, holder};
 use crate::report::{merge, verify};
-use crate::status::StatusFile;
+use crate::status::{StatusFile, lock};
 use crate::target::local_patches;
 use crate::testutil::*;
 use crate::{PostOptions, StatusOptions, Usage, post, read_json, status, write_json};
@@ -251,9 +251,7 @@ async fn a_waiting_run_polls_only_the_summary() {
         status(&so, &mut log).await.unwrap();
         log
     });
-    while l.fake.with(|s| s.count("GraphQL comment_query")) < 4 {
-        tokio::time::sleep(Duration::from_millis(2)).await;
-    }
+    seen(&l.fake, &waiting, "GraphQL comment_query", 4).await;
     l.fake.with(|s| {
         let (rest, queries, mutations) = s.calls(0);
         assert_eq!((rest, mutations), (0, 0), "{:?}", s.log);
@@ -262,7 +260,7 @@ async fn a_waiting_run_polls_only_the_summary() {
         s.comments
             .insert(101, "x\n<!-- bruh-code-review summary -->".into());
     });
-    let log = waiting.await.unwrap();
+    let log = finished(waiting).await;
     assert!(log.contains("waiting for run other"), "{log}");
     l.fake.with(|s| {
         assert_eq!(s.count("GraphQL read_query"), 2);
@@ -288,15 +286,13 @@ async fn a_progress_update_waits_when_another_run_took_the_summary() {
     age(&l.out, 61);
     let so = l.status_opts();
     let waiting = tokio::spawn(async move { status(&so, &mut String::new()).await.unwrap() });
-    while l.fake.with(|s| s.count("GraphQL comment_query")) < 3 {
-        tokio::time::sleep(Duration::from_millis(2)).await;
-    }
+    seen(&l.fake, &waiting, "GraphQL comment_query", 3).await;
     assert_eq!(l.summary(), other, "overwrote the other run");
     l.fake.with(|s| {
         s.comments
             .insert(101, "x\n<!-- bruh-code-review summary -->".into());
     });
-    waiting.await.unwrap();
+    finished(waiting).await;
     assert_eq!(holder(&l.summary()).unwrap().0, l.run.id);
 }
 
@@ -463,6 +459,121 @@ async fn every_page_of_a_read_is_followed() {
         assert_eq!(s.summaries().len(), 1);
         assert_eq!(s.creates, 1);
     });
+}
+
+// The post's read fails while the run holds the summary: the hold is released all the same.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_failed_read_releases_the_summary() {
+    let l = live().await;
+    l.five_updates(|| {}).await;
+    l.fake.with(|s| s.threads_error = true);
+    let err = post(&l.post_opts(), &mut String::new())
+        .await
+        .unwrap_err()
+        .to_string();
+    assert!(err.contains("Could not resolve to a PullRequest"), "{err}");
+    let body = l.summary();
+    assert!(
+        holder(&body).is_none() && body.contains("### bruh code review: failed"),
+        "{body}"
+    );
+    let last = l.fake.with(|s| s.bruh_statuses().pop().unwrap().1);
+    assert_eq!(last, "error");
+}
+
+// A comment that is no longer marked as the summary is someone's note now.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_summary_without_its_marker_is_left_alone() {
+    let l = live().await;
+    l.status().await;
+    l.fake.with(|s| {
+        s.comments.insert(101, "A person's note.".into());
+    });
+    let head = &l.run.target.head;
+    let core = &l.run.reviewers[0];
+    std::fs::write(l.out.join(&core.result), lens_result(core, head, &[])).unwrap();
+    age(&l.out, 61);
+    l.status().await;
+    l.fake.with(|s| {
+        assert_eq!(s.comments[&101], "A person's note.");
+        assert_eq!(s.summaries()[0].0, 102);
+    });
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn concurrent_first_updates_make_one_summary() {
+    let l = live().await;
+    // Both read the PR before either may write.
+    let held = lock(&l.out).await.unwrap();
+    let update = || {
+        let so = l.status_opts();
+        tokio::spawn(async move { status(&so, &mut String::new()).await.unwrap() })
+    };
+    let (first, second) = (update(), update());
+    seen(&l.fake, &second, "GraphQL read_query", 2).await;
+    drop(held);
+    assert_eq!(finished(first).await, finished(second).await);
+    l.fake.with(|s| {
+        assert_eq!(s.creates, 1, "{:?}", s.log);
+        assert_eq!(s.statuses.len(), 1);
+    });
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_cache_of_another_repository_is_not_used() {
+    let l = live().await;
+    l.status().await;
+    let path = l.out.join("status.json");
+    let mut st: StatusFile = read_json(&path).unwrap();
+    st.repo = "o/other".into();
+    st.url = "https://example/other".into();
+    write_json(&path, &st).unwrap();
+    l.fake.with(|s| {
+        s.comments.clear();
+        s.statuses.clear();
+    });
+    let log = l.status().await;
+    assert_eq!(log, "status: https://example/comment/102\n");
+    l.fake
+        .with(|s| assert_eq!(s.statuses.len(), 1, "pending on this repository"));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_failed_pending_status_is_set_by_the_next_update() {
+    let l = live().await;
+    l.fake.with(|s| s.failing_statuses = 1);
+    let err = status(&l.status_opts(), &mut String::new())
+        .await
+        .unwrap_err()
+        .to_string();
+    assert!(err.contains("503"), "{err}");
+    let mark = l.mark();
+    l.status().await;
+    // Within the throttle: the status alone.
+    assert_eq!(l.calls(mark), (1, 0, 0));
+    l.fake
+        .with(|s| assert_eq!(s.statuses.last().unwrap().state, "pending"));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_dry_run_shows_the_threads_a_pending_review_holds_back() {
+    let fake = start("abc").await;
+    let f = vec![finding("F1", "correctness/logic", 1, "Wrong")];
+    let (_d1, first) = finished_run("r1", "abc", f, Some(Vec::new()));
+    post(&opts(&fake, &first), &mut String::new())
+        .await
+        .unwrap();
+    fake.with(|s| s.pending_review = true);
+    let (_d2, second) = finished_run("r2", "abc", Vec::new(), Some(open_threads(&fake)));
+    let dry = PostOptions {
+        dry_run: true,
+        ..opts(&fake, &second)
+    };
+    let mut out = String::new();
+    post(&dry, &mut out).await.unwrap();
+    let plan: serde_json::Value = serde_json::from_str(&out).unwrap();
+    assert_eq!(plan["resolve"], serde_json::json!([]), "{out}");
+    assert_eq!(plan["still_open"], serde_json::json!(["T-RC1-0"]), "{out}");
 }
 
 fn lines_of(dir: &Path, path: &str) -> Vec<i64> {
