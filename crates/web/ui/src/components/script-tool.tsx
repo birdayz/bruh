@@ -104,6 +104,8 @@ function isStructuredCallOutput(raw: string): boolean {
 }
 
 function CallRow({ call }: { call: Trace }) {
+  // Its arguments and result are highlighted only once opened.
+  const [open, setOpen] = useState(false);
   const failed = call.result.is_error;
   const unsettled = failed && call.result.text.startsWith(UNSETTLED);
   const result = readableCallResult(call.result.text);
@@ -111,7 +113,7 @@ function CallRow({ call }: { call: Trace }) {
   const status = unsettled ? "Did not finish" : failed ? "Failed" : "Completed";
   const message = unsettled ? "Did not finish before the script ended." : failed ? result.split("\n").find(line => line.trim()) ?? "" : "";
   return <li className={`script-call${failed ? " script-call-failed" : ""}`}>
-    <details>
+    <details open={open} onToggle={(event) => { if (event.target === event.currentTarget) setOpen(event.currentTarget.open); }}>
       <summary>
         {unsettled ? <SquareIcon className="script-call-icon" aria-hidden /> : failed ? <XIcon className="script-call-icon" aria-hidden /> : <CheckIcon className="script-call-icon" aria-hidden />}
         <span className="script-call-name">{call.name}</span>
@@ -120,10 +122,10 @@ function CallRow({ call }: { call: Trace }) {
         {call.elapsed_ms != null && <span className="script-call-time">{formatDuration(call.elapsed_ms)}</span>}
         <span className="sr-only">{status}</span>
       </summary>
-      <div className="script-call-detail">
+      {open && <div className="script-call-detail">
         <ScriptSection title="Arguments" label={`${call.name} arguments`} text={prettyJson(call.arguments)} language="json" />
         {!unsettled && <ScriptSection title={failed ? "Error" : "Result"} label={`${call.name} ${failed ? "error" : "result"}`} text={result} language={structured && !failed ? "json" : "text"} error={failed} />}
-      </div>
+      </div>}
     </details>
     {message && <p className="script-call-message">{message}</p>}
   </li>;

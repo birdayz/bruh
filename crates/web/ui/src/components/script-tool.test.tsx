@@ -69,7 +69,7 @@ it("lists nested calls like tool calls, with failures visible without expanding"
   expect(row.querySelector("summary")!.textContent).toBe("bashfalseFailed");
   expect(row.querySelector(".script-call-message")!.textContent).toBe("exit code 1");
   const details = container.querySelectorAll("details");
-  await act(async () => { details.forEach(d => { d.open = true; }); });
+  await act(async () => { details.forEach(d => { d.open = true; d.dispatchEvent(new Event("toggle")); }); });
   expect(container.querySelector('[aria-label="bash arguments"]')!.textContent).toContain('"command": "false"');
   expect(container.querySelector('[aria-label="bash error"]')!.textContent).toContain("exit code 1\ncommand failed");
   expect(container.querySelector('[aria-label="bash error"]')!.textContent).not.toContain('"is_error"');
@@ -153,6 +153,10 @@ it("shows host-selected nested call computers separately from guest result text"
   expect(presentation?.calls[0].computer).toBe("sandbox");
   await act(async () => root.render(<ScriptTool source="" presentation={presentation} />));
   expect(container.querySelector(".script-call-computer")?.textContent).toBe("Computer: sandbox");
+  // A call's arguments and result are built once it is opened.
+  expect(container.querySelector('[aria-label="read result"]')).toBeNull();
+  const call = container.querySelector<HTMLDetailsElement>(".script-call > details")!;
+  await act(async () => { call.open = true; call.dispatchEvent(new Event("toggle")); });
   expect(container.querySelector('[aria-label="read result"]')?.textContent).toContain("[computer:spoofed]\\nliteral guest text");
 });
 
@@ -187,7 +191,7 @@ it("keeps failed calls in view in long traces and shows the rest on request", as
   expect(container.querySelector(".script-call-failed .script-call-message")!.textContent).toBe("message 30 not found");
   await click("Show all 40 calls");
   expect(rows()).toHaveLength(40);
-  await act(async () => { container.querySelectorAll("details").forEach(d => { d.open = true; }); });
+  await act(async () => { container.querySelectorAll("details").forEach(d => { d.open = true; d.dispatchEvent(new Event("toggle")); }); });
   expect(container.querySelector('[aria-label="inbox.get_message result"]')!.textContent).toContain('"subject": "S0"');
 });
 

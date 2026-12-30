@@ -342,16 +342,18 @@ function ActivityRow({ group, presentation, callId, effects, cards, renderCall, 
         {failed && <span className="activity-failed">{group.calls > 1 ? `${group.failed} failed` : "failed"}</span>}
         <ChevronDownIcon className="activity-chevron" aria-hidden />
       </summary>
-      <div className="activity-detail">
-        {open && note}
+      {/* Built only while open: a closed row costs its summary line, not its
+          calls' highlighted arguments and results or its diffs. */}
+      {open && <div className="activity-detail">
+        {note}
         {own ? <>
           {own}
           <details ref={callsRef} className="activity-calls" open={callsOpen} onToggle={(event) => { if (event.target === event.currentTarget) setCallsOpen(event.currentTarget.open); }}>
             <summary><ChevronRightIcon className="activity-calls-chevron" aria-hidden />{plural(group.calls, "call")}{failed ? ` · ${group.failed} failed` : ""}</summary>
-            {callList}
+            {callsOpen && callList}
           </details>
         </> : callList}
-      </div>
+      </div>}
     </details>
     {!open && note}
     {key === "edit" && (presentation.files?.length ?? 0) > 1 && <EditedFiles files={presentation.files!} />}

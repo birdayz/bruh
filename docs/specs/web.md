@@ -432,6 +432,10 @@ streams, only the streaming block re-renders:
   again at most every 200 ms.
 - Transcript blocks other than the last skip style, layout and paint while out of
   view (`content-visibility: auto`).
+- A closed disclosure inside a script's card — an activity row, its list of
+  calls, one call — builds nothing inside it until it is opened, so a card
+  costs its heading and summary lines, not its calls' highlighted arguments and
+  results or its diffs. Opening one builds it then.
 - KaTeX loads when a message first contains `$$` math, Mermaid when a diagram is
   first drawn; until KaTeX arrives, math shows as its TeX source.
 
