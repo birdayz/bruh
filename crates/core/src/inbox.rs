@@ -1673,6 +1673,13 @@ impl Inbox {
         if queue.generation != generation {
             return Err("session changed".into());
         }
+        // Preflight may have started before handoff. Check again under the
+        // same lock that withdraws switches after publishing the handoff.
+        if crate::execution::current_call().is_some_and(|cx| !cx.foreground) {
+            return Err(
+                "background: sessions.switch must be called from a foreground script".into(),
+            );
+        }
         if queue.sealed_for_switch || queue.pending_switch.is_some() {
             return Err("pending: a session switch is already queued".into());
         }
@@ -1718,7 +1725,7 @@ impl Inbox {
         Ok(cancelled)
     }
 
-    /// Withdraw a pending switch if it was queued by a failing coordinator call.
+    /// Withdraw a pending switch if it was queued by a failing or handed-off coordinator call.
     pub(crate) fn cancel_switch_by_call(&self, generation: u64, call_id: &str) -> bool {
         let mut queue = self.inner.queue.lock().unwrap();
         if queue.generation != generation || queue.sealed_for_switch {

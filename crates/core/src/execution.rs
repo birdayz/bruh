@@ -152,6 +152,12 @@ pub trait Host: Send + Sync {
 pub trait Coordinator: Send + Sync {
     async fn execute(&self, args: Value, host: Arc<dyn Host>) -> Result<Value, String>;
 
+    /// Optional foreground observation limit for background-capable coordinators.
+    /// A handoff keeps the execution (including its original deadline) intact.
+    fn background_after(&self, _args: &Value) -> Result<Option<std::time::Duration>, String> {
+        Ok(None)
+    }
+
     /// A pointer to the tools reachable only through this coordinator,
     /// appended to its own description: what exists and how to discover it,
     /// not a catalog. Core composes it; the coordinator owns its call syntax.
@@ -188,12 +194,17 @@ pub struct CallContext {
 }
 
 tokio::task_local! {
-    static CURRENT_CALL: CallContext;
+    static CURRENT_CALL: (String, Option<tokio::sync::watch::Receiver<bool>>);
 }
 
 /// Active coordinator call context when running inside a nested host call.
 pub fn current_call() -> Option<CallContext> {
-    CURRENT_CALL.try_with(CallContext::clone).ok()
+    CURRENT_CALL
+        .try_with(|(id, background)| CallContext {
+            call_id: id.clone(),
+            foreground: !background.as_ref().is_some_and(|rx| *rx.borrow()),
+        })
+        .ok()
 }
 
 /// Coalesced host-owned audit snapshots survive cancellation of the observer.
@@ -735,7 +746,19 @@ impl Invocation {
         if self.generation != self.inbox.generation() {
             return rejected("session changed");
         }
-        if let Some(tool) = tool.as_ref().filter(|tool| tool.coordinator().is_some()) {
+        if let Some(tool) = tool.as_ref()
+            && let Some(coordinator) = tool.coordinator()
+        {
+            // Inline-only coordinators never acquire handoff permission.
+            let interactive = self.catalog.asyncness(name) == Some(crate::tool::Async::Sometimes);
+            let yield_after = if interactive {
+                match coordinator.background_after(&parsed) {
+                    Ok(after) => after,
+                    Err(error) => return rejected(error),
+                }
+            } else {
+                None
+            };
             if !self.audit.reserve(self.generation, &self.call_id) {
                 return rejected("execution audit queue is full; wait for the next agent boundary");
             }
@@ -746,9 +769,6 @@ impl Invocation {
                 .get(crate::tool::BACKGROUND_ARG)
                 .and_then(Value::as_bool)
                 == Some(true);
-            // An interactive coordinator may yield for the human, not a timer.
-            // Inline-only coordinators never acquire this permission.
-            let interactive = self.catalog.asyncness(&name) == Some(crate::tool::Async::Sometimes);
             let started = tokio::time::Instant::now();
             let handoffs = Handoffs::new();
             // `tx` signals the handoff of this execution; its nested calls watch it.
@@ -782,7 +802,7 @@ impl Invocation {
             });
             // The whole execution, not each host await, owns the detachable task.
             let ending = Some(Ending::new(handoffs.clone()));
-            return ToolOut::coordinate(started, background, interactive, ending, tx, async move {
+            let work = async move {
                 let _ = host.scope.set(crate::process::Scope::current());
                 // Its call log starts afresh: a call id can repeat, and an
                 // earlier script's calls under it must not mix with these.
@@ -902,7 +922,16 @@ impl Invocation {
                     done.presentation.clone(),
                 );
                 done
-            });
+            };
+            return ToolOut::coordinate(
+                started,
+                background,
+                interactive,
+                yield_after,
+                ending,
+                tx,
+                work,
+            );
         }
         let ctx = ToolCtx {
             cwd: self.cwd.clone(),
@@ -997,10 +1026,7 @@ impl Invocation {
                         }
                     }
                 } else {
-                    let call_cx = CallContext {
-                        call_id: self_call_id,
-                        foreground: !self_background.is_some_and(|rx| *rx.borrow()),
-                    };
+                    let call_cx = (self_call_id, self_background);
                     let (result, effects) = CURRENT_CALL
                         .scope(
                             call_cx,

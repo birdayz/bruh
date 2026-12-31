@@ -15,10 +15,9 @@ persistent VM. A suspended continuation is never replayed after a restart.
 Recover a supervised local command by its own identity, never by running its
 parent script again. Report unrecoverable work explicitly.
 
-- `await bash(command)` waits for the result. Elapsed time alone never asks the
-  model to decide whether to keep waiting. A foreground script gives way to
-  incoming human input without stopping its work. A deadline limits execution,
-  not how long to hold the conversation. Waiting frees interpreter capacity.
+- `await bash(command)` waits for the result, even if the script moves to the
+  background. A handoff frees the conversation; a deadline stops execution.
+  Waiting frees interpreter capacity.
 - `await bash.start(command)` starts a finite job and returns a handle. Use it
   for independent work. `await bash.service(command)` starts a session-owned
   process whose exit is not a prerequisite for finishing a one-shot request.
@@ -50,7 +49,8 @@ coordinator interface without changing tool admission policy.
 
 ## Tool and language
 
-`script` accepts `source` and optional `expected_revision`, `timeout_ms` and,
+`script` accepts `source` and optional `expected_revision`, `background`,
+`background_after_ms`, `timeout_ms` and,
 with `tools.script.text` (the default), `text` ([text blocks](#text-blocks)). Source is one
 TypeScript module. Top-level await is supported. The result is the default
 export, or the value of a top-level `return` — common in other code hosts, so
@@ -200,10 +200,19 @@ the result is ready to collect. A background script's wall deadline is the task'
 against a forgotten task, not a work budget; `tasks cancel` ends one sooner.
 Foreground is the default. With `timeout_ms`, the requested
 execution deadline applies up to the configured task maximum. Without it, a
-foreground script uses its configured default. A script waits for its result
-without a handoff timer. Eligible human input can hand the same operation to
-the background without stopping it or resetting its deadline. Feedback alone
-cannot release the foreground wait.
+foreground script uses its configured default. `timeout_ms` is a hard limit on
+**total** script execution, not extra time after a handoff.
+
+`background_after_ms` limits only the foreground wait from admission (default
+120000 ms). Zero disables timed handoff; `background: true` skips the wait
+entirely. An explicit `timeout_ms` at or below the wait takes precedence over
+the timer. Eligible human input can still hand off earlier; feedback cannot.
+The receipt identifies the same running script. Do not start a duplicate:
+collect by `future_id` when notified. For example, `background_after_ms: 30000`
+with `timeout_ms: 600000` hands back control after 30 seconds if unfinished
+and stops the script at ten minutes total. Neither handoff resets the deadline
+or changes the result of a nested `await`. A separately started job has its
+own lifetime; stopping a script waiting for its result does not cancel it.
 
 An interpreter admission (at most four interpreters execute at once, process
 wide) is held while guest code runs or results are delivered, not while a script
@@ -807,7 +816,7 @@ still wait on a task that waits on it.
 The coordinator's foreground observation waits for its final result even when
 current-work feedback is queued. A task receipt is returned while the owned
 continuation keeps executing as host operations complete only for an explicit
-background invocation or a [handoff for eligible human input](scheduling.md#foreground-background-and-wait-deadlines).
+background invocation or a [timed or human-input handoff](scheduling.md#foreground-background-and-wait-deadlines).
 There is one result per
 provider-issued script invocation. Nested calls are not fabricated provider tool
 calls. A frozen host catalog cannot
@@ -1091,7 +1100,9 @@ queuing, preflight checks atomically:
 Acceptance resolves immediately to
 `{switch_id, status: 'queued', applies: 'turn_end', stops: {processes, active_agents}, target: {id, name, provider, model, project}}`.
 If the issuing script execution later throws or fails before returning, its
-queued switch is withdrawn automatically. `sessions.cancelSwitch({})` withdraws
+queued switch is withdrawn automatically. A timed handoff also withdraws the
+issuing script's pending switch and says so in the receipt. Preflight cannot
+queue a switch once the script is in the background. `sessions.cancelSwitch({})` withdraws
 a pending switch queued earlier in the same turn and resolves to
 `{cancelled: boolean}`.
 
@@ -1210,7 +1221,7 @@ is deleted or paused. Later unread requests that Stop does not cover stay queued
   `agents.send` queues a follow-up without awaiting its answer.
 - **Time.** Awaiting is a wait: it costs wall time, never active time. A foreground
   script holds the model step until completion, interruption, a deadline or
-  handoff for eligible human input, not for feedback alone.
+  timed or human-input handoff, not for feedback alone.
   A script explicitly invoked with `background: true` uses the background wall
   deadline above and holds no turn while waiting. Neither form holds interpreter
   admission while only awaiting host calls or answers.
@@ -1223,7 +1234,7 @@ is deleted or paused. Later unread requests that Stop does not cover stay queued
 - **Coordination.** A background script holds no turn, so a child's note or
   clarifying question can be handled while it awaits that child. Foreground
   awaiting does hold the current model step: the note remains queued until the
-  script settles. Use explicit background execution or send without awaiting
+  script settles or hands off. Use explicit background execution or send without awaiting
   when a clarification handshake or independent caller work is required.
 
 The mechanism: the nested operations `agents.spawn` with `wait: true` and `agents.ask` queue the

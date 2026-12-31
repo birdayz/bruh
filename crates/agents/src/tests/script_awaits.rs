@@ -695,6 +695,142 @@ async fn promise_all_over_several_agents_and_asking_one_again() {
 }
 
 #[tokio::test]
+async fn a_timed_handoff_returns_the_script_receipt_and_keeps_its_awaited_answer() {
+    let args = serde_json::json!({
+        "source": "return await agents.spawn({name: 'helper', wait: true, task: 'Work.'});",
+        "background_after_ms": 20,
+        "timeout_ms": 30000,
+    });
+    let (provider, mut rounds) = Gated::new(
+        serde_json::json!([
+            {"calls": [{"id": "fg", "name": "script", "args": args.to_string()}]},
+            {"text": "Waiting."},
+            {"agent": "helper", "text": "Work done."},
+            collect("c1", "fg"),
+            {"text": "done"},
+        ]),
+        &["helper"],
+    );
+    let mut s = scripted(provider.clone(), bruh_script::Limits::default());
+    let (tx, _rx) = bruh_core::event::channel();
+    tokio::time::timeout(Duration::from_secs(10), s.root.run("go", &tx))
+        .await
+        .expect("foreground did not hand off")
+        .unwrap();
+    let task = task_of(&s, "fg");
+    entered(&mut rounds, "helper").await;
+    provider.open("helper");
+    finished(&s, task).await;
+    idle(&s.agents).await;
+    s.root.run_pending(&tx).await.unwrap();
+    assert_eq!(script_value(&s.root, "c1"), "Work done.");
+    assert!(replies_anywhere(&s).is_empty());
+}
+
+#[tokio::test]
+async fn timed_handoff_during_bash_and_job_result_preserves_the_script_continuation() {
+    use bruh_core::event::{Event, NestedState};
+    use serde_json::json;
+
+    for (nested, expression) in [
+        ("bash", "await bash(cmd)"),
+        ("tasks", "await (await bash.start(cmd)).result()"),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let registry = bruh_core::tools::builtin();
+        let tool = Arc::new(bruh_script::TypeScriptTool::default());
+        registry.register(tool.clone(), tool.definition()).unwrap();
+        let source = format!(
+            "const cmd = 'touch ready; while [ ! -f release ]; do sleep 0.02; done; printf done; exit 7';
+             const r = {expression}; return 'continued:' + r.exitCode + ':' + r.stdout;"
+        );
+        let args = json!({"source": source, "background_after_ms": 60000});
+        let steps = json!({"steps":[
+            {"calls":[{"id":"fg", "name":"script", "args":args.to_string()}]},
+            collect("collected", "fg"), {"text":"done"}
+        ]});
+        let provider = Mock::new(serde_json::from_value(steps).unwrap());
+        let mut agent = Agent::new(
+            Arc::new(provider),
+            registry,
+            ToolCtx {
+                cwd: dir.path().into(),
+            },
+        );
+        let (tx, mut rx) = bruh_core::event::channel();
+        let gate = async {
+            loop {
+                if let Event::NestedCall {
+                    name,
+                    state: NestedState::Started,
+                    ..
+                } = rx.recv().await.unwrap()
+                    && name == nested
+                {
+                    break;
+                }
+            }
+            while !dir.path().join("ready").exists() {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+            // Neither interpreter startup nor command launch can consume the wait.
+            tokio::time::pause();
+            tokio::time::advance(Duration::from_secs(61)).await;
+            tokio::time::resume();
+            loop {
+                if let Event::ToolEnd { id, output, .. } = rx.recv().await.unwrap()
+                    && id == "fg"
+                {
+                    assert!(output.contains("foreground wait ended"), "{output}");
+                    break;
+                }
+            }
+            std::fs::write(dir.path().join("release"), "go").unwrap();
+        };
+        tokio::time::timeout(Duration::from_secs(90), async {
+            let (run, ()) = tokio::join!(agent.run("go", &tx), gate);
+            run.unwrap();
+        })
+        .await
+        .unwrap();
+        assert_eq!(script_value(&agent, "collected"), "continued:7:done");
+        agent.tasks().shutdown(bruh_core::process::GRACE).await;
+    }
+}
+
+#[tokio::test]
+async fn the_real_script_deadline_is_not_restarted_by_timed_handoff() {
+    let args = serde_json::json!({
+        "source": "await sleep(60000); return 'too late';",
+        "background_after_ms": 4000,
+        "timeout_ms": 6000,
+    });
+    let (provider, _) = Gated::new(
+        serde_json::json!([
+            {"calls": [{"id": "fg", "name": "script", "args": args.to_string()}]},
+            collect("collected", "fg"), {"text": "done"},
+        ]),
+        &[],
+    );
+    let mut s = scripted(provider, bruh_script::Limits::default());
+    let (tx, _rx) = bruh_core::event::channel();
+    // The engine uses real time. A restarted budget would need at least 10 s.
+    tokio::time::timeout(Duration::from_secs(9), s.root.run("go", &tx))
+        .await
+        .expect("the original six-second deadline must still apply")
+        .unwrap();
+    let receipt = result_of(&s.root, "fg");
+    assert!(receipt["future_id"].is_string(), "{receipt}");
+    let error = result_of(&s.root, "collected");
+    assert!(
+        error
+            .to_string()
+            .contains("script wall time limit exceeded"),
+        "{error}"
+    );
+}
+
+#[tokio::test]
 async fn a_background_script_awaits_longer_than_the_foreground_default() {
     // Without `timeout_ms` the foreground script gets 10 s and the background
     // script gets 60 s. The foreground budget includes interpreter startup,
