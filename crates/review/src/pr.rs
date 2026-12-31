@@ -1152,9 +1152,15 @@ async fn resolve_fixed(
             .add_pull_request_review_thread_reply
             .and_then(|r| r.comment);
         // It went into a draft: the remaining threads wait.
-        *pending |= comment.as_ref().is_some_and(|c| c.state == "PENDING");
+        let drafted = comment.as_ref().is_some_and(|c| c.state == "PENDING");
+        *pending |= drafted;
         let sent = comment.is_some_and(|c| c.state == "SUBMITTED");
-        if replies && !sent {
+        if drafted {
+            *out += &format!(
+                "warning: GitHub put the reply in thread {} into your pending review: it is not public\n",
+                t.id
+            );
+        } else if replies && !sent {
             *out += &format!("warning: could not reply in thread {}: {why}\n", t.id);
         }
         if data
@@ -1267,7 +1273,13 @@ async fn release_hold(
     dir: &Path,
     summary: impl Fn(&str, Option<&[BruhThread]>) -> String,
 ) -> Result<Option<String>> {
-    let _lock = crate::status::lock(dir).await?;
+    // As `finish_summary`: without a status file no progress edit can cross this one, and
+    // the directory need not be writable.
+    let _lock = if dir.join("status.json").exists() {
+        Some(crate::status::lock(dir).await?)
+    } else {
+        None
+    };
     let held = |c: &&IssueComment| held_by(&c.body, run);
     let over_graphql: Result<Option<String>> = async {
         let data = read_pull_request(g, repo, pr, Want::COMMENTS, None).await?;

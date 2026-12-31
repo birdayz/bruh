@@ -1127,7 +1127,9 @@ async fn a_rate_limit_on_a_thread_fails_the_post_at_once() {
     });
 }
 
-// A draft the read did not see: nothing more goes into it, and no thread is closed over it.
+// A draft the read did not see. Refused for it, the review shows it before any reply: nothing
+// is sent. Found in a reply's answer, that one reply is in the draft and its thread closed;
+// the later ones wait.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_draft_found_while_posting_holds_the_threads_back() {
     // GitHub refuses the review for it: no reply at all.
@@ -1152,4 +1154,51 @@ async fn a_draft_found_while_posting_holds_the_threads_back() {
         .await
         .unwrap();
     fake.with(|s| assert_eq!(s.count("GraphQL finish_thread_mutation"), 1));
+}
+
+// A single thread: no later one would mention the draft, so the reply that went there says so.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_reply_put_into_a_draft_is_reported_at_once() {
+    let fake = start("abc").await;
+    let f = vec![finding("F1", "correctness/logic", 1, "Wrong")];
+    let (_d1, first) = finished_run("r1", "abc", f, Some(Vec::new()));
+    post(&opts(&fake, &first), &mut String::new())
+        .await
+        .unwrap();
+    let (_d2, second) = finished_run("r2", "abc", Vec::new(), Some(open_threads(&fake)));
+    let pending = serde_json::json!({"data": {
+        "addPullRequestReviewThreadReply": {"comment": {"state": "PENDING"}},
+        "resolveReviewThread": {"thread": {"isResolved": true}}}});
+    fake.with(|s| s.replay = Some(("finish_thread", pending)));
+    let mut log = String::new();
+    post(&opts(&fake, &second), &mut log).await.unwrap();
+    let want = "warning: GitHub put the reply in thread T-RC1-0 into your pending review: it is not public\n";
+    assert!(log.contains(want), "{log}");
+    assert!(!log.contains("could not reply"), "{log}");
+}
+
+// A bare report has no progress to lock out, so releasing its hold writes nothing beside it.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+async fn a_bare_report_in_a_read_only_directory_is_released() {
+    use std::os::unix::fs::PermissionsExt;
+    let fake = start("abc").await;
+    let f = vec![finding("F1", "correctness/logic", 1, "Wrong")];
+    let (dir, path) = finished_run("r1", "abc", f, Some(Vec::new()));
+    std::fs::remove_file(dir.path().join("run.json")).unwrap();
+    let mode = |m| std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(m));
+    mode(0o555).unwrap();
+    fake.with(|s| s.failing_files = true);
+    let err = post(&opts(&fake, &path), &mut String::new()).await;
+    mode(0o755).unwrap();
+    let err = err.unwrap_err().to_string();
+    assert!(err.contains("503"), "{err}");
+    fake.with(|s| {
+        let body = &s.summaries()[0].1;
+        assert!(
+            holder(body).is_none() && body.contains("### bruh code review: failed"),
+            "{body}"
+        );
+        assert_eq!(s.bruh_statuses(), [("abc".into(), "error".into())]);
+    });
 }

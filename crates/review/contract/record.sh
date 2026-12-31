@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Records GitHub's real responses to the reads bruh-review's GitHub client makes, into
-# crates/review/tests/contract/. Run by hand, with network and a logged-in
-# `gh`; never run by `cargo test`, which reads the recordings offline (src/tests/contract.rs).
+# crates/review/tests/contract/. Run by hand, with network and a logged-in `gh`. `cargo test`
+# reads the recordings offline and runs only a temporary copy of this script, against
+# stand-ins (src/tests/contract.rs).
 #
 #   crates/review/contract/record.sh owner/name pr
 #

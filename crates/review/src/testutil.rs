@@ -270,6 +270,8 @@ pub struct FakeState {
     pub posted_threads: Vec<Value>,
     /// Answer this many commit statuses with a 503.
     pub failing_statuses: usize,
+    /// Answer the files with a 503.
+    pub failing_files: bool,
     /// Issue comments by id; a new one gets the next id from 101.
     pub comments: BTreeMap<i64, String>,
     /// The last issue comment id handed out: GitHub never reuses one.
@@ -804,6 +806,9 @@ async fn handle(
             json_response(note(id, &text("body")))
         }
         ("GET", "/repos/o/r/pulls/7/files") => {
+            if f.failing_files {
+                return (StatusCode::SERVICE_UNAVAILABLE, "unavailable").into_response();
+            }
             // Paged, the files are on the second page, for the client to follow the link.
             if f.paged && !query.split('&').any(|kv| kv.starts_with("page=")) {
                 let host = headers

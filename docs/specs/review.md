@@ -257,10 +257,12 @@ finding list, and a review only for new inline findings. It hides nothing.
   - **Write.** `addComment`, `updateIssueComment`, `deleteIssueComment`,
     `addPullRequestReview` (event `COMMENT`, `threads`), and per finished thread one request
     with `addPullRequestReviewThreadReply` and `resolveReviewThread`. GitHub adds a reply
-    to the viewer's unsubmitted review when there is one, so then no reply is sent and the
-    thread stays open; the same holds from the moment a draft shows only while posting (the
-    review is refused for it, or a reply comes back `PENDING`). It runs the resolve even when
-    the reply in front of it fails; that is reported.
+    to the viewer's unsubmitted review when there is one. A draft known before a reply is
+    sent (the read saw it, or the review was refused for it): nothing is sent, and a thread
+    that needs a reply stays open. A draft found in the answer (the reply comes back
+    `PENDING`): that one reply is in the draft, its thread can be closed without it showing,
+    and a warning says so; later threads wait. GitHub runs the resolve even when the reply in
+    front of it fails; that is reported.
   - **Commentable lines.** From `GET pulls/{n}/files`, read only when a new finding names a
     line.
   - **Releasing a hold.** A run that fails or is refused as stale while it holds the summary
