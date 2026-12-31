@@ -772,8 +772,8 @@ struct Target<'a> {
 /// Posts `report.json` to its PR: the summary, the `bruh/review` status and, when there are
 /// new inline findings, one review of them; fixed threads are resolved. Progress lines go to
 /// `out` as they happen. A PR head that moved past the reviewed commit is refused with an
-/// error that [`Error::is_stale`], having posted nothing. A rate-limited status write is only a
-/// warning in `out` and leaves the commit's earlier status, so go by the verdict.
+/// error that [`Error::is_stale`], having posted nothing. On GitHub a rate-limited status write
+/// is only a warning in `out` and leaves the commit's earlier status, so go by the verdict.
 pub async fn post(opts: &PostOptions, out: &mut String) -> Result<PostOutcome> {
     let data = read_file(&opts.report)?;
     let rep: Report = serde_json::from_slice(&data)
@@ -916,7 +916,7 @@ async fn post_run(
     let node = summary.as_ref().map(|c| c.node_id.as_str());
     let held = put_summary(g, &data.id, node, &live).await?;
     let summary_url = held.html_url.clone();
-    let pending = data.reviews.iter().any(|r| r.state == "PENDING");
+    let mut pending = data.reviews.iter().any(|r| r.state == "PENDING");
     let threads = bruh_threads(data.threads);
     delete_duplicates(g, &data.comments, &held.node_id, out).await;
 
@@ -958,9 +958,11 @@ async fn post_run(
             }
             // GitHub rejected an inline position: the new findings go in the summary.
             Err(e) if e.is_unprocessable() => {
+                let why = Error::from(e).to_string();
+                // A draft begun since the read would swallow the replies too.
+                pending |= why.contains("pending review");
                 *out += &format!(
-                    "warning: GitHub rejected the inline comments, so the summary lists them: {}\n",
-                    Error::from(e)
+                    "warning: GitHub rejected the inline comments, so the summary lists them: {why}\n"
                 );
                 for f in &sorted.new {
                     if !outside.contains(f) {
@@ -988,7 +990,7 @@ async fn post_run(
                 ),
             ),
         ] {
-            resolved += resolve_fixed(g, threads, &reply, pending, out).await?;
+            resolved += resolve_fixed(g, threads, &reply, &mut pending, out).await?;
         }
     }
     let still = sorted.still_open.len()
@@ -1109,7 +1111,7 @@ async fn resolve_fixed(
     g: &Client,
     fixed: &[&BruhThread],
     reply: &str,
-    pending: bool,
+    pending: &mut bool,
     out: &mut String,
 ) -> Result<usize> {
     let mut resolved = 0;
@@ -1118,7 +1120,7 @@ async fn resolve_fixed(
             *out += &format!("warning: this token may not resolve thread {}\n", t.id);
             continue;
         }
-        if held_back(t, pending) {
+        if held_back(t, *pending) {
             *out += &format!(
                 "warning: you have a pending review on this PR, so thread {} stays open: submit or discard it\n",
                 t.id
@@ -1146,10 +1148,12 @@ async fn resolve_fixed(
         let why: Vec<&str> = answer.errors.iter().map(|e| e.message.as_str()).collect();
         let why = why.join("; ");
         let data = answer.data.unwrap_or_default();
-        let sent = data
+        let comment = data
             .add_pull_request_review_thread_reply
-            .and_then(|r| r.comment)
-            .is_some_and(|c| c.state == "SUBMITTED");
+            .and_then(|r| r.comment);
+        // It went into a draft: the remaining threads wait.
+        *pending |= comment.as_ref().is_some_and(|c| c.state == "PENDING");
+        let sent = comment.is_some_and(|c| c.state == "SUBMITTED");
         if replies && !sent {
             *out += &format!("warning: could not reply in thread {}: {why}\n", t.id);
         }

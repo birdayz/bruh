@@ -28,8 +28,8 @@ return await review.execute({ target: "pr:123" }, { post: true });
   reviewer owns each applicable lens's entire scope, regardless of change size.
 - `post: true` only when asked to post, and only for a PR. Posting keeps one summary
   comment on the PR, sets the `bruh/review` commit status, re-checks the PR's open bruh
-  threads (resolving the fixed ones) and posts a review of new findings only. A rate-limited
-  status is only a warning in the log and leaves the commit's previous one, possibly an
+  threads (resolving the fixed ones) and posts a review of new findings only. On GitHub a
+  rate-limited status is only a warning in the log and leaves the commit's previous one, possibly an
   earlier `success`: report the verdict, not the status.
 
 ## Choosing models

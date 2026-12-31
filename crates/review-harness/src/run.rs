@@ -744,9 +744,9 @@ pub struct Posted {
 
 /// Posts the run in `run` to its PR (RFC 0023): the summary, the `bruh/review`
 /// status, a review of new inline findings, and fixed threads resolved. Refuses
-/// a PR that moved past the reviewed commit ([`Error::is_stale`]). A rate-limited status
-/// write is only a warning in the log and leaves the commit's earlier status, so go by the
-/// run's verdict.
+/// a PR that moved past the reviewed commit ([`Error::is_stale`]). On GitHub a rate-limited
+/// status write is only a warning in the log and leaves the commit's earlier status, so go by
+/// the run's verdict.
 pub async fn post(run: &Path, env: &Env) -> Result<Posted> {
     let options = PostOptions {
         report: run.join("report.json"),

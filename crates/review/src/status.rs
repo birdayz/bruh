@@ -406,6 +406,10 @@ fn render_status(
     b
 }
 
+/// The run directories a caller found locked.
+#[cfg(test)]
+pub(crate) static CONTENDED: std::sync::Mutex<Vec<PathBuf>> = std::sync::Mutex::new(Vec::new());
+
 /// Serializes status updates of one run: concurrent edits must not let an older rendering
 /// overwrite a newer one.
 pub(crate) async fn lock(dir: &Path) -> Result<Lock> {
@@ -419,6 +423,8 @@ pub(crate) async fn lock(dir: &Path) -> Result<Lock> {
         if o.open(&lock).is_ok() {
             return Ok(Lock(lock));
         }
+        #[cfg(test)]
+        CONTENDED.lock().unwrap().push(dir.to_path_buf());
         let stale = std::fs::metadata(&lock)
             .and_then(|m| m.modified())
             .is_ok_and(|t| t.elapsed().is_ok_and(|age| age > Duration::from_secs(120)));
@@ -685,7 +691,7 @@ async fn update_github(o: &StatusOptions, run: &Run, out: &mut String) -> Result
             st.comment_id = comment.id;
             st.node_id = comment.node_id;
             st.url = comment.html_url;
-            st.edited = now;
+            st.edited = gofmt::now().0;
             st.essence = digest;
             write_json(&path, &st)?;
         }

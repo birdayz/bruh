@@ -10,7 +10,7 @@ use crate::github::{ReviewComment, finding_marker, github, review_marker};
 use crate::model::{Finding, Run};
 use crate::pr::{Hold, holder, list_threads};
 use crate::report::{merge, verify};
-use crate::status::{StatusFile, lock};
+use crate::status::{CONTENDED, StatusFile, lock};
 use crate::testutil::*;
 use crate::{PostOptions, StatusOptions, Usage, fail, post, read_json, status, write_json};
 
@@ -314,22 +314,83 @@ async fn a_progress_update_waits_when_another_run_took_the_summary() {
     assert_eq!(holder(&l.summary()).unwrap().0, l.run.id);
 }
 
+// Deleted between the read and the edit, by progress and then by the post: each time the edit
+// finds nothing and the summary is made anew.
 #[tokio::test(flavor = "multi_thread")]
-async fn a_summary_deleted_meanwhile_is_created_again() {
+async fn a_summary_deleted_before_its_edit_is_created_again() {
     let l = live().await;
     l.status().await;
+    let head = &l.run.target.head;
+    let (core, client) = (&l.run.reviewers[0], &l.run.reviewers[1]);
+    std::fs::write(l.out.join(&core.result), lens_result(core, head, &[])).unwrap();
+    age(&l.out, 61);
+    let go = Arc::new(tokio::sync::Notify::new());
+    l.fake.with(|s| s.stall_edit = Some(go.clone()));
+    let mark = l.mark();
+    let so = l.status_opts();
+    let progress = tokio::spawn(async move { status(&so, &mut String::new()).await.unwrap() });
+    seen(&l.fake, &progress, "stalled", 1).await;
     l.fake.with(|s| s.comments.clear());
+    go.notify_one();
+    assert_eq!(finished(progress).await, "https://example/comment/102");
+    l.fake.with(|s| {
+        assert_eq!(
+            s.log[mark..],
+            [
+                "GraphQL comment_query",
+                "stalled",
+                "GraphQL update_comment_mutation",
+                "GraphQL read_query",
+                "GraphQL add_comment_mutation",
+            ]
+        );
+        assert_eq!(s.summaries().len(), 1);
+    });
+    let st: StatusFile = read_json(&l.out.join("status.json")).unwrap();
+    assert_eq!((st.comment_id, st.node_id.as_str()), (102, "IC_102"));
+
+    std::fs::write(l.out.join(&client.result), lens_result(client, head, &[])).unwrap();
+    let labels = reviewers(&[("all", "test/model high")]);
+    merge(&[&l.out], &tooling(), &labels, Some(Usage::default())).unwrap();
+    l.fake.with(|s| s.stall_edit = Some(go.clone()));
+    let po = l.post_opts();
+    let posting = tokio::spawn(async move { post(&po, &mut String::new()).await.unwrap() });
+    seen(&l.fake, &posting, "stalled", 2).await;
+    l.fake.with(|s| s.comments.clear());
+    go.notify_one();
+    let posted = finished(posting).await;
+    assert_eq!(
+        posted.summary_url.as_deref(),
+        Some("https://example/comment/103")
+    );
+    l.fake.with(|s| {
+        assert_eq!(s.summaries().len(), 1);
+        assert!(s.summaries()[0].1.contains("### bruh code review: ACK"));
+    });
+}
+
+// The clock is read once the edit is done: what a slow call took does not count against the
+// next one's throttle.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_throttle_counts_from_the_finished_edit() {
+    let l = live().await;
+    let go = Arc::new(tokio::sync::Notify::new());
+    l.status().await;
     let head = &l.run.target.head;
     let core = &l.run.reviewers[0];
     std::fs::write(l.out.join(&core.result), lens_result(core, head, &[])).unwrap();
     age(&l.out, 61);
-    l.status().await;
-    l.fake.with(|s| {
-        assert_eq!(s.creates, 2);
-        assert_eq!(s.summaries()[0].0, 102);
-    });
+    l.fake.with(|s| s.stall_edit = Some(go.clone()));
+    let so = l.status_opts();
+    let progress = tokio::spawn(async move { status(&so, &mut String::new()).await.unwrap() });
+    seen(&l.fake, &progress, "stalled", 1).await;
+    // The clock counts seconds, so one has to pass.
+    tokio::time::sleep(Duration::from_millis(1100)).await;
+    let released = crate::gofmt::now().0;
+    go.notify_one();
+    finished(progress).await;
     let st: StatusFile = read_json(&l.out.join("status.json")).unwrap();
-    assert_eq!((st.comment_id, st.node_id.as_str()), (102, "IC_102"));
+    assert!(st.edited >= released, "{} < {released}", st.edited);
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -589,8 +650,11 @@ async fn a_range_and_a_single_line_are_sent_as_threads() {
     range.start_line = Some(1);
     let single = finding("F2", "tests/claim", 3, "Single");
     let (_d, path) = finished_run("r1", "abc", vec![range, single], Some(Vec::new()));
+    // Paged, the files are on the second page.
+    fake.with(|s| s.paged = true);
     post(&opts(&fake, &path), &mut String::new()).await.unwrap();
     fake.with(|s| {
+        assert_eq!(s.count("GET /repos/o/r/pulls/7/files"), 2);
         let fields: Vec<_> = s
             .posted_threads
             .iter()
@@ -906,8 +970,8 @@ async fn a_stale_first_page_refuses_before_the_next_page() {
     });
 }
 
-// A progress edit in flight when the run is ended: the release waits for it, so that the edit
-// cannot write the checklist back over the outcome.
+// A progress edit in flight when the run is ended: the release finds the run locked and sends
+// nothing until the edit has landed, so the edit cannot write the checklist over the outcome.
 #[tokio::test(flavor = "multi_thread")]
 async fn the_release_waits_for_a_progress_edit_in_flight() {
     let l = live().await;
@@ -923,14 +987,18 @@ async fn the_release_waits_for_a_progress_edit_in_flight() {
     seen(&l.fake, &progress, "stalled", 1).await;
     // GraphQL reads fail from here on, so the release goes through REST.
     l.fake.with(|s| s.limit_graphql = Some("read_query"));
+    let mark = l.mark();
     let so = l.status_opts();
-    let mut ending =
-        tokio::spawn(async move { fail(&so, "boom", &mut String::new()).await.unwrap() });
-    let early = tokio::time::timeout(Duration::from_millis(500), &mut ending).await;
-    assert!(
-        early.is_err(),
-        "released while a progress edit was in flight"
-    );
+    let ending = tokio::spawn(async move { fail(&so, "boom", &mut String::new()).await.unwrap() });
+    let locked_out = async {
+        while !CONTENDED.lock().unwrap().contains(&l.out) {
+            assert!(!ending.is_finished(), "released past a progress edit");
+            tokio::time::sleep(Duration::from_millis(2)).await;
+        }
+    };
+    tokio::time::timeout(Duration::from_secs(30), locked_out)
+        .await
+        .expect("the release never asked for the lock");
     go.notify_one();
     finished(progress).await;
     finished(ending).await;
@@ -941,8 +1009,19 @@ async fn the_release_waits_for_a_progress_edit_in_flight() {
     );
     let st: StatusFile = read_json(&l.out.join("status.json")).unwrap();
     assert!(st.done);
-    let last = l.fake.with(|s| s.bruh_statuses().pop().unwrap().1);
-    assert_eq!(last, "error");
+    l.fake.with(|s| {
+        let error = format!("POST /repos/o/r/statuses/{}", s.head);
+        assert_eq!(
+            s.log[mark..],
+            [
+                "GraphQL update_comment_mutation",
+                "GraphQL read_query",
+                "GET /repos/o/r/issues/7/comments",
+                "PATCH /repos/o/r/issues/comments/101",
+                &error,
+            ]
+        );
+    });
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -961,4 +1040,116 @@ async fn a_review_mutation_without_a_review_is_an_error() {
         assert_eq!(s.bruh_statuses(), [("abc".into(), "error".into())]);
         assert!(s.summaries()[0].1.contains("### bruh code review: failed"));
     });
+}
+
+/// A posted review with two open threads, and the run that finds both fixed.
+async fn two_fixed_threads() -> (FakeGitHub, tempfile::TempDir, PathBuf) {
+    let fake = start("abc").await;
+    let f = |line| finding("F1", "correctness/logic", line, "Wrong");
+    let (_d, first) = finished_run("r1", "abc", vec![f(1), f(20)], Some(Vec::new()));
+    fake.with(|s| {
+        s.files = vec![(
+            "pkg/a.go".into(),
+            "@@ -1,1 +1,1 @@\n a\n@@ -20,1 +20,1 @@\n b".into(),
+        )];
+    });
+    post(&opts(&fake, &first), &mut String::new())
+        .await
+        .unwrap();
+    let (dir, second) = finished_run("r2", "abc", Vec::new(), Some(open_threads(&fake)));
+    (fake, dir, second)
+}
+
+// Reply and resolve succeed or fail each on its own, data beside errors.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_half_done_thread_is_counted_by_what_happened() {
+    let resolved = serde_json::json!({"thread": {"isResolved": true}});
+    let replied = serde_json::json!({"comment": {"state": "SUBMITTED"}});
+    let null = serde_json::Value::Null;
+    for (reply, resolve, warning, count) in [
+        (&null, &resolved, "could not reply", "2 fixed, 0 still open"),
+        (
+            &replied,
+            &null,
+            "could not resolve",
+            "0 fixed, 2 still open",
+        ),
+    ] {
+        let (fake, _dir, second) = two_fixed_threads().await;
+        let answer = serde_json::json!({
+            "data": {"addPullRequestReviewThreadReply": reply, "resolveReviewThread": resolve},
+            "errors": [{"type": "FORBIDDEN", "message": "not this half"}],
+        });
+        fake.with(|s| s.replay = Some(("finish_thread", answer)));
+        let mut log = String::new();
+        post(&opts(&fake, &second), &mut log).await.unwrap();
+        let want = format!("warning: {warning} ");
+        assert!(
+            log.contains(&want) && log.contains("not this half"),
+            "{log}"
+        );
+        let body = fake.with(|s| s.summaries()[0].1.clone());
+        assert!(body.contains(count), "{count}:\n{body}");
+    }
+}
+
+// The reply that did arrive is not sent again when the resolve is retried.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_thread_with_its_reply_is_only_resolved() {
+    let (fake, _dir, second) = two_fixed_threads().await;
+    fake.with(|s| {
+        for id in ["RC1-0", "RC1-1"] {
+            let reply = "Fixed in abc.\n\n<!-- bruh-code-review fixed -->";
+            s.replies.insert(id.into(), vec![reply.into()]);
+        }
+    });
+    post(&opts(&fake, &second), &mut String::new())
+        .await
+        .unwrap();
+    fake.with(|s| {
+        assert_eq!(s.resolved.len(), 2);
+        assert!(s.replies.values().all(|r| r.len() == 1), "{:?}", s.replies);
+    });
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_rate_limit_on_a_thread_fails_the_post_at_once() {
+    let (fake, _dir, second) = two_fixed_threads().await;
+    fake.with(|s| s.limit_graphql = Some("finish_thread"));
+    let err = post(&opts(&fake, &second), &mut String::new())
+        .await
+        .unwrap_err()
+        .to_string();
+    assert!(err.contains("rate limit"), "{err}");
+    fake.with(|s| {
+        assert_eq!(s.count("GraphQL finish_thread_mutation"), 1);
+        assert_eq!(s.bruh_statuses().pop().unwrap().1, "error");
+    });
+}
+
+// A draft the read did not see: nothing more goes into it, and no thread is closed over it.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_draft_found_while_posting_holds_the_threads_back() {
+    // GitHub refuses the review for it: no reply at all.
+    let (fake, _dir, second) = two_fixed_threads().await;
+    let refused = serde_json::json!({"data": {"addPullRequestReview": null},
+        "errors": [{"type": "UNPROCESSABLE",
+            "message": "User can only have one pending review per pull request"}]});
+    let new = finding("F2", "tests/claim", 1, "New");
+    let (_d, third) = finished_run("r3", "abc", vec![new], Some(open_threads(&fake)));
+    fake.with(|s| s.replay = Some(("add_review", refused)));
+    let mut log = String::new();
+    post(&opts(&fake, &third), &mut log).await.unwrap();
+    assert!(log.contains("you have a pending review"), "{log}");
+    fake.with(|s| assert_eq!(s.count("GraphQL finish_thread_mutation"), 0));
+
+    // A reply that lands in it: the next thread is left alone.
+    let pending = serde_json::json!({"data": {
+        "addPullRequestReviewThreadReply": {"comment": {"state": "PENDING"}},
+        "resolveReviewThread": {"thread": {"isResolved": true}}}});
+    fake.with(|s| s.replay = Some(("finish_thread", pending)));
+    post(&opts(&fake, &second), &mut String::new())
+        .await
+        .unwrap();
+    fake.with(|s| assert_eq!(s.count("GraphQL finish_thread_mutation"), 1));
 }
