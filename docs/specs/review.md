@@ -258,8 +258,9 @@ finding list, and a review only for new inline findings. It hides nothing.
     `addPullRequestReview` (event `COMMENT`, `threads`), and per finished thread one request
     with `addPullRequestReviewThreadReply` and `resolveReviewThread`. GitHub adds a reply
     to the viewer's unsubmitted review when there is one, so then no reply is sent and the
-    thread stays open. It runs the resolve even when the reply in front of it fails; that is
-    reported.
+    thread stays open; the same holds from the moment a draft shows only while posting (the
+    review is refused for it, or a reply comes back `PENDING`). It runs the resolve even when
+    the reply in front of it fails; that is reported.
   - **Commentable lines.** From `GET pulls/{n}/files`, read only when a new finding names a
     line.
   - **Releasing a hold.** A run that fails or is refused as stale while it holds the summary
@@ -270,6 +271,14 @@ finding list, and a review only for new inline findings. It hides nothing.
     listed. Without the lock nothing is released.
   - **Writes are checked.** A comment mutation that answers without the comment's id and URL
     is a failure.
+  - **Known limit: stale head beside an error.** A GraphQL answer that carries a new head
+    together with an error on another field counts as a failed read, not as stale: a run
+    holding the summary releases it as failed and sets `error` on the reviewed commit.
+  - **Known limit: a lost answer.** When GitHub applies a run's last summary edit but the
+    answer is lost, the run finds no hold of its own and sets no status, so the commit can
+    stay `pending` although the summary shows the outcome. Posting the run again
+    (`review.post`) sets its verdict without a second review; the next review of that commit
+    sets its own.
   - **Rate limits.** A rate-limit answer (REST 403 or 429, GraphQL `RATE_LIMITED`, primary
     or secondary) is an error that names the limit and when it resets; nothing is retried.
     A commit status refused for that reason only warns: the summary and review stand, and
