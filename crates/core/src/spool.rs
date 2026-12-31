@@ -306,7 +306,7 @@ pub(crate) fn read_exit(dir: &Path) -> Option<i32> {
         .ok()
 }
 
-fn read_pid(dir: &Path) -> Option<i32> {
+pub(crate) fn read_pid(dir: &Path) -> Option<i32> {
     std::fs::read_to_string(dir.join("pid"))
         .ok()?
         .trim()

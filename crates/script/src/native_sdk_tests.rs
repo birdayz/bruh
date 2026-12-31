@@ -564,6 +564,72 @@ async fn task_handle_reconstructs_real_bash_work_across_scripts() {
     assert_eq!(results, ["launched", "recovered"]);
 }
 
+#[tokio::test]
+async fn background_script_reports_only_its_single_live_awaited_shell() {
+    let dir = tempfile::tempdir().unwrap();
+    let cwd = dir.path().canonicalize().unwrap();
+    let registry = tools::builtin();
+    let script = Arc::new(TypeScriptTool::default());
+    registry
+        .register(script.clone(), script.definition())
+        .unwrap();
+    let launch = r#"
+        const run = name => bash(`echo ${name}:$$; while [ ! -f ${name} ]; do sleep 0.02; done`);
+        const first = run('first');
+        while (!fs.existsSync('overlap')) await sleep(20);
+        const second = run('second');
+        await first;
+        await write('finished-first', 'yes');
+        await second;
+        return 'both finished';
+    "#;
+    let inspect = r#"
+        const script = (await tasks.list()).find(t => t.tool === 'script');
+        const leader = async name => {
+            for (;;) {
+                const line = (await script.tail()).split('\n').find(s => s.startsWith(name + ':'));
+                if (line) return Number(line.split(':')[1]);
+                await sleep(20);
+            }
+        };
+        const check = async pid => {
+            const listed = (await tasks.list()).find(t => t.id === script.id);
+            for (const t of [listed, await script.status()]) {
+                if (t.state !== 'running' || t.pid !== pid || t.pgid !== pid) {
+                    throw new Error('wrong script IDs: ' + JSON.stringify({pid,t}));
+                }
+            }
+        };
+        await check(await leader('first'));
+        await write('overlap', 'go');
+        const second = await leader('second');
+        await check(undefined);
+        await write('first', 'go');
+        while (!fs.existsSync('finished-first')) await sleep(20);
+        await check(second);
+        await write('second', 'go');
+        return await script.result();
+    "#;
+    let args = |source, background| {
+        json!({"source":source,"background":background,"timeout_ms":15000}).to_string()
+    };
+    let spec: Script = serde_json::from_value(json!({"steps":[
+        {"calls":[{"id":"launch", "name":"script", "args":args(launch, true)}]},
+        {"calls":[{"id":"inspect", "name":"script", "args":args(inspect, false)}]},
+        {"text":"done"}
+    ]}))
+    .unwrap();
+    let mut agent = Agent::new(Arc::new(Mock::new(spec)), registry, ToolCtx { cwd });
+    let (tx, _rx) = bruh_core::event::channel();
+    agent.run("Observe overlapping shells.", &tx).await.unwrap();
+    agent.tasks().shutdown(bruh_core::process::GRACE).await;
+    let output = agent.items().iter().find_map(|item| match item {
+        Item::ToolResult { id, output, .. } if id == "inspect" => Some(output.as_str()),
+        _ => None,
+    });
+    assert_eq!(output, Some("both finished"));
+}
+
 /// Runs one script through an agent in script-only mode with the real
 /// builtins in a fresh directory: the model-facing result and whether it failed.
 async fn script_result(source: &str) -> (String, bool) {

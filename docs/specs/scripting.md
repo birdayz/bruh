@@ -567,7 +567,8 @@ ergonomic script-native bindings (also installed as non-shadowing globals):
   `await job.status()` can include live `pid` and `pgid`, as can the status
   of a background script awaiting one ordinary `bash()` call (see
   [task status](core-tools.md#completion-delivery)). `await job.result()`
-  retains the IDs on a shell result when known.
+  retains the IDs on a shell result when known, including a recorded leader
+  recovered after exit. A recorded ID alone never implies a live process.
   `browser` has its own API instead ([below](#the-browser)).
 - **`mcp`**: every operation carrying `McpTool {server, tool}` origin metadata is
   mounted at `mcp[server].tools[tool]` as a callable `ToolHandle` (for example

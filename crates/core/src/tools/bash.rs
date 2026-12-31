@@ -1482,6 +1482,12 @@ async fn run_bounded_inner<O: Reader, E: Reader>(
         .and_then(std::process::ExitStatus::code)
         .filter(|_| !timed_out && !hit_cap)
         .and_then(|code| u32::try_from(code).ok());
+    // A replay of an already finished command owns no group. Use the spool
+    // only for its historical result, never for live status or signalling.
+    let leader = match &child {
+        Waiter::Adopted { pgid: None, dir } => crate::spool::read_pid(dir).filter(|pid| *pid > 1),
+        _ => leader,
+    };
     let settle = |done: Done, stdout: String, stderr: String| match exit_code {
         Some(code) => done.with_shell_result_from(code, stdout, stderr, leader),
         None => done,
@@ -3713,6 +3719,7 @@ mod tests {
         let again = call(&journal, "call-1", &ctx, args.clone()).await;
         assert_eq!(again.text, first.text);
         assert_eq!(again.shell_exit, first.shell_exit);
+        assert_eq!(again.value, first.value);
         assert_eq!(read(&ctx, "counter"), "ran\n", "it ran a second time");
 
         // Another call is another command.
@@ -3787,6 +3794,9 @@ mod tests {
         )
         .await;
         assert_eq!(done.text, "first\nsecond\n(exit 4)");
+        let value = done.value.as_deref().unwrap();
+        assert_eq!(value["pid"], supervisor.id());
+        assert_eq!(value["pgid"], supervisor.id());
         assert!(done.is_error);
         assert!(
             started.elapsed() >= Duration::from_millis(300),
