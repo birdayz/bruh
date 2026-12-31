@@ -52,8 +52,8 @@ against a stand-in `gh` and fails on anything else. It takes the GraphQL documen
 from the client itself (`cargo run -p bruh-review --example dump-queries`, or the directory
 `BRUH_QUERIES` names). The PR needs bruh's summary comment and a bruh review, an open bruh
 thread on current code, and an outdated thread without a finding marker. Replace identifying
-values in the output with fakes before committing it. `cargo test` runs only a temporary copy of the script, against
-stand-ins: it never records from GitHub.
+values in the output with fakes before committing it. `cargo test` runs only a temporary copy
+of the script, against stand-ins: it never records from GitHub.
 
 It does not write `graphql/read_query_resolved.json`, `comment_query_deleted.json`, any
 `*_mutation.json` or `*_rejected.json`, `update_comment_deleted.json`,
