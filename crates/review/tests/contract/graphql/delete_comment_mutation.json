@@ -1,0 +1,21 @@
+{
+  "recorded": "2026-12-30",
+  "source": "live, once: probe writes made by hand on 2026-12-30 against a draft PR (octo-org/example#42); record.sh makes none, so this is re-recorded by hand",
+  "request": {
+    "method": "POST",
+    "path": "/graphql",
+    "document": "delete_comment_mutation",
+    "query": "mutation($id: ID!) {\n  deleteIssueComment(input: {id: $id}) { clientMutationId } }",
+    "variables": {
+      "id": "IC_kwDOExample0002"
+    }
+  },
+  "status": 200,
+  "response": {
+    "data": {
+      "deleteIssueComment": {
+        "clientMutationId": null
+      }
+    }
+  }
+}

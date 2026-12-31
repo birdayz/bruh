@@ -1,0 +1,31 @@
+{
+  "recorded": "2026-12-30",
+  "source": "live, once: probe writes made by hand on 2026-12-30 against a draft PR (octo-org/example#42); record.sh makes none, so this is re-recorded by hand",
+  "request": {
+    "method": "POST",
+    "path": "/graphql",
+    "document": "finish_thread_mutation",
+    "query": "mutation($id: ID!, $body: String!, $reply: Boolean!) {\n  addPullRequestReviewThreadReply(input: {pullRequestReviewThreadId: $id, body: $body}) @include(if: $reply) { comment { url state } }\n  resolveReviewThread(input: {threadId: $id}) { thread { isResolved } } }",
+    "variables": {
+      "id": "PRRT_kwDOExample0005",
+      "body": "contract probe reply\n\n<!-- bruh-code-review fixed -->",
+      "reply": true
+    }
+  },
+  "status": 200,
+  "response": {
+    "data": {
+      "addPullRequestReviewThreadReply": {
+        "comment": {
+          "url": "https://github.com/octo-org/example/pull/42#discussion_r1008",
+          "state": "SUBMITTED"
+        }
+      },
+      "resolveReviewThread": {
+        "thread": {
+          "isResolved": true
+        }
+      }
+    }
+  }
+}

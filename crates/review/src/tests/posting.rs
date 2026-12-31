@@ -5,6 +5,8 @@
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+use tokio::task::JoinHandle;
+
 use crate::github::{
     MARKER_PREFIX, ReviewComment, Thread, ThreadComment, ThreadComments, finding_marker,
     parse_finding_marker, review_marker,
@@ -12,12 +14,15 @@ use crate::github::{
 use crate::model::{Finding, LensReport, RecheckThread, Report, Run, Target};
 use crate::pr::{Hold, bruh_threads, holder};
 use crate::report::{decide, merge, verify};
+use crate::status::StatusFile;
 use crate::testutil::*;
-use crate::{PostOptions, Recheck, StatusOptions, Usage, fail, post, status, write_json};
+use crate::{
+    PostOptions, Recheck, StatusOptions, Usage, fail, post, read_json, status, write_json,
+};
 
 const SUMMARY: &str = "<!-- bruh-code-review summary -->";
 
-fn finding(id: &str, rule: &str, line: i64, title: &str) -> Finding {
+pub(super) fn finding(id: &str, rule: &str, line: i64, title: &str) -> Finding {
     Finding {
         id: id.into(),
         lenses: vec!["core".into()],
@@ -48,7 +53,7 @@ fn pr_target(head: &str) -> Target {
 /// A finished run of PR 7 at `head` in a new directory: report.json and run.json, with
 /// `rechecked` as the open threads its reviewer `core` was given (`None`: not planned for
 /// posting).
-fn finished_run(
+pub(super) fn finished_run(
     id: &str,
     head: &str,
     findings: Vec<Finding>,
@@ -85,7 +90,7 @@ fn finished_run(
 }
 
 /// Every open bruh thread on the fake, given to reviewer `core`.
-fn open_threads(fake: &FakeGitHub) -> Vec<RecheckThread> {
+pub(super) fn open_threads(fake: &FakeGitHub) -> Vec<RecheckThread> {
     fake.with(|s| {
         let mut out = Vec::new();
         for rv in &s.reviews {
@@ -109,7 +114,7 @@ fn open_threads(fake: &FakeGitHub) -> Vec<RecheckThread> {
     })
 }
 
-fn opts(fake: &FakeGitHub, report: &Path) -> PostOptions {
+pub(super) fn opts(fake: &FakeGitHub, report: &Path) -> PostOptions {
     PostOptions {
         report: report.to_path_buf(),
         github: Some(fake.github()),
@@ -121,12 +126,44 @@ fn opts(fake: &FakeGitHub, report: &Path) -> PostOptions {
     }
 }
 
-async fn start(head: &str) -> FakeGitHub {
+pub(super) async fn start(head: &str) -> FakeGitHub {
     FakeGitHub::start(FakeState {
         head: head.into(),
         ..FakeState::default()
     })
     .await
+}
+
+/// Waits until the fake has seen `entry` `times`, while `task` runs; a task that ends early or
+/// stops asking fails the test instead of hanging it.
+pub(super) async fn seen<T>(fake: &FakeGitHub, task: &JoinHandle<T>, entry: &str, times: usize) {
+    let log = || fake.with(|s| s.log.clone());
+    let wait = async {
+        while fake.with(|s| s.count(entry)) < times {
+            assert!(!task.is_finished(), "ended early: {:?}", log());
+            tokio::time::sleep(Duration::from_millis(2)).await;
+        }
+    };
+    if tokio::time::timeout(PATIENCE, wait).await.is_err() {
+        panic!("no {times} `{entry}`: {:?}", log());
+    }
+}
+
+pub(super) async fn finished<T>(task: JoinHandle<T>) -> T {
+    tokio::time::timeout(PATIENCE, task)
+        .await
+        .expect("the task hangs")
+        .unwrap()
+}
+
+const PATIENCE: Duration = Duration::from_secs(30);
+
+/// Makes the run's last summary write `secs` older.
+pub(super) fn age(run_dir: &Path, secs: i64) {
+    let path = run_dir.join("status.json");
+    let mut st: StatusFile = read_json(&path).unwrap();
+    st.edited -= secs;
+    write_json(&path, &st).unwrap();
 }
 
 fn rule_of(c: &ReviewComment) -> String {
@@ -227,6 +264,7 @@ async fn status_follows_the_run_pending_then_verdict_or_error() {
         "{st:?}"
     );
     // Results, merge, verify: still the one comment, still one pending status.
+    let later = || age(&out, 61);
     let (core, client) = (r.reviewers[0].clone(), r.reviewers[1].clone());
     std::fs::write(out.join(&core.result), lens_result(&core, &head, &[])).unwrap();
     let f = crate::testutil::finding(
@@ -244,10 +282,12 @@ async fn status_follows_the_run_pending_then_verdict_or_error() {
         Some(usage),
     )
     .unwrap();
+    later();
     status(&so, &mut String::new()).await.unwrap();
     assert!(summary(&fake).contains("bruh code review: verifying"));
     write_verdicts(&out, &head, &["F1 confirmed"]);
     verify(&out, "", Some(usage)).unwrap();
+    later();
     status(&so, &mut String::new()).await.unwrap();
     assert!(summary(&fake).contains("- [x] Verify: 1 confirmed"));
     let po = PostOptions {
@@ -283,9 +323,14 @@ async fn status_follows_the_run_pending_then_verdict_or_error() {
     );
     let desc = fake.with(|s| s.statuses[1].description.clone());
     assert_eq!(desc, "NAK: 1 blocking reason");
-    // A later progress update leaves the finished summary alone.
-    status(&so, &mut String::new()).await.unwrap();
+    // A later progress update leaves the finished summary alone, also once the hold would be
+    // due for a refresh.
+    age(&out, 7200);
+    let mark = fake.with(|s| s.log.len());
+    let url = status(&so, &mut String::new()).await.unwrap();
+    assert_eq!(url, "https://example/comment/101");
     assert_eq!(summary(&fake), body);
+    assert_eq!(fake.with(|s| s.log.len()), mark);
     let (creates, comments) = fake.with(|s| (s.creates, s.comments.len()));
     assert!(creates == 1 && comments == 1, "{creates} {comments}");
 
@@ -315,6 +360,10 @@ async fn status_follows_the_run_pending_then_verdict_or_error() {
     fail(&so2, "the verifier crashed", &mut String::new())
         .await
         .unwrap();
+    age(&out2, 7200);
+    let mark = fake.with(|s| s.log.len());
+    status(&so2, &mut String::new()).await.unwrap();
+    assert_eq!(fake.with(|s| s.log.len()), mark);
     let last = fake.with(|s| s.statuses.last().cloned().unwrap());
     assert!(last.state == "error" && last.sha == head, "{last:?}");
     let body = summary(&fake);
@@ -653,10 +702,8 @@ async fn old_items_are_left_alone_and_only_a_duplicate_summary_is_deleted() {
         reviews: vec![FakeReview {
             body: old_review.clone(),
             html_url: "https://example/review/1".into(),
-            node_id: "R1".into(),
             comment_ids: vec!["RC1-0".into()],
             comments: vec![old_inline],
-            ..FakeReview::default()
         }],
         comments: [
             (11, old_status.to_string()),
@@ -793,17 +840,7 @@ async fn concurrent_runs_serialize_on_the_summary() {
         (o, log)
     });
     // B is waiting: it has looked at the comments again and again, and written nothing.
-    let polls = || {
-        fake.with(|s| {
-            s.log
-                .iter()
-                .filter(|l| *l == "GET /repos/o/r/issues/7/comments")
-                .count()
-        })
-    };
-    while polls() < 3 {
-        tokio::time::sleep(Duration::from_millis(2)).await;
-    }
+    seen(&fake, &b, "GraphQL comment_query", 3).await;
     fake.with(|s| {
         assert!(
             s.edits == 0 && s.creates == 0 && s.posted.is_empty() && s.statuses.is_empty(),
@@ -815,7 +852,7 @@ async fn concurrent_runs_serialize_on_the_summary() {
     post(&opts(&fake, &path_a), &mut String::new())
         .await
         .unwrap();
-    let (ob, log) = b.await.unwrap();
+    let (ob, log) = finished(b).await;
     ob.unwrap();
     assert!(log.contains("waiting for run runa"), "{log}");
     fake.with(|s| {
@@ -851,7 +888,6 @@ async fn concurrent_runs_serialize_on_the_summary() {
 fn thread(path: &str, line: Option<i64>, body: &str, review: &str, replies: &[&str]) -> Thread {
     let mut nodes = vec![ThreadComment {
         id: "C1".into(),
-        database_id: 1,
         body: body.into(),
         url: "u".into(),
         pull_request_review: crate::github::ReviewBody {
@@ -991,14 +1027,12 @@ async fn a_plan_for_posting_rechecks_the_open_threads() {
                 review_marker("abc", "d")
             ),
             html_url: "https://example/review/1".into(),
-            node_id: "R1".into(),
             comment_ids: vec!["RC1-0".into(), "RC1-1".into(), "RC1-2".into()],
             comments: vec![
                 on("client/spec", "pkg/client/a.go", 4),
                 on("nobody/has-this", "pkg/client/a.go", 3),
                 on("client/spec", "pkg/client/a.go", 1),
             ],
-            ..FakeReview::default()
         }],
         resolved: [("T-RC1-2".to_string(), true)].into_iter().collect(),
         ..FakeState::default()

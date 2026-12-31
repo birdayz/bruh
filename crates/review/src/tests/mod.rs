@@ -2,6 +2,7 @@
 //! test that ran a CLI command calls the library function behind it and checks what that
 //! command printed through the value it returns.
 
+mod calls;
 mod carry;
 mod contract;
 mod merge;
