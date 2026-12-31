@@ -187,15 +187,28 @@ finding list, and a review only for new inline findings. It hides nothing.
   when no reviewer has its rule.
 - **While a run works** (`execute` with `post: true`): the summary shows the run's checklist,
   spend so far and the history, and holds it with `<!-- bruh-code-review live run=<id>
-  since=<unix> -->`, refreshed with every update; the first update sets `pending` on the
-  reviewed head. Another run that finds the summary held, written within the hold limit
-  (default two hours, `Hold`), waits (polling) until it is released, then holds it itself.
-  A hold not refreshed within the limit is a gone run's and is ignored.
+  since=<unix> -->`; the first update sets `pending` on the reviewed head. Another run that
+  finds the summary held, written within the hold limit (default two hours, `Hold`), waits
+  until it is released, then holds it itself. On GitHub it polls that one comment, after 30 s
+  and then backing off to 2 min; on GitLab it lists the MR's notes, every `Hold.poll` or every
+  15 s, whichever is shorter. A hold not refreshed within the limit is a gone run's and is ignored.
+  - **Progress updates** (GitHub). The first one reads the PR and keeps the summary's node
+    id in `status.json`. A later one does not edit within 60 s of the last edit. After that
+    it skips an edit that would change only times and spend, unless a quarter of the hold
+    limit has passed; otherwise it reads that one comment (to keep its history, and to wait
+    if another run holds it) and edits it. A summary that was deleted or has lost its marker
+    is found or created again, and nothing cached for another repository is used. A `pending`
+    status that failed for anything but a rate limit is set by the next update, edit or not.
+    An update is a later `status` call: `execute` fails when its first one does, before any
+    reviewer starts, and the summary it took stays held until the hold limit.
+    The post at the end writes the last state whatever the throttle skipped.
 - **Post** (end of `execute`, or `review.post`): refuse a stale head first — nothing is
   posted, no status set, no thread changed; a summary this run holds is released, saying
   the review was not posted. Otherwise wait out another run's hold and take it, delete any
-  summary but the oldest (two runs that raced to create it), read the threads afresh, and
-  sort:
+  summary but the oldest (two runs that raced to create it), and sort the threads. On GitHub
+  they are those of the last read before this run took the hold (made again after a wait), so
+  a reply that arrives between that read and the hold does not count; the summary's list is
+  read once more after posting or resolving.
   - **fixed** — given to a reviewer that finished without an error and reviewed the file
     (a carried file was not reviewed), and not reported again: reply
     `Fixed in <short sha>.` (once) and resolve;
@@ -220,8 +233,9 @@ finding list, and a review only for new inline findings. It hides nothing.
   in the summary rather than repeated in its compact blocking list. Rendering does
   not truncate, rewrite or re-rate the raw findings retained in `report.json`.
   No new inline finding, no review. A report already posted (its review marker is
-  on the PR) posts no review again. GitHub rejecting an inline position (422) lists those
-  findings in the summary instead. Then the summary gets the outcome — verdict and commit,
+  on the PR) posts no review again. GitHub refusing the review as unprocessable (an inline
+  position it cannot resolve, or the viewer's own pending review) lists those findings in the
+  summary instead; any other failure, a rate limit among them, fails the post. Then the summary gets the outcome — verdict and commit,
   spend, configuration warnings, blocking reasons, every open bruh thread with a link, the
   findings not on a changed line, lenses, refuted findings, and the history (one line per
   run: time, commit, verdict, new / fixed / still-open counts; a re-post of the same run
@@ -230,12 +244,50 @@ finding list, and a review only for new inline findings. It hides nothing.
   the hold sets `error` and says so in the summary. A run's `status.json` marks it done, so
   a late progress update leaves the outcome alone. `--allow-stale` (library only) posts the
   summary and the reviewed commit's status, no review and no thread change.
-- **Calls.** On GitHub — REST: `GET pulls/{n}`, `pulls/{n}/files`, `pulls/{n}/reviews`,
-  `issues/{n}/comments`; `POST pulls/{n}/reviews`, `issues/{n}/comments`,
-  `pulls/{n}/comments/{id}/replies`, `statuses/{sha}`; `PATCH issues/comments/{id}`;
-  `DELETE issues/comments/{id}` (a duplicate summary). GraphQL: the review-threads query and
-  `resolveReviewThread`. The token needs
-  `pull-requests: write` and `statuses: write` (Actions' `GITHUB_TOKEN` can have both).
+- **Calls.** On GitHub everything is GraphQL except two things it has no answer for: the
+  commit status, which has no mutation, and the files' patches. A run that goes well and
+  posts an inline finding sends `POST statuses/{sha}` twice (`pending`, then the outcome) and
+  `GET pulls/{n}/files` once per 100 files; a caller's later update can try a failed
+  `pending` again. The token needs `pull-requests: write` and `statuses: write` (Actions'
+  `GITHUB_TOKEN` can have both).
+  - **Read.** One query returns the PR's node id and head, the issue comments, the reviews,
+    the review threads and `rateLimit`. Only connections with more pages are asked again.
+    A first page whose head is not the reviewed one refuses the post without reading another.
+    Planning asks for the threads alone.
+  - **Write.** `addComment`, `updateIssueComment`, `deleteIssueComment`,
+    `addPullRequestReview` (event `COMMENT`, `threads`), and per finished thread one request
+    with `addPullRequestReviewThreadReply` and `resolveReviewThread`. GitHub adds a reply
+    to the viewer's unsubmitted review when there is one. A draft known before a reply is
+    sent (the read saw it, or the review was refused for it): nothing is sent, and a thread
+    that needs a reply stays open. A draft found in the answer (the reply comes back
+    `PENDING`): that one reply is in the draft, its thread can be closed without it showing,
+    and a warning says so; later threads wait. GitHub runs the resolve even when the reply in
+    front of it fails; that is reported.
+  - **Commentable lines.** From `GET pulls/{n}/files`, read only when a new finding names a
+    line.
+  - **Releasing a hold.** A run that fails or is refused as stale while it holds the summary
+    releases it under the run's lock, so that no progress edit lands after it; a failed run
+    sets `error`, a stale one no status. When that fails through GraphQL, a spent quota for
+    one, it lists the issue comments and edits the summary it still holds through REST (`GET
+    issues/{n}/comments`, `PATCH issues/comments/{id}`), saying the open threads could not be
+    listed. Without the lock nothing is released.
+  - **Writes are checked.** A comment mutation that answers without the comment's id and URL
+    is a failure.
+  - **Known limit: stale head beside an error.** A GraphQL answer that carries a new head
+    together with an error on another field counts as a failed read, not as stale: a run
+    holding the summary releases it as failed and sets `error` on the reviewed commit.
+  - **Known limit: a lost answer.** When GitHub applies a run's last summary edit but the
+    answer is lost, the run finds no hold of its own and sets no status, so the commit can
+    stay `pending` although the summary shows the outcome. Posting the run again
+    (`review.post`) sets its verdict without a second review; the next review of that commit
+    sets its own.
+  - **Rate limits.** A rate-limit answer (REST 403 or 429, GraphQL `RATE_LIMITED`, primary
+    or secondary) is an error that names the limit and when it resets; nothing is retried.
+    A commit status refused for that reason only warns: the summary and review stand, and
+    the commit keeps the status it had: none, `pending`, or an earlier run's outcome on the
+    same commit, possibly a stale `success`. Take the verdict from the run (its exit status
+    and summary), not from a status it could not set. With fewer than 200 GraphQL points left,
+    progress edits are skipped (the hold is still refreshed, and the outcome still posted).
   On GitLab — REST API v4 under `/api/v4/projects/:id`: `GET merge_requests/{iid}`,
   `merge_requests/{iid}/diffs`, `merge_requests/{iid}/notes`,
   `merge_requests/{iid}/discussions`; `POST merge_requests/{iid}/notes`,
@@ -307,9 +359,12 @@ Exact GitHub Markdown regressions cover visible issue/fix, fenced code, links, l
 breaks, missing optional evidence and complete phase/error details.
 
 The GitHub client is tested against GitHub's response shapes, offline: the contract
-recordings in `crates/review/tests/contract/` (synthetic fixtures in the shape GitHub
-answers with; documented examples for what cannot be recorded without posting or
-deleting) are parsed by the client's deserializers, the fake GitHub must answer each request in the same shape, every
-GraphQL document the client sends must have a recording of exactly that string, and every
-REST path in the client must be one the fake answers, with a recording.
-`crates/review/contract/record.sh` re-records them by hand; its README says when and how.
+recordings in `crates/review/tests/contract/` (recorded live against a draft PR, then made
+anonymous; documented shapes for what cannot be provoked, and older synthetic ones for the
+two REST comment requests) are parsed by the client's
+deserializers, the fake GitHub must answer each request in the same shape, every GraphQL
+document the client sends must have a recording of exactly that string, and every REST path
+in the client must be one the fake answers, with a recording. Tests count the calls of a
+run, its progress updates, a waiting run and a post, and cover rate limits, a summary
+deleted meanwhile and a rejected inline position. `crates/review/contract/record.sh`
+re-records by hand; its README says when and how.

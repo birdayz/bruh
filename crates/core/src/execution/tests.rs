@@ -64,6 +64,62 @@ fn host(invocation: Invocation) -> InvocationHost {
         changes: Mutex::default(),
     }
 }
+#[tokio::test(start_paused = true)]
+async fn timed_handoff_withdraws_a_switch_and_prevents_late_preflight() {
+    use crate::switching::{SwitchStops, SwitchTarget};
+    use std::time::Duration;
+
+    let invocation = invocation(&Registry::new());
+    let inbox = invocation.inbox.clone();
+    let tasks = invocation.tasks.clone();
+    let batch = crate::scheduling::Batch::new(1, inbox.clone(), tasks.clone());
+    let (handoff, handed_off) = tokio::sync::watch::channel(false);
+    let (release, gate) = tokio::sync::oneshot::channel();
+    let (queued, ready) = tokio::sync::oneshot::channel();
+    let work = CURRENT_CALL.scope(("test-call".into(), Some(handed_off)), async move {
+        let queue = || {
+            invocation.inbox.queue_switch_for(
+                invocation.generation,
+                Some("test-call".into()),
+                SwitchTarget {
+                    id: "s000000000001".into(),
+                    path: "/sessions/target.jsonl".into(),
+                    name: None,
+                    provider: crate::provider::ProviderId::default_instance("mock"),
+                    model: "mock-1".into(),
+                    project: "/project".into(),
+                },
+                None,
+                SwitchStops::default(),
+            )
+        };
+        queue().unwrap();
+        queued.send(()).unwrap();
+        gate.await.unwrap();
+        // Preflight begun in this same foreground scope cannot queue now.
+        assert!(queue().unwrap_err().starts_with("background:"));
+        Done::err("abort")
+    });
+    let out = ToolOut::coordinate(
+        tokio::time::Instant::now(),
+        false,
+        true,
+        Some(Duration::from_secs(5)),
+        None,
+        handoff,
+        work,
+    );
+    let observer = tokio::spawn(async move { batch.resolve("script", "{}", out).await });
+    ready.await.unwrap();
+    assert!(inbox.pending_switch_summary().is_some());
+    let receipt = observer.await.unwrap();
+    assert!(receipt.text.contains("cancelled pending session switch"));
+    assert!(inbox.take_and_seal_switch().is_none());
+    release.send(()).unwrap();
+    assert_eq!(tasks.wait_result(1).await.text, "abort");
+    assert!(inbox.pending_switch_summary().is_none());
+}
+
 #[test]
 fn only_the_runtime_can_advertise_background_execution() {
     let registry = Registry::new();

@@ -2719,7 +2719,15 @@ impl Agent {
         let journal = invocation.journal.clone().with_call(call_id);
         journal.enter(async move {
             let out = invocation.admit(&name, &args, false).await;
-            batch.resolve_observed(&name, &args, out, waiting).await
+            batch
+                .resolve_observed(
+                    &name,
+                    &args,
+                    out,
+                    waiting,
+                    (invocation.generation, &invocation.call_id),
+                )
+                .await
         })
     }
 

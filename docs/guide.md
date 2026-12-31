@@ -408,7 +408,9 @@ repository and token from the environment. `--post` keeps one summary comment on
 sets a `bruh/review` commit status a repository can require, re-checks the PR's open bruh
 threads and resolves the fixed ones, posts a review only of new findings, hides nothing and
 never mentions anyone; the token is `GH_TOKEN`, `GITHUB_TOKEN` or `gh auth token --hostname <host>` for the API's host. What an
-older bruh posted on a PR is left as it is.
+older bruh posted on a PR is left as it is. When GitHub's rate limit refuses the status, the
+run only warns and the commit keeps what it had, possibly an earlier `success`: in CI, gate
+on `bruh review`'s exit status.
 
 A repository tunes its reviews in `.bruh/review/`: `config.yaml` sets the blocking severity,
 paths never reviewed and disabled core rules; each other Markdown file is a repository lens

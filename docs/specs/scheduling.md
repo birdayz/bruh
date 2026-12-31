@@ -1,6 +1,6 @@
 # Agent scheduling
 
-**Foreground completion with interactive script handoff.** Core-owned delivery diagnostics identify
+**Foreground completion with timed or interactive script handoff.** Core-owned delivery diagnostics identify
 queued, durably accepted, submitted and discarded input, with active blockers and
 original operation IDs. TUI, web and plain event consumers share that authority;
 submission is never a read receipt.
@@ -16,7 +16,8 @@ model request to run concurrently for the same agent.
 
 **Foreground means wait for the result.** A coordinator that supports background
 work can yield its foreground observation for eligible human input, including a
-prepared human message, already queued or newly arrived. It transfers the same
+prepared human message, already queued or newly arrived. It may also declare
+a foreground wait limit at admission. Either handoff transfers the same
 operation to the background and returns its receipt. A ready result wins when
 both are observed together. An idle-only command blocks human input behind it.
 Agent feedback, runtime notices, task markers and control wakeups never trigger
@@ -173,10 +174,12 @@ receipt triggered by incoming feedback.
 Its result is retrieved through the same operation ID even if it becomes ready
 immediately. Work is not detached from the runtime or moved into an unmanaged
 shell process. Direct Bash still supports a timed foreground handoff.
-A foreground script has no handoff timer. Only eligible human input hands it off;
+A foreground script hands off after `background_after_ms` (default 120 s, zero
+disables the timer) or on eligible human input, whichever comes first;
 the harness keeps the entire coordinator running, including any nested observation.
-The receipt identifies the coordinator, not any job it may be observing. Input
-cannot change the execution deadline. A collection itself never creates a receipt.
+The receipt identifies the coordinator, not any job it may be observing.
+Neither handoff changes the execution deadline. A collection itself never
+creates a receipt.
 
 An operation execution deadline, such as `bash.timeout_ms`, remains an execution
 deadline. Queued input and collection do not extend, reset or reinterpret it.
@@ -236,13 +239,13 @@ For each model step:
    markers whose results were collected, then accept an eligible input slice and
    construct the next provider request containing those results and messages.
 
-Only eligible human input can release a foreground script wait. There is no wall-clock
-promise that a note interrupts a provider stream or tool operation. The liveness
+Of queued input, only eligible human input can release a foreground script wait.
+No wall-clock bound promises that a note will interrupt work. The liveness
 guarantee is boundary-based: once the current response's calls have settled,
 eligible input enters the next request rather than waiting for the whole tool
 loop to end. A child clarification can wake an idle parent or a parent whose
 awaiting coordinator was explicitly backgrounded; a foreground coordinator may
-have to finish, time out or be explicitly cancelled first. The UI identifies the
+have to finish, hand off, time out or be explicitly cancelled first. The UI identifies the
 actual active blocker rather than labelling queued input delivered.
 
 **Proved** between reloads: an agent message, runtime input or task marker with
@@ -312,8 +315,8 @@ has the rest.
 
 ## Races, completion and failure
 
-Only eligible human input can hand off an interactive coordinator, even with
-an explicit deadline. If its result is ready at the same time, the result wins.
+Eligible human input or a declared timer can hand off an interactive coordinator,
+even with an explicit execution deadline. If its result is ready at the same time, the result wins.
 Feedback never triggers a handoff. Queued input does not release direct Bash
 calls, inline-only work or blocking collections. Success and failure are treated
 identically for waiting and batch order.
@@ -458,7 +461,7 @@ The implementation is incomplete until these pass:
    notes/requests/replies, runtime input, task completions and accepted control
    wakeups do not release an inline-only tool or direct blocking collection. Cover input
    queued before admission, during waiting and racing completion. Test separately
-   that only eligible human input hands off an interactive coordinator, and
+   that eligible human input and the timer each hand off an interactive coordinator, and
    that the original work runs once and remains observable by the returned ID.
 2. **Batches:** parallel A/B waits remain open until both settle. Completing A
    cannot release B, including through A's completion marker. Exclusive and later

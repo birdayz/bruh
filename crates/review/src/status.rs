@@ -8,42 +8,61 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 
 use crate::github::{
-    GitHub, env_repository, fenced_text, github, markdown_details, neutralize, repo_for,
+    GitHub, PullRequest, Want, env_repository, fenced_text, github, markdown_details, neutralize,
+    read_comment, repo_for,
 };
 use crate::gofmt;
 use crate::lens::{Config, load_config, load_lenses};
 use crate::model::{Report, Run, SEVERITY_NAMES, short};
 use crate::outcome::load_outcome;
 use crate::pr::{
-    Hold, SUMMARY_MARKER, await_summary, history, history_section, live_marker, put_summary,
-    set_status,
+    Hold, SUMMARY_MARKER, add_comment, await_release, await_summary, edit_comment, history,
+    history_section, is_summary, live_marker, other_holder, set_status, summary_of,
 };
 use crate::report::{assign_run_reviewers, lens_base};
 use crate::spend::{Spend, Usage};
+use crate::target::hex;
 use crate::validate::validate_lens_result;
 use crate::{Error, Result, Tooling, read_json, write_json};
 
 /// Go's zero time, which a status.json without a start time reads as.
 const ZERO_TIME: &str = "0001-01-01T00:00:00Z";
 
+/// The shortest time between two progress edits of the summary, in seconds.
+const PROGRESS_INTERVAL: i64 = 60;
+
 /// `status.json`: the summary the run holds.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub(crate) struct StatusFile {
     pub comment_id: i64,
+    /// The summary's GraphQL id, on GitHub.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub node_id: String,
+    /// When the summary was last written, Unix seconds.
+    #[serde(skip_serializing_if = "is_zero")]
+    pub edited: i64,
+    /// Digest of the checklist last written, times and spend left out.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub essence: String,
     pub url: String,
     pub repo: String,
     /// RFC 3339 with nanoseconds, as Go writes a time. Missing or null reads as Go's zero
     /// time; anything else that is not a time makes the whole file unreadable, as in Go.
     pub started: Option<String>,
-    /// The `pending` commit status is set.
+    /// No further attempt to set `pending` is needed: it is set, or a rate limit refused it.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub pending: bool,
     /// The run posted (or failed): the summary shows its outcome, not the checklist.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub done: bool,
+}
+
+fn is_zero(n: &i64) -> bool {
+    *n == 0
 }
 
 /// Which run's checklist to show in the summary.
@@ -220,9 +239,13 @@ pub(crate) fn live_body(
     step: &str,
 ) -> String {
     let st: StatusFile = read_json(&dir.join("status.json")).unwrap_or_default();
-    let mut b = render_status(dir, run, &st, usage, step);
+    framed(render_status(dir, run, &st, usage, step), &run.id, history)
+}
+
+/// A checklist with the history and the run's hold under it.
+fn framed(mut b: String, run: &str, history: &[String]) -> String {
     b += &history_section(history);
-    b += &live_marker(&run.id);
+    b += &live_marker(run);
     b += "\n";
     b += SUMMARY_MARKER;
     neutralize(&b)
@@ -383,6 +406,10 @@ fn render_status(
     b
 }
 
+/// The run directories a caller found locked.
+#[cfg(test)]
+pub(crate) static CONTENDED: std::sync::Mutex<Vec<PathBuf>> = std::sync::Mutex::new(Vec::new());
+
 /// Serializes status updates of one run: concurrent edits must not let an older rendering
 /// overwrite a newer one.
 pub(crate) async fn lock(dir: &Path) -> Result<Lock> {
@@ -396,6 +423,8 @@ pub(crate) async fn lock(dir: &Path) -> Result<Lock> {
         if o.open(&lock).is_ok() {
             return Ok(Lock(lock));
         }
+        #[cfg(test)]
+        CONTENDED.lock().unwrap().push(dir.to_path_buf());
         let stale = std::fs::metadata(&lock)
             .and_then(|m| m.modified())
             .is_ok_and(|t| t.elapsed().is_ok_and(|age| age > Duration::from_secs(120)));
@@ -416,34 +445,35 @@ pub(crate) async fn lock(dir: &Path) -> Result<Lock> {
 /// Shows the run's checklist in the PR's summary comment, creating the summary when there is
 /// none, and returns its URL; `status: <url>` goes to `out`. While another run's live
 /// checklist holds the summary it waits (see [`Hold`]). A finished run's summary is left
-/// as it is.
+/// as it is. On GitHub the summary is read and edited only when due: not within 60 s of the
+/// last edit, nor for an unchanged checklist, until a quarter of the hold limit has passed.
+/// Only a due edit waits for another holder. A `pending` status still to be set is tried
+/// by any call.
 pub async fn status(opts: &StatusOptions, out: &mut String) -> Result<String> {
     // Waiting for another run happens before the run's own lock, which a long wait would
     // otherwise make look abandoned.
     let run: Run = read_json(&opts.run_dir.join("run.json"))?;
     if run.target.kind == "pr" {
-        if is_gitlab_status(opts, &run) {
-            let (g, project) = gitlab_client_for(opts, &run)?;
-            let mr_info = crate::gitlab::get_mr(&g, &project, run.target.pr)
-                .await
-                .unwrap_or_default();
-            crate::pr::await_summary_gitlab(
-                &g,
-                &project,
-                run.target.pr,
-                &mr_info.web_url,
-                &run.id,
-                opts.hold,
-                out,
-            )
-            .await?;
-        } else {
-            let (g, repo) = client_for(opts, &run)?;
-            await_summary(&g, &repo, run.target.pr, &run.id, opts.hold, out).await?;
+        if !is_gitlab_status(opts, &run) {
+            return update_github(opts, &run, out).await;
         }
+        let (g, project) = gitlab_client_for(opts, &run)?;
+        let mr_info = crate::gitlab::get_mr(&g, &project, run.target.pr)
+            .await
+            .unwrap_or_default();
+        crate::pr::await_summary_gitlab(
+            &g,
+            &project,
+            run.target.pr,
+            &mr_info.web_url,
+            &run.id,
+            opts.hold,
+            out,
+        )
+        .await?;
     }
     let _lock = lock(&opts.run_dir).await?;
-    update(opts, out).await
+    update_gitlab(opts, out).await
 }
 
 fn is_gitlab_status(o: &StatusOptions, run: &Run) -> bool {
@@ -492,7 +522,8 @@ impl Drop for Lock {
     }
 }
 
-async fn update(o: &StatusOptions, out: &mut String) -> Result<String> {
+/// The run and its status file, ready to draw the checklist from.
+fn open_run(o: &StatusOptions) -> Result<(Run, StatusFile)> {
     let dir = &o.run_dir;
     let mut run: Run = read_json(&dir.join("run.json"))?;
     if run.target.kind != "pr" {
@@ -508,13 +539,12 @@ async fn update(o: &StatusOptions, out: &mut String) -> Result<String> {
     if run.rule_titles.as_ref().is_none_or(BTreeMap::is_empty) {
         fill_rule_titles(&mut run);
     }
-    let path = dir.join("status.json");
     let (now_secs, now_nanos) = gofmt::now();
     let fresh = || StatusFile {
         started: Some(gofmt::rfc3339_nano(now_secs, now_nanos)),
         ..StatusFile::default()
     };
-    let mut st = match read_json::<StatusFile>(&path) {
+    let st = match read_json::<StatusFile>(&dir.join("status.json")) {
         Ok(mut st) if st.started.is_none() => {
             st.started = Some(ZERO_TIME.to_string());
             st
@@ -530,75 +560,193 @@ async fn update(o: &StatusOptions, out: &mut String) -> Result<String> {
         }
         _ => fresh(),
     };
+    Ok((run, st))
+}
+
+/// The checklist without what changes on its own: the update time and the spend.
+fn essence(checklist: &str) -> String {
+    let mut h = Sha256::new();
+    for line in checklist.lines().filter(|l| !l.starts_with("Spend")) {
+        h.update(line.split(" · updated ").next().unwrap_or_default());
+        h.update("\n");
+    }
+    hex(&h.finalize())[..16].to_string()
+}
+
+/// Reads the PR once no other run holds its summary.
+async fn read_unheld(
+    o: &StatusOptions,
+    g: &crate::github::Client,
+    repo: &str,
+    run: &Run,
+    out: &mut String,
+) -> Result<PullRequest> {
+    await_summary(
+        g,
+        repo,
+        run.target.pr,
+        &run.id,
+        o.hold,
+        Want::COMMENTS,
+        None,
+        out,
+    )
+    .await
+}
+
+/// The summary's node id, when the cached one belongs to `repo`.
+fn cached_node(st: &StatusFile, repo: &str) -> String {
+    if st.repo == repo {
+        st.node_id.clone()
+    } else {
+        String::new()
+    }
+}
+
+/// The first update reads the PR and takes the summary. A later one looks only at that
+/// comment, and only when it has something to write: it skips the edit within
+/// [`PROGRESS_INTERVAL`] of the last one, and, until the hold is a quarter of its limit old,
+/// for an unchanged checklist or a nearly spent rate limit. A `pending` status still to be
+/// set is set whether or not the comment is edited.
+async fn update_github(o: &StatusOptions, run: &Run, out: &mut String) -> Result<String> {
+    let dir = &o.run_dir;
+    let path = dir.join("status.json");
+    let (g, repo) = client_for(o, run)?;
+    let peek: StatusFile = read_json(&path).unwrap_or_default();
+    // A read of the PR, with the summary the cache held when it was made.
+    let mut read = None;
+    let node = cached_node(&peek, &repo);
+    if node.is_empty() && !peek.done {
+        read = Some((node, read_unheld(o, &g, &repo, run, out).await?));
+    }
+    let url = loop {
+        let held = lock(dir).await?;
+        let (run, mut st) = open_run(o)?;
+        if st.done {
+            break st.url;
+        }
+        if st.repo != repo {
+            st = StatusFile {
+                started: st.started,
+                repo: repo.clone(),
+                ..StatusFile::default()
+            };
+        }
+        let now = gofmt::now().0;
+        let refresh = now - st.edited >= o.hold.limit.as_secs() as i64 / 4;
+        let checklist = render_status(dir, &run, &st, o.usage, "");
+        let digest = essence(&checklist);
+        // Another call may have cached a summary since.
+        let data = read
+            .take()
+            .filter(|(node, _)| *node == st.node_id)
+            .map(|(_, data)| data);
+        let write = match data {
+            Some(data) => Some((summary_of(&data.comments).cloned(), data.id)),
+            None if st.node_id.is_empty() => {
+                drop(held);
+                let data = read_unheld(o, &g, &repo, &run, out).await?;
+                read = Some((String::new(), data));
+                continue;
+            }
+            None if !refresh && (now - st.edited < PROGRESS_INTERVAL || digest == st.essence) => {
+                None
+            }
+            None => {
+                let comment = read_comment(&g, &st.node_id)
+                    .await?
+                    .filter(|c| is_summary(&c.body));
+                let other = comment
+                    .as_ref()
+                    .and_then(|c| other_holder(&c.body, &run.id, o.hold));
+                if comment.is_none() || other.is_some() {
+                    drop(held);
+                    if let Some(other) = other {
+                        await_release(&g, &st.node_id, &run.id, o.hold, &other, out).await?;
+                    }
+                    let data = read_unheld(o, &g, &repo, &run, out).await?;
+                    read = Some((st.node_id, data));
+                    continue;
+                }
+                (!g.few_points_left() || refresh).then(|| (comment, String::new()))
+            }
+        };
+        if let Some((summary, subject)) = write {
+            let lines = summary
+                .as_ref()
+                .map(|c| history(&c.body))
+                .unwrap_or_default();
+            write_json(&path, &st)?; // keeps the start time the checklist shows
+            let body = framed(checklist, &run.id, &lines);
+            let comment = match &summary {
+                Some(c) => edit_comment(&g, &c.node_id, &body).await?,
+                None => Some(add_comment(&g, &subject, &body).await?),
+            };
+            let Some(comment) = comment else {
+                drop(held);
+                let data = read_unheld(o, &g, &repo, &run, out).await?;
+                read = Some((st.node_id, data));
+                continue;
+            };
+            st.comment_id = comment.id;
+            st.node_id = comment.node_id;
+            st.url = comment.html_url;
+            st.edited = gofmt::now().0;
+            st.essence = digest;
+            write_json(&path, &st)?;
+        }
+        if !st.pending {
+            let head = &run.target.head;
+            set_status(&g, &repo, head, "pending", "reviewing", &st.url, out).await?;
+            st.pending = true;
+            write_json(&path, &st)?;
+        }
+        break st.url;
+    };
+    *out += &format!("status: {url}\n");
+    Ok(url)
+}
+
+async fn update_gitlab(o: &StatusOptions, out: &mut String) -> Result<String> {
+    let dir = &o.run_dir;
+    let path = dir.join("status.json");
+    let (run, mut st) = open_run(o)?;
     if st.done {
         *out += &format!("status: {}\n", st.url);
         return Ok(st.url);
     }
-    if is_gitlab_status(o, &run) {
-        let (g, project) = gitlab_client_for(o, &run)?;
-        st.repo = project.clone();
-        let pr = run.target.pr;
-        let mr_info = crate::gitlab::get_mr(&g, &project, pr).await?;
-        let comments = crate::pr::await_summary_gitlab(
-            &g,
-            &project,
-            pr,
-            &mr_info.web_url,
-            &run.id,
-            o.hold,
-            out,
-        )
-        .await?;
-        let summary = comments
-            .iter()
-            .filter(|c| crate::pr::is_summary(&c.body))
-            .min_by_key(|c| c.id);
-        let lines = summary.map(|c| history(&c.body)).unwrap_or_default();
-        write_json(&path, &st)?;
-        let body = live_body(dir, &run, o.usage, &lines, "");
-        let comment = crate::gitlab::put_mr_summary(
-            &g,
-            &project,
-            pr,
-            summary.map_or(0, |c| c.id),
-            &body,
-            &mr_info.web_url,
-        )
-        .await?;
-        st.comment_id = comment.id;
-        st.url = comment.html_url;
-        if !st.pending {
-            crate::gitlab::set_mr_status(
-                &g,
-                &project,
-                &run.target.head,
-                "pending",
-                "reviewing",
-                &st.url,
-            )
-            .await?;
-            st.pending = true;
-        }
-        write_json(&path, &st)?;
-        *out += &format!("status: {}\n", st.url);
-        return Ok(st.url);
-    }
-    let (g, repo) = client_for(o, &run)?;
-    st.repo = repo.clone();
+    let (g, project) = gitlab_client_for(o, &run)?;
+    st.repo = project.clone();
     let pr = run.target.pr;
-    let comments = await_summary(&g, &repo, pr, &run.id, o.hold, out).await?;
-    let summary = comments
-        .iter()
-        .filter(|c| crate::pr::is_summary(&c.body))
-        .min_by_key(|c| c.id);
+    let mr_info = crate::gitlab::get_mr(&g, &project, pr).await?;
+    let comments =
+        crate::pr::await_summary_gitlab(&g, &project, pr, &mr_info.web_url, &run.id, o.hold, out)
+            .await?;
+    let summary = summary_of(&comments);
     let lines = summary.map(|c| history(&c.body)).unwrap_or_default();
-    write_json(&path, &st)?; // the start time the checklist shows
+    write_json(&path, &st)?;
     let body = live_body(dir, &run, o.usage, &lines, "");
-    let comment = put_summary(&g, &repo, pr, summary.map_or(0, |c| c.id), &body).await?;
+    let comment = crate::gitlab::put_mr_summary(
+        &g,
+        &project,
+        pr,
+        summary.map_or(0, |c| c.id),
+        &body,
+        &mr_info.web_url,
+    )
+    .await?;
     st.comment_id = comment.id;
     st.url = comment.html_url;
     if !st.pending {
-        set_status(&g, &repo, &run.target.head, "pending", "reviewing", &st.url).await?;
+        crate::gitlab::set_mr_status(
+            &g,
+            &project,
+            &run.target.head,
+            "pending",
+            "reviewing",
+            &st.url,
+        )
+        .await?;
         st.pending = true;
     }
     write_json(&path, &st)?;

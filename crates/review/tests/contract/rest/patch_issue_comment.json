@@ -1,6 +1,6 @@
 {
   "recorded": "2026-10-24",
-  "source": "synthetic: in the shape of gh api against octo-org/example#42 (an already hidden bruh status comment, edited to its identical body)",
+  "source": "synthetic: in the shape of gh api against octo-org/example#42 (an already hidden bruh status comment, edited to its identical body), once, by hand; record.sh makes no writes",
   "request": {
     "method": "PATCH",
     "path": "/repos/{repo}/issues/comments/{id}"

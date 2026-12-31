@@ -1130,10 +1130,7 @@ pub enum Effect {
 /// Named here so no tool can misspell it, mark it required, or forget it.
 pub const BACKGROUND_ARG: &str = "background";
 
-/// How long a direct call waits for foreground work that set no deadline of
-/// its own before that work becomes a background task. Moved, never stopped:
-/// a long build or a server is ordinary, and killing it at a deadline nobody
-/// asked for only makes the model start it again.
+/// Default foreground wait before handoff, not an execution deadline.
 pub const FOREGROUND_WAIT: std::time::Duration = std::time::Duration::from_secs(120);
 
 /// One published version of a tool's definition.
@@ -1440,11 +1437,12 @@ impl ToolOut {
         Self::Deferred(pending)
     }
 
-    /// A coordinator yields for human input, never for elapsed time.
+    /// An interactive coordinator can yield for human input or its own timer.
     pub(crate) fn coordinate(
         started: tokio::time::Instant,
         background: bool,
         interactive: bool,
+        yield_after: Option<std::time::Duration>,
         ending: Option<crate::execution::Ending>,
         handoff: tokio::sync::watch::Sender<bool>,
         f: impl Future<Output = Done> + Send + 'static,
@@ -1458,6 +1456,7 @@ impl ToolOut {
             ending,
             handoff,
         };
+        pending.yield_after = yield_after;
         pending.started = started;
         Self::Deferred(pending)
     }

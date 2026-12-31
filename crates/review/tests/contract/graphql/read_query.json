@@ -1,0 +1,127 @@
+{
+  "recorded": "2026-12-30",
+  "source": "live: gh api against octo-org/example#42; baseRefOid removed from query and answer by hand on 2026-12-31",
+  "request": {
+    "method": "POST",
+    "path": "/graphql",
+    "document": "read_query",
+    "query": "query($owner: String!, $name: String!, $pr: Int!, $comments: Boolean!, $commentsAfter: String, $reviews: Boolean!, $reviewsAfter: String, $threads: Boolean!, $threadsAfter: String) {\n  rateLimit { remaining resetAt }\n  repository(owner: $owner, name: $name) { pullRequest(number: $pr) {\n    id headRefOid\n    comments(first: 100, after: $commentsAfter) @include(if: $comments) {\n      pageInfo { hasNextPage endCursor }\n      nodes { id databaseId body url } }\n    reviews(first: 100, after: $reviewsAfter) @include(if: $reviews) {\n      pageInfo { hasNextPage endCursor }\n      nodes { body url state } }\n    reviewThreads(first: 100, after: $threadsAfter) @include(if: $threads) {\n      pageInfo { hasNextPage endCursor }\n      nodes { id isResolved isOutdated viewerCanResolve viewerCanReply path line originalLine\n        comments(first: 50) { totalCount\n          nodes { id body url pullRequestReview { body } } } }\n    } } } }",
+    "variables": {
+      "owner": "octo-org",
+      "name": "example",
+      "pr": 42,
+      "comments": true,
+      "commentsAfter": null,
+      "reviews": true,
+      "reviewsAfter": null,
+      "threads": true,
+      "threadsAfter": null
+    }
+  },
+  "status": 200,
+  "response": {
+    "data": {
+      "rateLimit": {
+        "remaining": 4929,
+        "resetAt": "2026-12-30T21:30:10Z"
+      },
+      "repository": {
+        "pullRequest": {
+          "id": "PR_kwDOExample0001",
+          "headRefOid": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "comments": {
+            "pageInfo": {
+              "hasNextPage": false,
+              "endCursor": "Y3Vyc29yOjE1"
+            },
+            "nodes": [
+              {
+                "id": "IC_kwDOExample0002",
+                "databaseId": 1001,
+                "body": "contract probe comment, edited\n\n<!-- bruh-code-review summary -->",
+                "url": "https://github.com/octo-org/example/pull/42#issuecomment-1001"
+              }
+            ]
+          },
+          "reviews": {
+            "pageInfo": {
+              "hasNextPage": false,
+              "endCursor": "Y3Vyc29yOjE2"
+            },
+            "nodes": [
+              {
+                "body": "contract probe review (earlier)",
+                "url": "https://github.com/octo-org/example/pull/42#pullrequestreview-1002",
+                "state": "COMMENTED"
+              },
+              {
+                "body": "contract probe review (earlier)",
+                "url": "https://github.com/octo-org/example/pull/42#pullrequestreview-1003",
+                "state": "COMMENTED"
+              },
+              {
+                "body": "contract probe review\n\n<!-- bruh-code-review sha=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa report=0000000000000000 -->",
+                "url": "https://github.com/octo-org/example/pull/42#pullrequestreview-1004",
+                "state": "COMMENTED"
+              }
+            ]
+          },
+          "reviewThreads": {
+            "pageInfo": {
+              "hasNextPage": false,
+              "endCursor": "Y3Vyc29yOjE3"
+            },
+            "nodes": [
+              {
+                "id": "PRRT_kwDOExample0003",
+                "isResolved": false,
+                "isOutdated": true,
+                "viewerCanResolve": true,
+                "viewerCanReply": true,
+                "path": "README.md",
+                "line": null,
+                "originalLine": 239,
+                "comments": {
+                  "totalCount": 1,
+                  "nodes": [
+                    {
+                      "id": "PRRC_kwDOExample0004",
+                      "body": "contract probe: a thread that goes outdated",
+                      "url": "https://github.com/octo-org/example/pull/42#discussion_r1005",
+                      "pullRequestReview": {
+                        "body": "contract probe review (earlier)"
+                      }
+                    }
+                  ]
+                }
+              },
+              {
+                "id": "PRRT_kwDOExample0005",
+                "isResolved": false,
+                "isOutdated": false,
+                "viewerCanResolve": true,
+                "viewerCanReply": true,
+                "path": "pkg/client/client.go",
+                "line": 2,
+                "originalLine": 2,
+                "comments": {
+                  "totalCount": 1,
+                  "nodes": [
+                    {
+                      "id": "PRRC_kwDOExample0006",
+                      "body": "**<sub><sub>![LOW](x)</sub></sub> contract probe**\n\n<!-- bruh-finding rule=correctness/logic path=pkg/client/client.go line=2 -->",
+                      "url": "https://github.com/octo-org/example/pull/42#discussion_r1006",
+                      "pullRequestReview": {
+                        "body": "contract probe review\n\n<!-- bruh-code-review sha=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa report=0000000000000000 -->"
+                      }
+                    }
+                  ]
+                }
+              }
+            ]
+          }
+        }
+      }
+    }
+  }
+}

@@ -479,7 +479,7 @@ This is guidance, not enforcement: no runtime heuristic overrides `background: t
 
 [Agent scheduling](scheduling.md) separates operation ownership from foreground
 observation. `background: false` waits for the completed result or a documented
-foreground handoff (as with `bash` and `script`). Only eligible human
+foreground handoff (as with `bash` and `script`). A timer or eligible human
 input can hand off an interactive coordinator. Agent or runtime input, task
 completions and control wakeups do not change its result into a receipt. Queued
 input enters the next provider request after every call in the current response
@@ -1037,7 +1037,7 @@ login shell's `PATH` rather than trusting user-writable directories as root.
   non-elevated foreground command has a 120 s handoff timer. If still running
   or queued then, it becomes a background task and the call returns its receipt
   as if started with `background: true`. A script awaiting Bash always gets
-  the command's result, not a receipt. The script has no handoff timer: only
+  the command's result, not a receipt. The script’s own timer or
   eligible human input can [hand it off](scheduling.md#foreground-background-and-wait-deadlines),
   without changing its deadline or interrupting the nested wait.
 - A command is done when its shell exits. If something it started (a server, a

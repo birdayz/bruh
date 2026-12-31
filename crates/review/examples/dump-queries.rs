@@ -1,5 +1,5 @@
 //! Prints a GraphQL document the GitHub client sends, by name, or every name; the contract
-//! recorder (`contract/record.sh`) records responses to exactly these strings.
+//! recordings are of exactly these strings, the queries made by `contract/record.sh`.
 
 fn main() {
     let name = std::env::args().nth(1);

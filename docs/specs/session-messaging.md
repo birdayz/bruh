@@ -68,7 +68,7 @@ const reply = await sessions.ask({ id: target.id, message: "What remains blocked
 Native targets use authorized opaque catalog handles, not arbitrary paths supplied by the model. A catalog read grant does not imply message authority. Waiting is limited to receipts authorized for the issuing source; a guessed receipt ID grants no access. External CLI sends validate local input and resolve a live recipient before persisting a random per-receipt bearer in the owner-only `.messaging/external/` credential store before admission. Definitive local refusals, including offline discovery, create no credential or ledger lock. Once the send RPC starts, its credential is retained even if the acknowledgement fails, because admission may be uncertain. `bruh session wait <request-id>` loads that credential for reconnecting waits; the bearer is never printed or included in receipts. Native messages have no external credential and cannot be read through the generic CLI/external wait path, even after the native source is revoked. Missing or mismatched credentials are refused before outcome recovery or owner-loss synthesis. External messages retain explicit non-human provenance; a receipt bearer is not human input authority. Model-facing receipts/results do not expose host journal paths or private diagnostics. Native methods are async typed operations generated from their declared schemas, not shell commands or handwritten RPC requests inside a script.
 
 Awaiting a remote request follows ordinary foreground script semantics. Notes,
-requests and runtime feedback remain queued. Eligible human input can [hand
+requests and runtime feedback remain queued. A timer or eligible human input can [hand
 off](scheduling.md#foreground-background-and-wait-deadlines) the script without
 cancelling the request. Use explicit background execution for independent work
 or clarification. The recipient runs independently at its own safe boundaries.
@@ -106,8 +106,9 @@ ordinary execution limits bound the wait
 [`Bruh.Loop.Deadlock.no_deadlock_with_deadlines`](../../proofs/Bruh/Loop/Deadlock.lean)):
 
 - Foreground scripts wait for the result unless interrupted or handed off
-  for eligible human input. A peer request alone does not release a wait;
-  without an explicit deadline the script wall-time limit applies.
+  for eligible human input or by the [foreground timer](scripting.md#text-blocks).
+  A peer request alone does not release a wait. Handoff releases the turn,
+  not the request; the script's original wall deadline still applies.
 - With `timeout_ms` on the script call, the shorter of that timeout and the
   script's wall-time limit bounds the script's execution.
 - A background script does not hold a turn unless the agent separately blocks

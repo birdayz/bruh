@@ -1,0 +1,47 @@
+{
+  "recorded": "2026-12-30",
+  "source": "live, once: probe writes made by hand on 2026-12-30 against a draft PR (octo-org/example#42); record.sh makes none, so this is re-recorded by hand",
+  "request": {
+    "method": "POST",
+    "path": "/graphql",
+    "document": "add_review_mutation",
+    "query": "mutation($input: AddPullRequestReviewInput!) {\n  addPullRequestReview(input: $input) { pullRequestReview { url } } }",
+    "variables": {
+      "input": {
+        "pullRequestId": "PR_kwDOExample0001",
+        "commitOID": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "event": "COMMENT",
+        "body": "contract probe review\n\n<!-- bruh-code-review sha=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa report=0000000000000000 -->",
+        "threads": [
+          {
+            "path": "pkg/client/client.go",
+            "line": 999999,
+            "side": "RIGHT",
+            "body": "**<sub><sub>![LOW](x)</sub></sub> contract probe**\n\n<!-- bruh-finding rule=correctness/logic path=pkg/client/client.go line=2 -->"
+          }
+        ]
+      }
+    }
+  },
+  "status": 200,
+  "response": {
+    "data": {
+      "addPullRequestReview": null
+    },
+    "errors": [
+      {
+        "type": "UNPROCESSABLE",
+        "path": [
+          "addPullRequestReview"
+        ],
+        "locations": [
+          {
+            "line": 2,
+            "column": 50
+          }
+        ],
+        "message": "Line could not be resolved"
+      }
+    ]
+  }
+}

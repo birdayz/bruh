@@ -760,8 +760,46 @@ async fn human_handoff_respects_the_next_input_slice() {
     }
 }
 
+#[tokio::test(start_paused = true)]
+async fn timed_handoff_keeps_the_same_coordinator_and_its_deadline() {
+    let (inbox, tasks, batch) = setup(1);
+    let (handoff, handed_off) = tokio::sync::watch::channel(false);
+    let started = tokio::time::Instant::now();
+    let out = ToolOut::coordinate(
+        started,
+        false,
+        true,
+        Some(Duration::from_secs(30)),
+        None,
+        handoff,
+        async move {
+            tokio::time::sleep_until(started + Duration::from_secs(90)).await;
+            Done::err("deadline reached")
+        },
+    );
+    let mut waiting = Box::pin(batch.resolve("script", "{}", out));
+    assert!(waiting.as_mut().now_or_never().is_none());
+    feedback(&inbox, "not a handoff");
+    tokio::time::advance(Duration::from_secs(29)).await;
+    assert!(waiting.as_mut().now_or_never().is_none());
+    assert!(!*handed_off.borrow());
+    let done = waiting.await;
+    assert_eq!(started.elapsed(), Duration::from_secs(30));
+    assert!(*handed_off.borrow());
+    let body: serde_json::Value = serde_json::from_str(&done.text).unwrap();
+    assert!(body["reason"].as_str().unwrap().contains("30s"));
+    let id = tasks
+        .parse_public_id(body["future_id"].as_str().unwrap())
+        .unwrap();
+    assert_eq!(tasks.entries().len(), 1);
+    let result = tasks.wait_result(id).await;
+    assert_eq!(started.elapsed(), Duration::from_secs(90));
+    assert!(result.is_error);
+    assert_eq!(result.text, "deadline reached");
+}
+
 #[tokio::test]
-async fn only_eligible_human_input_hands_off_an_interactive_coordinator() {
+async fn only_eligible_human_input_hands_off_before_the_timer() {
     for mode in ["queued", "new", "prepared", "blocked", "inline"] {
         let (inbox, tasks, batch) = setup(1);
         let (finish_tx, finish_rx) = oneshot::channel::<()>();
@@ -770,6 +808,7 @@ async fn only_eligible_human_input_hands_off_an_interactive_coordinator() {
             tokio::time::Instant::now(),
             false,
             mode != "inline",
+            (mode != "inline").then_some(Duration::from_secs(60)),
             None,
             handoff,
             async move {
@@ -818,8 +857,8 @@ async fn only_eligible_human_input_hands_off_an_interactive_coordinator() {
     }
 }
 
-#[tokio::test]
-async fn an_inline_result_wins_when_human_input_is_also_ready() {
+#[tokio::test(start_paused = true)]
+async fn an_inline_result_wins_when_human_input_and_the_timer_are_also_ready() {
     let (inbox, tasks, batch) = setup(1);
     let (finish_tx, finish_rx) = oneshot::channel::<()>();
     let (handoff, handed_off) = tokio::sync::watch::channel(false);
@@ -827,6 +866,7 @@ async fn an_inline_result_wins_when_human_input_is_also_ready() {
         tokio::time::Instant::now(),
         false,
         true,
+        Some(Duration::from_secs(30)),
         None,
         handoff,
         async move {
@@ -840,6 +880,7 @@ async fn an_inline_result_wins_when_human_input_is_also_ready() {
 
     finish_tx.send(()).unwrap();
     finished(&tasks, 1).await;
+    tokio::time::advance(Duration::from_secs(31)).await;
     inbox.push_user("question");
     assert!(inbox.wait_for_human().now_or_never().is_some());
 
@@ -875,6 +916,7 @@ async fn cancellation_during_result_preparation_releases_a_taken_handoff() {
         tokio::time::Instant::now(),
         true,
         false,
+        None,
         Some(Ending::new(handoffs.clone())),
         tokio::sync::watch::channel(false).0,
         async move {
@@ -1059,6 +1101,7 @@ async fn a_coordinator_with_its_own_deadline_is_waited_for() {
                 tokio::time::Instant::now(),
                 false,
                 true,
+                None,
                 None,
                 tokio::sync::watch::channel(false).0,
                 async {

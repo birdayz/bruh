@@ -1,15 +1,21 @@
 {
-  "recorded": "2026-10-24",
-  "source": "synthetic: in the shape of gh api against octo-org/example#42",
+  "recorded": "2026-12-30",
+  "source": "live: gh api against octo-org/example#42; baseRefOid removed from query and answer by hand on 2026-12-31",
   "request": {
     "method": "POST",
     "path": "/graphql",
-    "document": "threads_query",
-    "query": "query($owner: String!, $name: String!, $pr: Int!, $after: String) {\n  repository(owner: $owner, name: $name) { pullRequest(number: $pr) {\n    reviewThreads(first: 100, after: $after) {\n      pageInfo { hasNextPage endCursor }\n      nodes { id isResolved isOutdated bogusField viewerCanResolve viewerCanReply path line originalLine\n        comments(first: 50) { totalCount\n          nodes { id databaseId body url pullRequestReview { body } } } }\n    } } } }",
+    "document": "read_query",
+    "query": "query($owner: String!, $name: String!, $pr: Int!, $comments: Boolean!, $commentsAfter: String, $reviews: Boolean!, $reviewsAfter: String, $threads: Boolean!, $threadsAfter: String) {\n  rateLimit { remaining resetAt }\n  repository(owner: $owner, name: $name) { pullRequest(number: $pr) {\n    id headRefOid\n    comments(first: 100, after: $commentsAfter) @include(if: $comments) {\n      pageInfo { hasNextPage endCursor }\n      nodes { id databaseId body url } }\n    reviews(first: 100, after: $reviewsAfter) @include(if: $reviews) {\n      pageInfo { hasNextPage endCursor }\n      nodes { body url state } }\n    reviewThreads(first: 100, after: $threadsAfter) @include(if: $threads) {\n      pageInfo { hasNextPage endCursor }\n      nodes { id isResolved isOutdated bogusField viewerCanResolve viewerCanReply path line originalLine\n        comments(first: 50) { totalCount\n          nodes { id body url pullRequestReview { body } } } }\n    } } } }",
     "variables": {
       "owner": "octo-org",
       "name": "example",
-      "pr": 42
+      "pr": 42,
+      "comments": true,
+      "commentsAfter": null,
+      "reviews": true,
+      "reviewsAfter": null,
+      "threads": true,
+      "threadsAfter": null
     }
   },
   "status": 200,
@@ -31,7 +37,7 @@
         },
         "locations": [
           {
-            "line": 5,
+            "line": 13,
             "column": 40
           }
         ],

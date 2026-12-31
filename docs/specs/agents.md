@@ -10,7 +10,7 @@ inbox messaging: sending never waits for a reply. Native code and scripts may
 await an answer instead ([Awaiting an answer](#awaiting-an-answer), RFC 0022).
 Foreground awaiting normally holds the current model step until completion; explicit
 background execution does not. Input follows the [scheduling contract](scheduling.md):
-eligible human input can hand off a foreground script; agent messages cannot.
+a timer or eligible human input can hand off a foreground script; agent messages cannot.
 Core-owned delivery diagnostics distinguish per-input state and active blockers
 in the TUI and web.
 
@@ -470,7 +470,7 @@ answer contract; an unobserved waiting spawn releases its answer to the inbox.
   nested beside its `agents` tool when its catalog has a coordinator, built from its own
   `Caller`, never copied from its creator.
 - **Foreground and background.** Awaiting from a foreground script or tool holds
-  the current model step; a child's note reaches the creator's inbox but remains
+  the current model step until completion or handoff; a child's note reaches the creator's inbox but remains
   queued until the response's calls settle. An explicitly backgrounded script or
   tool holds no turn, allowing the creator to handle clarification while it
   awaits the child. Sending without awaiting and going idle also permits that

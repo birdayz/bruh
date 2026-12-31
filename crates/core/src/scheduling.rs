@@ -35,7 +35,14 @@ impl Batch {
     #[cfg(test)]
     pub(crate) async fn resolve(&self, name: &str, args: &str, out: ToolOut) -> Done {
         let waiting = self.inbox.wait_delivery(Some("test-call"), name);
-        self.resolve_observed(name, args, out, waiting).await
+        self.resolve_observed(
+            name,
+            args,
+            out,
+            waiting,
+            (self.inbox.generation(), "test-call"),
+        )
+        .await
     }
 
     pub(crate) async fn resolve_observed(
@@ -44,6 +51,7 @@ impl Batch {
         args: &str,
         out: ToolOut,
         waiting: crate::delivery::Waiting,
+        (generation, call_id): (u64, &str),
     ) -> Done {
         let ToolOut::Deferred(work) = out else {
             self.arrived();
@@ -109,34 +117,43 @@ impl Batch {
             }
         }
 
-        let done = match (collection, yield_after) {
-            (Some(wait), _) => wait.await,
-            (None, None) if yield_for_input => {
-                tokio::select! {
-                    biased;
-                    done = tasks.wait_result(id) => done,
-                    _ = self.inbox.wait_for_human() => {
-                        // The operation (including its continuation) keeps its
-                        // identity. Only its foreground observation ends here.
-                        cancellation.armed = false;
-                        waiting.preparing();
-                        return tasks.promote_with_reason(id, "human input arrived; work continues in the background");
-                    }
+        let done = if let Some(wait) = collection {
+            wait.await
+        } else if !yield_for_input && yield_after.is_none() {
+            tasks.wait_result(id).await
+        } else {
+            tokio::select! {
+                biased;
+                done = tasks.wait_result(id) => done,
+                _ = self.inbox.wait_for_human(), if yield_for_input => {
+                    cancellation.armed = false;
+                    waiting.preparing();
+                    return tasks.promote_with_reason(id, "human input arrived; work continues in the background");
                 }
-            }
-            (None, None) => tasks.wait_result(id).await,
-            (None, Some(after)) => {
-                let remaining = after.saturating_sub(started.elapsed());
-                tokio::select! {
-                    done = tasks.wait_result(id) => done,
-                    _ = tokio::time::sleep(remaining) => {
-                        // Not finished (running, or still queued for a slot):
-                        // hand it to the background rather than stop it, and
-                        // tell the model so.
-                        cancellation.armed = false;
-                        waiting.preparing();
-                        return moved_to_background(tasks.promote(id), after);
+                after = async {
+                    let after = yield_after.expect("timed handoff");
+                    tokio::time::sleep(after.saturating_sub(started.elapsed())).await;
+                    after
+                }, if yield_after.is_some() => {
+                    cancellation.armed = false;
+                    waiting.preparing();
+                    if yield_for_input {
+                        let reason = format!(
+                            "foreground wait ended after {}; the same work continues in the background with its original deadline. Do not start it again",
+                            crate::fmt::tool_duration(after)
+                        );
+                        let mut receipt = tasks.promote_with_reason(id, &reason);
+                        // Promotion signals the live handoff watch first. A switch
+                        // queues before this withdrawal or sees background work.
+                        if self.inbox.cancel_switch_by_call(generation, call_id)
+                            && let Some(value) = receipt.value.as_deref_mut()
+                        {
+                            value["reason"] = format!("{reason}; cancelled pending session switch").into();
+                            receipt.text = value.to_string();
+                        }
+                        return receipt;
                     }
+                    return moved_to_background(tasks.promote(id), after);
                 }
             }
         };
