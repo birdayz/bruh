@@ -857,8 +857,8 @@ async fn only_eligible_human_input_hands_off_before_the_timer() {
     }
 }
 
-#[tokio::test]
-async fn an_inline_result_wins_when_human_input_is_also_ready() {
+#[tokio::test(start_paused = true)]
+async fn an_inline_result_wins_when_human_input_and_the_timer_are_also_ready() {
     let (inbox, tasks, batch) = setup(1);
     let (finish_tx, finish_rx) = oneshot::channel::<()>();
     let (handoff, handed_off) = tokio::sync::watch::channel(false);
@@ -866,7 +866,7 @@ async fn an_inline_result_wins_when_human_input_is_also_ready() {
         tokio::time::Instant::now(),
         false,
         true,
-        None,
+        Some(Duration::from_secs(30)),
         None,
         handoff,
         async move {
@@ -880,6 +880,7 @@ async fn an_inline_result_wins_when_human_input_is_also_ready() {
 
     finish_tx.send(()).unwrap();
     finished(&tasks, 1).await;
+    tokio::time::advance(Duration::from_secs(31)).await;
     inbox.push_user("question");
     assert!(inbox.wait_for_human().now_or_never().is_some());
 

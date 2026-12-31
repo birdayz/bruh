@@ -35,7 +35,14 @@ impl Batch {
     #[cfg(test)]
     pub(crate) async fn resolve(&self, name: &str, args: &str, out: ToolOut) -> Done {
         let waiting = self.inbox.wait_delivery(Some("test-call"), name);
-        self.resolve_observed(name, args, out, waiting).await
+        self.resolve_observed(
+            name,
+            args,
+            out,
+            waiting,
+            (self.inbox.generation(), "test-call"),
+        )
+        .await
     }
 
     pub(crate) async fn resolve_observed(
@@ -44,6 +51,7 @@ impl Batch {
         args: &str,
         out: ToolOut,
         waiting: crate::delivery::Waiting,
+        (generation, call_id): (u64, &str),
     ) -> Done {
         let ToolOut::Deferred(work) = out else {
             self.arrived();
@@ -130,10 +138,20 @@ impl Batch {
                     cancellation.armed = false;
                     waiting.preparing();
                     if yield_for_input {
-                        return tasks.promote_with_reason(id, &format!(
+                        let reason = format!(
                             "foreground wait ended after {}; the same work continues in the background with its original deadline. Do not start it again",
                             crate::fmt::tool_duration(after)
-                        ));
+                        );
+                        let mut receipt = tasks.promote_with_reason(id, &reason);
+                        // Promotion signals the live handoff watch first. A switch
+                        // queues before this withdrawal or sees background work.
+                        if self.inbox.cancel_switch_by_call(generation, call_id)
+                            && let Some(value) = receipt.value.as_deref_mut()
+                        {
+                            value["reason"] = format!("{reason}; cancelled pending session switch").into();
+                            receipt.text = value.to_string();
+                        }
+                        return receipt;
                     }
                     return moved_to_background(tasks.promote(id), after);
                 }

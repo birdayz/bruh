@@ -106,8 +106,9 @@ ordinary execution limits bound the wait
 [`Bruh.Loop.Deadlock.no_deadlock_with_deadlines`](../../proofs/Bruh/Loop/Deadlock.lean)):
 
 - Foreground scripts wait for the result unless interrupted or handed off
-  for eligible human input. A peer request alone does not release a wait;
-  without an explicit deadline the script wall-time limit applies.
+  for eligible human input or by the [foreground timer](scripting.md#text-blocks).
+  A peer request alone does not release a wait. Handoff releases the turn,
+  not the request; the script's original wall deadline still applies.
 - With `timeout_ms` on the script call, the shorter of that timeout and the
   script's wall-time limit bounds the script's execution.
 - A background script does not hold a turn unless the agent separately blocks

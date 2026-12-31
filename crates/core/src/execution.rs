@@ -194,12 +194,17 @@ pub struct CallContext {
 }
 
 tokio::task_local! {
-    static CURRENT_CALL: CallContext;
+    static CURRENT_CALL: (String, Option<tokio::sync::watch::Receiver<bool>>);
 }
 
 /// Active coordinator call context when running inside a nested host call.
 pub fn current_call() -> Option<CallContext> {
-    CURRENT_CALL.try_with(CallContext::clone).ok()
+    CURRENT_CALL
+        .try_with(|(id, background)| CallContext {
+            call_id: id.clone(),
+            foreground: !background.as_ref().is_some_and(|rx| *rx.borrow()),
+        })
+        .ok()
 }
 
 /// Coalesced host-owned audit snapshots survive cancellation of the observer.
@@ -1021,10 +1026,7 @@ impl Invocation {
                         }
                     }
                 } else {
-                    let call_cx = CallContext {
-                        call_id: self_call_id,
-                        foreground: !self_background.is_some_and(|rx| *rx.borrow()),
-                    };
+                    let call_cx = (self_call_id, self_background);
                     let (result, effects) = CURRENT_CALL
                         .scope(
                             call_cx,

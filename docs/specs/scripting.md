@@ -1100,7 +1100,9 @@ queuing, preflight checks atomically:
 Acceptance resolves immediately to
 `{switch_id, status: 'queued', applies: 'turn_end', stops: {processes, active_agents}, target: {id, name, provider, model, project}}`.
 If the issuing script execution later throws or fails before returning, its
-queued switch is withdrawn automatically. `sessions.cancelSwitch({})` withdraws
+queued switch is withdrawn automatically. A timed handoff also withdraws the
+issuing script's pending switch and says so in the receipt. Preflight cannot
+queue a switch once the script is in the background. `sessions.cancelSwitch({})` withdraws
 a pending switch queued earlier in the same turn and resolves to
 `{cancelled: boolean}`.
 
