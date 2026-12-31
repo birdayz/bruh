@@ -76,7 +76,8 @@ derives from the `Done` by one rule for every tool:
 1. A failure is not a value: the call fails with the body as its message.
    The exception is a shell command that ran and exited nonzero on its own: a
    shell tool attaches `{exitCode, stdout, stderr}` (`Done::with_shell_result`)
-   and code receives that as the value, the failure being data. The direct
+   and code receives that as the value, the failure being data. A local shell
+   can also attach its historical `pid` and `pgid` to that value. The direct
    tool's body, and its failure status, are unchanged. Refusals, timeouts,
    signal deaths, launcher statuses (SSH, elevation) and protocol errors carry
    no exit status and stay failures.

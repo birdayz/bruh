@@ -99,7 +99,7 @@ fn combine(parts: Vec<String>, separator: &str, empty: &str) -> String {
 const TASK_TYPES: &str = r#"  export type TaskTarget = string | { id: string } | { future_id: string };
   export type TaskWaitOptions = { now?: boolean; waitMs?: number; wait_ms?: number };
   export type PendingTask = { id: string; state: string; ready: false; reason?: string; hint?: string };
-  export type TaskStatus = { id: string; tool: string; state: string; ready: boolean; collected: boolean; elapsed_ms: number; args: unknown };
+  export type TaskStatus = { id: string; tool: string; state: string; ready: boolean; collected: boolean; elapsed_ms: number; args: unknown; pid?: number; pgid?: number };
   export interface TaskHandle<O = unknown> {
     readonly id: string;
     status(): Promise<TaskStatus>;
@@ -111,7 +111,7 @@ const TASK_TYPES: &str = r#"  export type TaskTarget = string | { id: string } |
     wait(opts: TaskWaitOptions): Promise<O | PendingTask>;
     cancel(): Promise<{ id: string; cancelled: true; state: 'cancelled' }>;
   }
-  export type BashResult = { exitCode: number; stdout: string; stderr: string };
+  export type BashResult = { exitCode: number; stdout: string; stderr: string; pid?: number; pgid?: number };
   export type BashServiceOptions = { timeoutMs?: number; timeout_ms?: number };
   export type BashJobOptions = BashServiceOptions & { computer?: string };
   type BackgroundBashOptions = BashJobOptions & { sudo?: false; background?: boolean; detach?: false; service?: boolean };

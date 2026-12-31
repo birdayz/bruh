@@ -449,6 +449,10 @@ ergonomic script-native bindings (also installed as non-shadowing globals):
     compatibility. Measured in the full Terminal-Bench run on gpt-6.2-sol: 11%
     of 5,208 scripts failed, two thirds of them because a `bash()` exited
     nonzero, and 160 scripts worked around it with `|| true`.
+  - On local commands, `r.pid` and `r.pgid` give the shell's process and
+    group IDs when known. They are historical, not evidence that the process
+    still exists. On `bash()` results they are non-enumerable so printing or
+    serializing the result still shows the same three fields.
   - The model-facing result of the direct `bash` tool is unchanged: both
     streams in one text with the `(exit N)` footer. The tool attaches the
     structured value for code (`Done::with_shell_result`, see
@@ -560,6 +564,11 @@ ergonomic script-native bindings (also installed as non-shadowing globals):
   launch receipt. A declared string stays a string even when it looks like JSON.
   `bash.start(command, opts?)` starts a finite job; `bash.service(command, opts?)`
   starts a process owned by the session. Both return task handles.
+  `await job.status()` can include live `pid` and `pgid`, as can the status
+  of a background script awaiting one ordinary `bash()` call (see
+  [task status](core-tools.md#completion-delivery)). `await job.result()`
+  retains the IDs on a shell result when known, including a recorded leader
+  recovered after exit. A recorded ID alone never implies a live process.
   `browser` has its own API instead ([below](#the-browser)).
 - **`mcp`**: every operation carrying `McpTool {server, tool}` origin metadata is
   mounted at `mcp[server].tools[tool]` as a callable `ToolHandle` (for example
