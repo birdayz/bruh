@@ -305,6 +305,9 @@ pub struct App {
     pub quit: Quit,
     /// A turn failed: whether its provider wants a login is still to ask.
     pub sign_in_due: bool,
+    /// An earlier provider can still be answering until this selection completes.
+    pending_setup: Option<(u64, String)>,
+    pub setup_greeting: Option<String>,
     /// Human turns this terminal sent, for the exit summary.
     pub sent: usize,
     /// The panel open over the transcript.
@@ -496,6 +499,8 @@ impl App {
             live: false,
             quit: Quit::default(),
             sign_in_due: false,
+            pending_setup: None,
+            setup_greeting: None,
             sent: 0,
             overlay: None,
             speech: None,
@@ -704,6 +709,8 @@ impl App {
     pub fn recover(&mut self, recovery: &link::Recovery, path: Option<&Path>) {
         if let Some(previous) = &recovery.switch_from {
             self.lost_view();
+            self.pending_setup = None;
+            self.setup_greeting = None;
             self.previous_dir = None;
             self.sidebar.reset();
             let next = path
@@ -906,7 +913,11 @@ impl App {
             self.status.window = Some(window);
         }
         if let Some(id) = status.provider.as_option() {
-            self.status.provider = link::provider_id(id);
+            let provider = link::provider_id(id);
+            if provider != self.status.provider {
+                self.setup_greeting = None;
+            }
+            self.status.provider = provider;
             self.status.model = status.model.clone();
             self.status.effort = if status.effort.is_empty() {
                 "default".into()
@@ -949,6 +960,7 @@ impl App {
                 .as_option()
                 .is_some_and(|usage| !usage.auxiliary)
         {
+            self.setup_greeting = None;
             self.close_stream();
         }
         if live && let Some(finished) = status.action_finished.as_option() {
@@ -963,6 +975,10 @@ impl App {
         let Some(result) = finished.result.as_ref() else {
             return;
         };
+        let greeting = self
+            .pending_setup
+            .take_if(|(id, _)| finished.action.as_option().is_some_and(|a| a.id == *id))
+            .map(|(_, line)| line);
         self.progress = None;
         self.message = Some(match result {
             Finished::Error(error) => {
@@ -989,11 +1005,16 @@ impl App {
                 if let Some(window) = selection.context_window {
                     self.status.window = Some(window);
                 }
-                format!(
-                    "switched to {}/{}",
-                    self.status.provider.label(),
-                    self.status.model
-                )
+                if let Some(line) = greeting {
+                    self.setup_greeting = Some(line.clone());
+                    line
+                } else {
+                    format!(
+                        "switched to {}/{}",
+                        self.status.provider.label(),
+                        self.status.model
+                    )
+                }
             }
             Finished::Name(name) if name.is_empty() => "session name cleared".into(),
             Finished::Name(name) => format!("session named: {name}"),
@@ -1446,18 +1467,20 @@ impl App {
         let stopped = ended.reason.as_known() == Some(pb::turn_ended::Reason::REASON_STOPPED);
         let failed = !ended.error.is_empty()
             || ended.reason.as_known() == Some(pb::turn_ended::Reason::REASON_FAILED);
+        let cost = kit::turn_cost(&self.status.cost, &self.turn_base);
         if !ended.error.is_empty() {
             self.sign_in_due = !stopped;
             self.root_error(ended.error);
         }
         if let Some(error) = self.turn_failed.take().filter(|_| failed && !stopped) {
-            self.push(Kind::Note {
-                rows: vec![Line::styled(
-                    format!("✘ {error}"),
-                    Style::default().fg(theme::ERR),
-                )],
-                gap: true,
-            });
+            let mut rows = vec![Line::styled(
+                format!("✘ {error}"),
+                Style::default().fg(theme::ERR),
+            )];
+            if self.setup_greeting.take().is_some() {
+                rows.push(Line::raw(bruh_tui::setup::RETRY_HINT));
+            }
+            self.push(Kind::Note { rows, gap: true });
         }
         let (label, colour) = if stopped {
             ("Interrupted", theme::WARN)
@@ -1470,7 +1493,6 @@ impl App {
             .turn_started
             .take()
             .map_or(Duration::ZERO, |at| at.elapsed());
-        let cost = kit::turn_cost(&self.status.cost, &self.turn_base);
         let number = Style::default().fg(theme::MUTED);
         let dim = Style::default().fg(theme::DIM);
         let mut spans = vec![Span::styled("◆  ", Style::default().fg(colour))];
@@ -2066,6 +2088,7 @@ impl App {
                     return Action::None;
                 }
                 Event::Resize(columns, _) => {
+                    host.panel.resized();
                     self.resize(columns);
                     return Action::None;
                 }
@@ -2101,6 +2124,11 @@ impl App {
             Step::Stay => {}
             Step::Close => self.close_overlay(),
             Step::Copy(text) => return Action::Copy(text),
+            Step::Setup { action, greeting } => {
+                self.pending_setup = Some((action, greeting));
+                self.close_overlay();
+                self.message = Some("provider switch queued".into());
+            }
             Step::Said(said) => {
                 self.close_overlay();
                 self.message = Some(said);

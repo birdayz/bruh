@@ -2226,6 +2226,7 @@ mod projections {
 fn opts() -> Opts {
     Opts {
         attach: true,
+        setup: false,
         socket: None,
         http: false,
         listen: None,

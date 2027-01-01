@@ -38,6 +38,29 @@ fn bare(home: &std::path::Path, args: &[&str], variables: &[(&str, &str)]) -> St
 }
 
 #[test]
+fn setup_is_documented_and_only_runs_interactively() {
+    let help = Command::new(env!("CARGO_BIN_EXE_bruh"))
+        .arg("--help")
+        .output()
+        .unwrap();
+    let text = String::from_utf8(help.stdout).unwrap();
+    assert!(help.status.success() && text.contains("--setup") && text.contains(":setup"));
+    let home = tempfile::tempdir().unwrap();
+    let error = bare(home.path(), &["--setup"], &[]);
+    assert!(error.contains("--setup needs a terminal"), "{error}");
+    for args in [
+        &["--setup", "--plain"][..],
+        &["--setup", "-p", "hi"],
+        &["--setup", "--prompt-stdin"],
+        &["daemon", "--setup"],
+    ] {
+        let error = bare(home.path(), args, &[]);
+        assert!(error.contains("--setup runs the terminal UI"), "{error}");
+        assert!(!error.contains("Set up a provider"));
+    }
+}
+
+#[test]
 fn a_run_that_cannot_ask_says_how_to_choose_a_provider() {
     let home = tempfile::tempdir().unwrap();
     for args in [&["-p", "hi"][..], &["--plain"], &["review"]] {
@@ -54,7 +77,7 @@ fn a_run_that_cannot_ask_says_how_to_choose_a_provider() {
         assert_eq!(
             lines[2..5],
             [
-                "Set a key and choose its provider:",
+                "Run `bruh --setup` in a terminal to set up a provider, or set a key and choose it:",
                 "  GEMINI_API_KEY (set)   --provider gemini/default",
                 "  ANTHROPIC_API_KEY   --provider anthropic/default",
             ],

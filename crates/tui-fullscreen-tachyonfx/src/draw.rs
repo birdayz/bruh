@@ -23,6 +23,9 @@ impl App {
         // A split can briefly collapse during a resize. Don't reflow the
         // transcript or move its anchor until the minimum layout fits.
         if area.width < 12 || area.height < 6 {
+            if let Some(host) = &mut self.overlay {
+                host.panel.resized();
+            }
             self.map = Default::default();
             self.anims.clear();
             self.dirty = false;
@@ -40,6 +43,14 @@ impl App {
         let conversation_width = area.width - sidebar_width;
         let composer_width = conversation_width.saturating_sub(5).max(1) as usize;
         let composer_rows = self.composer.height(composer_width) as u16;
+        let greeting = self
+            .setup_greeting
+            .as_deref()
+            .filter(|line| {
+                self.message.as_deref() == Some(*line) && !self.opening && self.toast.is_none()
+            })
+            .map(|line| bruh_tui::setup::greeting_rows(line, area.width as usize))
+            .unwrap_or_default();
         let beside = self.beside_rows(
             conversation_width.saturating_sub(1) as usize,
             area.height.saturating_sub(composer_rows + 10) as usize,
@@ -52,7 +63,7 @@ impl App {
             Constraint::Length(1),
             Constraint::Length(beside.len() as u16),
             Constraint::Length((composer_rows + 2).min(area.height - 3)),
-            Constraint::Length(1),
+            Constraint::Length(greeting.len().clamp(1, usize::from(area.height - 4)) as u16),
         ])
         .areas(area);
         let transcript = Rect {
@@ -98,7 +109,16 @@ impl App {
             buf.set_line(above.x, y, row, conversation_width.saturating_sub(1));
         }
         let caret = self.draw_composer(buf, composer, composer_width);
-        self.draw_status(buf, status);
+        if greeting.is_empty() {
+            self.draw_status(buf, status);
+        } else {
+            self.map.pill = Rect::default();
+            self.map.toast = Rect::default();
+            for (row, line) in (status.y..status.bottom()).zip(greeting) {
+                let line = line.style(Style::default().fg(theme::WARN));
+                buf.set_line(status.x, row, &line, status.width);
+            }
+        }
         if self.panel_open && !self.map.sidebar.is_empty() {
             if self.panel_overlay {
                 let pane = self.map.sidebar;

@@ -6,8 +6,8 @@ owns the flow; the inline terminal, the full-screen terminal and the browser onl
 draw it.
 
 Status: the host's side is **implemented**: the list, the check, what is written
-and the [protocol](#protocol), including requirements. The frontends
-are **intended**, except where a sentence says it describes what
+and the [protocol](#protocol), including requirements. The terminals are
+**implemented** and the browser is **intended**, except where a sentence says it describes what
 exists today. [Later](#later) is not part of the first version.
 
 ## When it opens
@@ -49,7 +49,8 @@ and no conversation exists.
 
 To open it later: `:setup` in either terminal, or **Set up** in the home page's
 Providers section. Leaving it (Esc) saves nothing; at first run the terminal then
-exits with status 1 and the [headless message](#without-a-terminal).
+exits with status 1 and the [headless message](#without-a-terminal), or, when
+attached, a setup command for that daemon.
 
 ## Two screens
 
@@ -98,8 +99,8 @@ Then the conversation opens, with one line: the provider, the model, where the k
 went, and how to change the model. There is no model step, no effort step and no
 question about defaults: the provider's default model is used at its default
 effort. Only when the provider's list does not contain its default model and has
-more than one does setup ask which, and only when selecting a model. Reconnecting
-a chosen instance still checks the list but never asks for a model.
+more than one does setup ask which, and only when selecting a model. A save
+without selection (`select: false`) checks the list but never asks for a model.
 
 ### The check
 
@@ -273,8 +274,7 @@ Tailscale, the key field warns that the key crosses the network unencrypted.
 
 ## Without a terminal
 
-**implemented**, except that the message does not offer `bruh` in a terminal yet
-and the servers do not say that none is set up.
+**implemented**.
 
 One-shot and `--plain` runs, `bruh review`, and anything whose standard input or
 output is not a terminal never prompt. They fail as today, before any request,
@@ -283,7 +283,7 @@ with the provider's own reason first and then how to set one up:
 ```text
 Error: anthropic: no API key; set ANTHROPIC_API_KEY or providers.anthropic.<name>.api_key (...)
 
-Run `bruh` in a terminal to set up a provider, or set a key and choose it:
+Run `bruh --setup` in a terminal to set up a provider, or set a key and choose it:
   ANTHROPIC_API_KEY   --provider anthropic/default
   GEMINI_API_KEY      --provider gemini/default
   ...
@@ -380,6 +380,22 @@ then `SaveProviderSetup` without a key. A client that does not know the detail
 shows the error's message, as today.
 
 ## Frontends
+
+Use `:setup` in either terminal. If a conversation cannot start, run
+`bruh --setup` to choose a provider first. This also works when attached to a
+daemon and when the default is already ready. With `--provider`, setup starts
+on that instance. If it is absent, setup reports the missing instance without
+selecting another. A ready row still needs Enter. The save chooses the default
+for new conversations and starts one with the checked model. Explicit
+`--model` and `--effort` still apply to this conversation when staying on
+the same provider. Esc from the list exits without opening a conversation.
+`--setup` requires an interactive terminal. It cannot be combined with
+`--resume`: run setup separately, then resume on the journal's own provider.
+
+Without `--setup`, the terminal opens setup only when `CreateConversation`
+refuses an unchosen provider on a first run and neither `--provider` nor
+`--resume` was given. A save retries once. Otherwise a refusal prints the
+reason and how to run setup, without choosing a different provider.
 
 Both terminals share one implementation, a `bruh_tui::overlays` panel: full-screen
 draws it as a window, inline on the alternate screen. At first run the same panel

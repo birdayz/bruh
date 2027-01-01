@@ -58,8 +58,12 @@ a sandbox. For a first try, use a disposable checkout.
 
 ## Quick start
 
+Run `bruh` in a terminal. If nothing is set up yet, choose a provider and follow
+the prompts. Use `:setup` to change it later, or `bruh --setup` if a conversation
+cannot start. For unattended runs, set up the
+provider first or supply its environment variable (for example `ANTHROPIC_API_KEY`).
+
 ```sh
-export ANTHROPIC_API_KEY=...
 bruh                                      # Terminal UI in the current directory
 bruh -p "why does the refill test fail?"  # One turn, then exit
 bruh --prompt-stdin < prompt.txt          # One multiline prompt, not in argv

@@ -82,6 +82,95 @@ impl link::Providers for Account {
 }
 
 #[tokio::test]
+async fn a_live_installation_waits_for_the_compact_card_after_resize() {
+    use bruh_tui::overlays::Overlay;
+    use crossterm::event::{Event, KeyCode};
+
+    struct Installer(AtomicBool);
+    impl link::Setup for Installer {
+        fn list(&self) -> BoxFuture<'static, Result<pb::GetProviderSetupResponse>> {
+            Box::pin(async {
+                Ok(pb::GetProviderSetupResponse {
+                    providers: vec![pb::SetupProvider {
+                        id: pb::ProviderIdentity {
+                            r#type: "mock".into(),
+                            name: "default".into(),
+                            ..Default::default()
+                        }
+                        .into(),
+                        label: "Test provider".into(),
+                        requirements: true,
+                        ..Default::default()
+                    }],
+                    ..Default::default()
+                })
+            })
+        }
+        fn prepare(
+            &self,
+            request: pb::PrepareProviderSetupRequest,
+        ) -> BoxStream<'static, Result<pb::PrepareProviderSetupResponse>> {
+            self.0.store(request.install, Ordering::SeqCst);
+            Box::pin(futures_util::stream::iter([Ok(
+                pb::PrepareProviderSetupResponse {
+                    requirements: vec![pb::SetupRequirement {
+                        installable: true,
+                        text: "Missing SDK".into(),
+                        action: "Enter downloads SDK from npm".into(),
+                        ..Default::default()
+                    }],
+                    ..Default::default()
+                },
+            )]))
+        }
+        fn save(
+            &self,
+            _: pb::SaveProviderSetupRequest,
+        ) -> BoxFuture<'static, Result<pb::SaveProviderSetupResponse>> {
+            unreachable!()
+        }
+    }
+    let host = Arc::new(Installer(AtomicBool::new(false)));
+    let mut setup = bruh_tui::setup::Setup::open(
+        host.clone(),
+        Arc::new(Account(AtomicBool::new(false))),
+        Some(ProviderId::default_instance("mock")),
+    );
+    setup.changed().await;
+    setup.changed().await;
+    let mut app = super::app();
+    app.open_overlay(Box::new(setup));
+    app.anims.clear();
+    let mut card = ratatui::Terminal::new(ratatui::backend::TestBackend::new(80, 12)).unwrap();
+    let mut tiny = ratatui::Terminal::new(ratatui::backend::TestBackend::new(10, 5)).unwrap();
+    let enter = || super::key(KeyCode::Enter);
+    assert!(super::draw(&mut app, &mut card).contains("from npm"));
+    let area = card.get_frame().area();
+    assert!(app.overlay.as_ref().unwrap().rect.width < area.width);
+    assert!(app.overlay.as_mut().unwrap().panel.asks());
+    crate::terminal_event(&mut app, enter(), area, || Ok((10, 5)));
+    assert!(!host.0.load(Ordering::SeqCst));
+    assert!(super::draw(&mut app, &mut card).contains("from npm"));
+    assert!(app.overlay.as_mut().unwrap().panel.asks());
+    app.event(Event::Resize(10, 5));
+    app.event(enter());
+    assert!(!host.0.load(Ordering::SeqCst));
+    assert!(super::draw(&mut app, &mut card).contains("from npm"));
+    assert!(app.overlay.as_mut().unwrap().panel.asks());
+    super::draw(&mut app, &mut tiny);
+    app.event(enter());
+    assert!(!host.0.load(Ordering::SeqCst));
+    assert!(super::draw(&mut app, &mut card).contains("from npm"));
+    // A tick repainted the card before a queued Enter was read. The new
+    // disclosure must first pass the loop's ask-and-drain boundary.
+    crate::terminal_event(&mut app, enter(), area, || Ok((80, 12)));
+    assert!(!host.0.load(Ordering::SeqCst));
+    assert!(app.overlay.as_mut().unwrap().panel.asks());
+    crate::terminal_event(&mut app, enter(), area, || Ok((80, 12)));
+    assert!(host.0.load(Ordering::SeqCst));
+}
+
+#[tokio::test]
 async fn a_failed_turn_offers_a_login_only_to_the_provider_that_still_wants_one() {
     let account = Arc::new(Account(AtomicBool::new(false)));
     let handles = Handles {

@@ -37,6 +37,11 @@ pub enum Step {
     Close,
     /// Close, and say this where the human looks.
     Said(String),
+    /// Say this once the queued setup selection succeeds.
+    Setup {
+        action: u64,
+        greeting: String,
+    },
     /// Stay open, and put this on the clipboard.
     Copy(String),
     /// Show this agent's conversation.
@@ -56,6 +61,8 @@ pub trait Overlay: Send {
     fn name(&self) -> &'static str;
     fn draw(&mut self, frame: &mut Frame);
     fn key(&mut self, key: KeyEvent) -> Step;
+    /// A resize can invalidate a prompt before the next frame is drawn.
+    fn resized(&mut self) {}
     /// Pasted text, for a panel with a field to put it in.
     fn paste(&mut self, _text: &str) {}
     /// True once each time it puts something new to the human: what was typed
@@ -85,7 +92,11 @@ fn ctrl(key: &KeyEvent, c: char) -> bool {
     key.modifiers.contains(KeyModifiers::CONTROL) && key.code == KeyCode::Char(c)
 }
 
-fn select_action(provider: &ProviderId, model: String, effort: Option<String>) -> pb::ActionSpec {
+pub(crate) fn select_action(
+    provider: &ProviderId,
+    model: String,
+    effort: Option<String>,
+) -> pb::ActionSpec {
     link::action(ActionKind::Select(Box::new(pb::ActionSelect {
         provider: pb::ProviderIdentity {
             r#type: provider.kind.clone(),
@@ -99,7 +110,7 @@ fn select_action(provider: &ProviderId, model: String, effort: Option<String>) -
     })))
 }
 
-const CHANGED: &str = "session changed while the panel was open; reopen it to select";
+pub(crate) const CHANGED: &str = "session changed while the panel was open; reopen it to select";
 
 // ------------------------------------------------------------------ Ctrl-P
 
@@ -346,12 +357,22 @@ pub struct SignIn {
 
 impl SignIn {
     pub fn open(providers: Arc<dyn link::Providers>, provider: ProviderId) -> Self {
+        let notice = listed(&providers.list(), &provider)
+            .filter(|entry| entry.interactive_login)
+            .and_then(|entry| entry.login_notice.clone());
+        Self::with_notice(providers, provider, notice)
+    }
+
+    /// Setup has a fresher listing than the conversation's provider cache.
+    pub(crate) fn with_notice(
+        providers: Arc<dyn link::Providers>,
+        provider: ProviderId,
+        notice: Option<String>,
+    ) -> Self {
         let (url_tx, url_rx) = oneshot::channel();
         let (manual_tx, manual_rx) = oneshot::channel();
         SignIn {
-            notice: listed(&providers.list(), &provider)
-                .filter(|entry| entry.interactive_login)
-                .and_then(|entry| entry.login_notice.clone()),
+            notice,
             login: Some(crate::login(providers, provider.clone(), url_tx, manual_rx)),
             provider,
             url_rx: Some(url_rx),

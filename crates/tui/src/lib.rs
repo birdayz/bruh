@@ -50,6 +50,7 @@ mod scripts;
 mod secrets;
 pub mod selection;
 mod sessions;
+pub mod setup;
 mod skills;
 mod sys;
 mod tasks;
@@ -1045,7 +1046,10 @@ struct TerminalProviderPanel {
 
 impl TerminalProviderPanel {
     fn open(screen: &mut dyn Screen) -> Result<Self> {
-        let alt = AltScreen::enter(screen)?;
+        Self::on(AltScreen::enter(screen)?)
+    }
+
+    fn on(alt: AltScreen) -> Result<Self> {
         let term = Terminal::with_options(
             CrosstermBackend::new(std::io::stdout()),
             TerminalOptions {
@@ -1122,6 +1126,10 @@ pub struct Options {
     /// The host's providers: Ctrl-P's picker, the status bar's model metadata
     /// and sign-in. `None` offers none.
     pub providers: Option<Arc<dyn link::Providers>>,
+    /// Provider setup, for `:setup`. `None` when the host cannot.
+    pub setup: Option<Arc<dyn link::Setup>>,
+    /// What to say once the conversation is open.
+    pub greeting: Option<String>,
     /// The host's saved conversations, for Ctrl-S, `:sessions` and `:name`.
     /// `None` when it keeps none.
     pub sessions: Option<Arc<dyn link::Sessions>>,
@@ -1503,7 +1511,8 @@ impl Ui {
             turn_failed: None,
             conversation: view::Conversation::default(),
             picker: None,
-            message: None,
+            pending_setup: None,
+            message: opts.greeting.clone(),
             progress: None,
             switch_ui: None,
             command_completion: None,
@@ -1975,6 +1984,7 @@ impl Ui {
                 Action::Pwd | Action::Cd(_) => self.directory_message(&action),
                 Action::Pick
                 | Action::Sessions
+                | Action::Setup
                 | Action::Mcps
                 | Action::Secrets
                 | Action::Skills
@@ -2205,6 +2215,8 @@ impl Ui {
     /// Replace the projection; only a session switch changes editor or focus.
     fn recover(&mut self, mut recovery: link::Recovery, width: usize) -> Result<()> {
         if let Some(previous) = recovery.switch_from.take() {
+            self.pending_setup = None;
+            self.opts.greeting = None;
             let next_input = self
                 .inbox
                 .session_path()
@@ -2291,6 +2303,9 @@ impl Ui {
                 .and_then(|call| call.id.clone())
                 .filter(|id| !id.is_empty()),
         };
+        if self.status.provider != settings.provider {
+            self.opts.greeting = None;
+        }
         let same_model =
             self.status.provider == settings.provider && self.status.model == settings.model;
         let window = same_model.then_some(self.status.window).flatten();
@@ -2397,6 +2412,9 @@ impl Ui {
         self.cost = ended.cost.as_option().cloned().unwrap_or_default();
         self.status.set_cost(&self.cost);
         if failed && !interrupted {
+            if self.opts.greeting.take().is_some() {
+                self.emit_bruh(vec![view::error(setup::RETRY_HINT)]);
+            }
             self.sign_in_due = true;
         }
         Ok(())
@@ -2590,12 +2608,9 @@ fn login(
     use futures_util::StreamExt as _;
     use pb::__buffa::oneof::start_provider_login_response::Update;
 
-    let supported = supports_login(&providers.list(), &provider);
+    // The panel checked support against its listing. The host resolves the
+    // instance again; the conversation's cached provider list may predate it.
     Box::pin(async move {
-        anyhow::ensure!(
-            supported,
-            "This provider does not support interactive sign-in"
-        );
         // Cancelling the panel drops this future, and with it the host's
         // response stream. There is no background sign-in to rejoin.
         tokio::time::timeout(Duration::from_secs(310), async {
@@ -2677,6 +2692,44 @@ async fn sign_in(
     Ok(sign_in.outcome())
 }
 
+/// Set up a provider before there is a conversation, on a screen of its own.
+/// `None` when the human left it, or `exit` asked the terminal to end.
+pub async fn set_up(
+    mut setup: setup::Setup,
+    mut exit: Option<tokio::sync::watch::Receiver<Option<ExitRequest>>>,
+) -> Result<Option<setup::Done>> {
+    use overlays::{Overlay as _, Step};
+    enable_raw_mode()?;
+    let _raw = RawGuard;
+    let _bracketed = Bracketed::enable()?;
+    crossterm::execute!(std::io::stdout(), EnterAlternateScreen)?;
+    let mut panel = TerminalProviderPanel::on(AltScreen)?;
+    let mut keys = Keys::start();
+    loop {
+        panel.draw(|frame| setup.draw(frame))?;
+        if setup.asks() && !keys.drain() {
+            return Ok(None);
+        }
+        let step = tokio::select! {
+            step = setup.changed() => step,
+            _ = next_exit(&mut exit) => return Ok(None),
+            event = keys.read_event() => match event {
+                Some(Ok(event)) => setup.event(event, crossterm::terminal::size),
+                Some(Err(_)) | None => return Ok(None),
+            },
+        };
+        match step {
+            Step::Stay => {}
+            Step::Copy(url) => {
+                if panel.copy_url(&url).is_err() {
+                    setup.not_copied();
+                }
+            }
+            _ => return Ok(setup.done()),
+        }
+    }
+}
+
 /// What the picker offers for provider `name`, as `entry` (its listing, when
 /// the host has it) and the host's catalog say.
 async fn load_catalog(
@@ -2746,6 +2799,7 @@ pub(crate) const COLON_COMMANDS: &[&str] = &[
     "redraw",
     "secrets",
     "sessions",
+    "setup",
     "skills",
     "diagnostics",
     "outputs",
@@ -2774,6 +2828,8 @@ enum Action {
     Pick,
     /// Open the session resume picker.
     Sessions,
+    /// Set up a provider and select it.
+    Setup,
     Fork,
     Name(Option<String>),
     /// Let the current model name the session; queued like compaction.
@@ -2928,6 +2984,8 @@ struct Ui {
     /// Open while choosing a provider or model. Pure UI state: the agent knows
     /// nothing about it until something is picked.
     picker: Option<picker::Picker>,
+    /// An earlier provider can still be answering until this selection completes.
+    pending_setup: Option<(u64, String)>,
     /// Vim-like command feedback below the status bar. Cleared by the next key.
     message: Option<String>,
     /// The prefix and current candidate while repeated Tab presses cycle command
@@ -3557,6 +3615,63 @@ impl Ui {
         self.refit_with_keys(screen, keys).await
     }
 
+    async fn show_setup(&mut self, screen: &mut dyn Screen, keys: &mut Keys) -> Result<()> {
+        self.show_setup_with(screen, keys, TerminalProviderPanel::open)
+            .await
+    }
+
+    async fn show_setup_with<P: ProviderPanel>(
+        &mut self,
+        screen: &mut dyn Screen,
+        keys: &mut Keys,
+        open: impl FnOnce(&mut dyn Screen) -> Result<P>,
+    ) -> Result<()> {
+        use overlays::{Overlay as _, Step};
+        let (Some(host), Some(providers)) = (self.opts.setup.clone(), self.opts.providers.clone())
+        else {
+            self.message = Some("this host sets up no providers".into());
+            return Ok(());
+        };
+        let mut setup = setup::Setup::open(host, providers, None).selecting(self.inbox.clone());
+        {
+            let width = screen.width().max(1);
+            let mut panel = open(screen)?;
+            loop {
+                panel.draw(|frame| setup.draw(frame))?;
+                if setup.asks() && !keys.drain() {
+                    break;
+                }
+                let step = tokio::select! {
+                    step = setup.changed() => step,
+                    wake = self.panel_wake(keys, width) => match wake? {
+                        PanelWake::Terminal(Some(Ok(event))) => setup.event(event, crossterm::terminal::size),
+                        PanelWake::Terminal(Some(Err(_)) | None) => break,
+                        PanelWake::Turn => continue,
+                    },
+                };
+                match step {
+                    Step::Stay => {}
+                    Step::Copy(url) => {
+                        if panel.copy_url(&url).is_err() {
+                            setup.not_copied();
+                        }
+                    }
+                    Step::Setup { action, greeting } => {
+                        self.pending_setup = Some((action, greeting));
+                        self.message = Some("provider switch queued".into());
+                        break;
+                    }
+                    Step::Said(line) => {
+                        self.message = Some(line);
+                        break;
+                    }
+                    _ => break,
+                }
+            }
+        }
+        self.refit_with_keys(screen, keys).await
+    }
+
     async fn show_secret_requests(
         &mut self,
         screen: &mut dyn Screen,
@@ -4177,6 +4292,7 @@ impl Ui {
         match action {
             Action::Pick => self.pick(screen, keys).await,
             Action::Sessions => self.pick_session(screen, keys).await,
+            Action::Setup => self.show_setup(screen, keys).await,
             Action::Mcps => self.show_mcps(screen, keys).await,
             Action::Secrets => self.show_secrets(screen, keys).await,
             Action::Agents => self.show_agents(screen, keys).await,
@@ -4205,6 +4321,7 @@ impl Ui {
             ("mcp" | "mcps", None | Some("")) => Action::Mcps,
             ("secrets", None | Some("")) => Action::Secrets,
             ("sessions", None | Some("")) => Action::Sessions,
+            ("setup", None | Some("")) => Action::Setup,
             ("fork", None | Some("")) => Action::Fork,
             ("skills", None | Some("")) => Action::Skills,
             ("effort", None | Some("")) => Action::Effort(None),
@@ -4693,6 +4810,7 @@ impl Ui {
                     ))]);
                 }
             } else {
+                self.opts.greeting = None;
                 // Whatever is still live belongs above this line, not below it.
                 self.flush_streaming()?;
                 // This ends the round trip and the item batch is already
@@ -4719,6 +4837,9 @@ impl Ui {
             if self.seen.settings.as_ref() != Some(&next) {
                 self.seen.settings = Some(next.clone());
                 let (provider, model, effort) = next;
+                if provider != self.status.provider {
+                    self.opts.greeting = None;
+                }
                 self.status.provider = provider.clone();
                 self.status.model = model.clone();
                 self.status.effort = effort.clone().unwrap_or_else(|| "default".into());
@@ -4794,6 +4915,10 @@ impl Ui {
         ) else {
             return Ok(());
         };
+        let greeting = self
+            .pending_setup
+            .take_if(|(id, _)| finished.action.as_option().is_some_and(|a| a.id == *id))
+            .map(|(_, line)| line);
         self.progress = None;
         match result {
             Finished::Effort(effort) => {
@@ -4817,12 +4942,17 @@ impl Ui {
             }
             Finished::Selection(selection) => {
                 self.selected(selection);
-                self.message = Some(format!(
-                    "switched to {}/{} · effort {} — cache is cold",
-                    self.status.provider.label(),
-                    self.status.model,
-                    self.status.effort
-                ));
+                if let Some(line) = greeting {
+                    self.opts.greeting = Some(line.clone());
+                    self.message = Some(line);
+                } else {
+                    self.message = Some(format!(
+                        "switched to {}/{} · effort {} — cache is cold",
+                        self.status.provider.label(),
+                        self.status.model,
+                        self.status.effort
+                    ));
+                }
             }
             Finished::Directory(moved) => self.moved(moved),
             Finished::Name(name) => {
@@ -5382,7 +5512,11 @@ impl Ui {
     /// lines being appended take them in the same breath. See `shrink`.
     fn live_rows(&self, width: usize, budget: usize, floor: usize) -> (Vec<OutputRow>, (u16, u16)) {
         let budget = budget.max(BASE_LIVE);
-        let extra = budget - BASE_LIVE;
+        let greeting = self.opts.greeting.as_deref()
+            .filter(|line| self.message.as_deref() == Some(*line))
+            .map(|line| setup::greeting_rows(line, width))
+            .unwrap_or_default();
+        let extra = (budget - BASE_LIVE).saturating_sub(greeting.len().saturating_sub(1));
         // The open block gets the spare rows first, up to its own ceiling, and
         // never enough to leave the prompt and status bar without theirs.
         // Another agent on screen: its banner instead of the root's open
@@ -5532,7 +5666,8 @@ impl Ui {
 
         // Whatever is left, less the status and command/message lines, and never
         // less than the one row the caret has to sit on.
-        let room = budget.saturating_sub(rows.len() + 2).clamp(1, PROMPT_MAX);
+        let footer = 1 + greeting.len().max(1);
+        let room = budget.saturating_sub(rows.len() + footer).clamp(1, PROMPT_MAX);
         let (prompt, (col, row)) = view::prompt_rows_dim(
             self.input.text(),
             self.input.cursor(),
@@ -5545,7 +5680,7 @@ impl Ui {
         // the one-row minimum here made every draw after Shift-Enter claim one
         // more row, rebuild and clear the viewport, and visibly flicker on each
         // following keystroke until the region hit its maximum height.
-        let held = floor.saturating_sub(rows.len() + prompt.len() + 2);
+        let held = floor.saturating_sub(rows.len() + prompt.len() + footer);
         rows.extend(std::iter::repeat_n(OutputRow::default(), held));
         let caret = (col, rows.len() as u16 + row);
         rows.extend(prompt.into_iter().map(OutputRow::from));
@@ -5557,10 +5692,14 @@ impl Ui {
             .or(dictating.as_deref())
             .or(self.progress.as_deref())
             .or(self.message.as_deref());
-        rows.push(match self.connection_line().filter(|_| said.is_none()) {
-            Some(line) => line.into(),
-            None => view::command_line(None, said).into(),
-        });
+        if !greeting.is_empty() && said == self.opts.greeting.as_deref() {
+            rows.extend(greeting.into_iter().take(budget.saturating_sub(rows.len())).map(OutputRow::from));
+        } else {
+            rows.push(match self.connection_line().filter(|_| said.is_none()) {
+                Some(line) => line.into(),
+                None => view::command_line(None, said).into(),
+            });
+        }
         (rows, caret)
     }
 
@@ -5962,7 +6101,7 @@ mod tests {
     pub(crate) use local_providers::LocalProviders;
     mod local_sessions;
     pub(crate) use local_sessions::LocalSessions;
-    mod provider_dispatch;
+    pub(crate) mod provider_dispatch;
     mod restored_history;
     mod terminal_loss;
     mod terminal_rules;
@@ -6262,6 +6401,7 @@ mod tests {
             turn_failed: None,
             conversation: view::Conversation::default(),
             picker: None,
+            pending_setup: None,
             tasks: Arc::new(link::NoTasks::default()),
             task_rx: tokio::sync::mpsc::unbounded_channel().1,
             tools: (0, 0),
@@ -6300,6 +6440,8 @@ mod tests {
                 browser_profile: None,
                 browser: None,
                 providers: None,
+                setup: None,
+                greeting: None,
                 sessions: None,
                 save_selection: None,
                 show_reasoning,
@@ -9066,6 +9208,8 @@ mod tests {
         ui.input.left();
         let a_cursor = ui.input.cursor();
         ui.message = Some("old session feedback".into());
+        ui.opts.greeting = Some("A is ready".into());
+        ui.pending_setup = Some((1, "A selected".into()));
         ui.previous_dir = Some("/old/previous".into());
 
         let switch = |previous| {
@@ -9080,6 +9224,8 @@ mod tests {
         assert!(ui.input.is_empty());
         assert!(ui.message.is_none());
         assert!(ui.previous_dir.is_none());
+        assert!(ui.opts.greeting.is_none());
+        assert!(ui.pending_setup.is_none(), "B can reuse action ID 1");
         ui.input.history_prev();
         assert!(ui.input.is_empty(), "A's editor history leaked into B");
         ui.input.insert_str("submitted in B");

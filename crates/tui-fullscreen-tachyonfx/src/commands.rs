@@ -13,6 +13,7 @@ pub enum Panel {
     Outputs,
     Diagnostics,
     Secrets,
+    Setup,
     Help,
 }
 
@@ -63,6 +64,7 @@ pub fn parse(line: &str) -> Command {
         "outputs" if bare => Command::Open(Panel::Outputs),
         "diagnostics" if bare => Command::Open(Panel::Diagnostics),
         "secrets" if bare => Command::Open(Panel::Secrets),
+        "setup" if bare => Command::Open(Panel::Setup),
         "tasks" if bare => Command::Open(Panel::Tasks),
         "agents" if bare => Command::Open(Panel::Agents),
         "agent" if !bare => Command::View(args.to_string()),
@@ -205,7 +207,8 @@ mod tests {
         assert!(matches!(parse(":live"), Command::Say(s) if s.contains("E492")));
         assert!(completions("liv", &[]).is_empty());
         assert!(matches!(parse(":nope"), Command::Say(s) if s.contains("E492")));
-        assert_eq!(completions("se", &[]), vec!["secrets", "sessions"]);
+        assert_eq!(completions("se", &[]), vec!["secrets", "sessions", "setup"]);
+        assert_eq!(parse(":setup"), Command::Open(Panel::Setup));
         assert_eq!(parse(":secrets"), Command::Open(Panel::Secrets));
     }
 

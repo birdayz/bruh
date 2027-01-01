@@ -195,6 +195,7 @@ fn handles_of(host: &Arc<Host>) -> Handles {
         commands: host.clone(),
         tasks: host.clone(),
         providers: None,
+        setup: None,
         sessions: Some(host.clone()),
         browser_profile: None,
         agents: None,

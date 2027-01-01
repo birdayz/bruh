@@ -100,6 +100,8 @@ Options:
       --no-session        Do not write a session file
       --think             Show reasoning summaries
       --plain             Stream to stdout instead of the terminal UI
+      --setup             Set up a provider before starting a conversation
+                          (interactive only; in a conversation use :setup)
       --inline            Use native terminal scrollback
       --fullscreen        Use the alternate screen (default; TERM=dumb stays inline)
       --prompt-stdin      Read one UTF-8 prompt from stdin through EOF, not argv
@@ -172,6 +174,7 @@ Keys (interactive):
                         cannot report shift-enter)
   enter, mid-turn       queue the message behind the one running
   ctrl-p                provider/model/effort picker
+  :setup                set up a provider or change its credentials
   ctrl-f                fork the current session and open the fork
   ctrl-o                a script's whole trace: source, every call with its
                         arguments and result, logs, returned value (:scripts)
@@ -264,6 +267,7 @@ impl Storage {
 #[derive(Clone)]
 struct Opts {
     attach: bool,
+    setup: bool,
     socket: Option<PathBuf>,
     http: bool,
     listen: Option<std::net::SocketAddr>,
@@ -321,6 +325,7 @@ fn parse() -> Result<Opts> {
 fn parse_args(args: impl IntoIterator<Item = String>) -> Result<(Opts, bool)> {
     let mut o = Opts {
         attach: false,
+        setup: false,
         socket: None,
         http: false,
         listen: None,
@@ -413,6 +418,7 @@ fn parse_args(args: impl IntoIterator<Item = String>) -> Result<(Opts, bool)> {
             }
             "--cwd" => o.server_cwd = Some(next("--cwd")?.into()),
             "--attach" => o.attach = true,
+            "--setup" => o.setup = true,
             "--socket" => o.socket = Some(next("--socket")?.into()),
             "--web" | "--http" => o.http = true,
             "--allow-host" => o.allow_hosts.push(next("--allow-host")?),
@@ -580,6 +586,14 @@ fn parse_args(args: impl IntoIterator<Item = String>) -> Result<(Opts, bool)> {
     if o.no_resume && !matches!(o.command, Some(Command::Web | Command::Daemon)) {
         bail!("--no-resume requires `daemon` or `web`");
     }
+    if o.setup && (o.command.is_some() || o.prompt.is_some() || prompt_stdin || o.plain) {
+        bail!("--setup runs the terminal UI, with no command or prompt");
+    }
+    if o.setup && o.resume.is_some() {
+        bail!(
+            "run --setup separately, then use --resume; keep the same --attach and --socket options"
+        );
+    }
     if o.attach && (o.command.is_some() || o.prompt.is_some() || o.plain) {
         bail!("--attach runs the terminal UI, with no command or prompt");
     }
@@ -629,7 +643,7 @@ fn auto_attach_args(args: impl IntoIterator<Item = String>) -> bool {
                 }
             }
             "--think" | "--no-context-files" | "--no-skills" | "--project-skills"
-            | "--no-browser" | "--no-desktop" | "--inline" | "--fullscreen" => {}
+            | "--no-browser" | "--no-desktop" | "--inline" | "--fullscreen" | "--setup" => {}
             _ => return false,
         }
     }
@@ -645,6 +659,7 @@ mod auto_attach_tests {
         let args = |values: &[&str]| values.iter().map(|s| s.to_string()).collect::<Vec<_>>();
         assert!(auto_attach_args(args(&[])));
         assert!(auto_attach_args(args(&["--inline"])));
+        assert!(auto_attach_args(args(&["--setup", "--socket", "d.sock"])));
         assert!(auto_attach_args(args(&[
             "--fullscreen",
             "--resume",
@@ -693,7 +708,24 @@ fn ensure_ready(
 ) -> Result<()> {
     provider
         .ready()
-        .map_err(|error| anyhow::anyhow!("{error:#}\n\n{}", process.providers.key_help(config)))
+        .map_err(|error| with_key_help(process, config, error))
+}
+
+fn with_key_help(
+    process: &ProcessPlugins,
+    config: &bruh_config::Config,
+    error: anyhow::Error,
+) -> anyhow::Error {
+    anyhow::anyhow!("{error:#}\n\n{}", process.providers.key_help(config))
+}
+
+/// The same for a terminal whose provider could not start.
+fn with_setup_help(process: &ProcessPlugins, error: anyhow::Error) -> anyhow::Error {
+    if !error.is::<attach::NotReady>() {
+        return error;
+    }
+    let config = bruh_config::load(&bruh_config::default_path()).unwrap_or_default();
+    with_key_help(process, &config, error)
 }
 
 /// Construct each startup instance from the settings owned by its provider.
@@ -1521,6 +1553,7 @@ async fn app(extensions: Extensions) -> Result<()> {
         && !opts.plain
         && std::io::stdin().is_terminal()
         && std::io::stdout().is_terminal();
+    anyhow::ensure!(!opts.setup || interactive, "--setup needs a terminal");
     let socket = opts
         .socket
         .clone()
@@ -1646,7 +1679,8 @@ async fn app(extensions: Extensions) -> Result<()> {
                 daemon_socket,
             },
         )
-        .await;
+        .await
+        .map_err(|error| with_setup_help(&process, error));
     }
     let continue_resume = !opts.no_session
         && opts.resume.as_ref().is_some_and(|resume| {

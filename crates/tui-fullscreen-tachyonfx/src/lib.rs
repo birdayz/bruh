@@ -290,6 +290,7 @@ struct Handles {
     commands: std::sync::Arc<dyn link::CommandSource>,
     tasks: std::sync::Arc<dyn link::TaskView>,
     providers: Option<std::sync::Arc<dyn link::Providers>>,
+    setup: Option<std::sync::Arc<dyn link::Setup>>,
     sessions: Option<std::sync::Arc<dyn link::Sessions>>,
     browser_profile: Option<std::sync::Arc<dyn bruh_tui::BrowserProfile>>,
     agents: Option<link::Agents>,
@@ -407,6 +408,13 @@ impl Handles {
             Panel::Secrets => match self.secrets.clone().and_then(o::Secrets::open) {
                 Some(secrets) => Box::new(secrets),
                 None => return app.message = Some("no password manager is configured".into()),
+            },
+            Panel::Setup => match (self.setup.clone(), self.providers.clone()) {
+                (Some(host), Some(providers)) => Box::new(
+                    bruh_tui::setup::Setup::open(host, providers, None)
+                        .selecting(self.inbox.clone()),
+                ),
+                _ => return app.message = Some("this host sets up no providers".into()),
             },
             Panel::Help => Box::new(o::Help::open(commands::help(&app.beside.commands))),
         };
@@ -536,6 +544,24 @@ pub fn early_frame(colours: Colours) -> Result<Screen> {
     Ok(Screen { terminal, guard })
 }
 
+/// Enter can reach the reader before the resize event. The card sees its own
+/// dimensions; check the terminal that its last frame was drawn into.
+fn terminal_event(
+    app: &mut App,
+    event: crossterm::event::Event,
+    area: ratatui::layout::Rect,
+    size: impl FnOnce() -> std::io::Result<(u16, u16)>,
+) -> Action {
+    if let Some(host) = &mut app.overlay
+        && let crossterm::event::Event::Key(key) = &event
+        && key.code == crossterm::event::KeyCode::Enter
+        && size().ok() != Some((area.width, area.height))
+    {
+        host.panel.resized();
+    }
+    app.event(event)
+}
+
 /// One frame, synchronized: the terminal shows it whole or not yet.
 fn paint(terminal: &mut Term, app: &mut App) -> Result<()> {
     queue_sync(terminal, true)?;
@@ -613,6 +639,8 @@ async fn run(
         app.title = shown.name.filter(|name| !name.is_empty());
         app.title_revision = shown.revision;
     }
+    app.setup_greeting = opts.greeting.clone();
+    app.message = opts.greeting.take();
     app.load(&items, human_turns);
     app.replace_panel(panel.borrow_and_update().clone());
     drop(items);
@@ -625,6 +653,7 @@ async fn run(
         commands: start_commands,
         tasks: start_tasks,
         providers: opts.providers.clone(),
+        setup: opts.setup.clone(),
         sessions: opts.sessions.clone(),
         browser_profile: opts.browser_profile.take(),
         agents: opts.agents.clone(),
@@ -725,6 +754,12 @@ async fn run(
             handles.paint(&mut terminal, &mut app)?;
             painted = Instant::now();
         }
+        // A tick can reveal the installer after a resize. Discard input queued
+        // before that disclosure, even when it wasn't the panel that woke us.
+        if app.overlay.as_mut().is_some_and(|host| host.panel.asks()) {
+            keys.drain();
+            app.dirty = true;
+        }
         inbox.frame_boundary();
         // When to wake with nothing else happening: never, when idle.
         let wake = if app.dirty || app.animating() {
@@ -747,7 +782,7 @@ async fn run(
             event = keys.read_event() => match event {
                 Some(Ok(event)) => {
                     input = true;
-                    action = app.event(event);
+                    action = terminal_event(&mut app, event, terminal.get_frame().area(), crossterm::terminal::size);
                 }
                 // The terminal is gone: nobody asked to stop, so an owned
                 // turn is left for whoever continues the journal.
