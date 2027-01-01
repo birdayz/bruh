@@ -119,6 +119,14 @@ pub trait McpServers: Send + Sync {
 #[async_trait]
 pub trait ProviderSetup: Send + Sync {
     async fn list(&self) -> proto::bruh::web::v1::GetProviderSetupResponse;
+    /// Check the provider's prerequisites; install only when explicitly asked.
+    async fn prepare(
+        &self,
+        _provider: ProviderId,
+        _install: bool,
+    ) -> Result<Vec<proto::bruh::web::v1::SetupRequirement>> {
+        anyhow::bail!("this host cannot prepare a provider")
+    }
     /// What a person can correct is a `SetupProblem`, and nothing is saved. An
     /// error is a request that makes no sense or a host that failed, after
     /// saving if it says so. Neither holds the key.

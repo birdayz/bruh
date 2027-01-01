@@ -58,6 +58,7 @@ struct Settings {
 }
 
 struct Kinds {
+    calls: Arc<std::sync::Mutex<Vec<bool>>>,
     /// What `den` uses when nobody says otherwise.
     den: &'static str,
 }
@@ -99,11 +100,50 @@ impl NativePlugin for Kinds {
         });
         let declared = ProviderSetup::new("Home", "", Pay::Key).key("token", "PATH", "");
         host.register_provider(home.with_setup(declared).with_default_instance())?;
-        host.register_provider(ProviderKind::new("plain", build("plain")).with_default_instance())
+        let calls = self.calls.clone();
+        let plain = ProviderKind::new("plain", build("plain"))
+            .with_default_instance()
+            .with_setup(key(ProviderSetup::default()))
+            .with_requirements(move |settings, install| {
+                let mut calls = calls.lock().unwrap();
+                calls.push(install);
+                let attempt = calls.len();
+                async move {
+                    if settings.url.as_deref() == Some("slow") {
+                        return std::future::pending().await;
+                    }
+                    let secret = settings.token.unwrap_or_default();
+                    if settings.url.as_deref() == Some("broken") {
+                        bail!("invalid {secret}");
+                    }
+                    let met = install && attempt > 3;
+                    Ok(vec![
+                        pb::SetupRequirement {
+                            text: "Platform".into(),
+                            met: true,
+                            ..Default::default()
+                        },
+                        pb::SetupRequirement {
+                            text: format!("Local tool {secret}"),
+                            met,
+                            installable: !met,
+                            action: format!("Download {secret}"),
+                            error: if install && !met {
+                                format!("failed {secret}")
+                            } else {
+                                String::new()
+                            },
+                            ..Default::default()
+                        },
+                    ])
+                }
+            });
+        host.register_provider(plain)
     }
 }
 
 struct Fixture {
+    calls: Arc<std::sync::Mutex<Vec<bool>>>,
     dir: tempfile::TempDir,
     setup: Setup,
     live: LiveProviders,
@@ -125,7 +165,13 @@ impl Fixture {
         }
         let mut extensions = Extensions::default();
         let den = Box::leak(den.to_string().into_boxed_str());
-        extensions.register_plugin(Kinds { den }).unwrap();
+        let calls = Arc::default();
+        extensions
+            .register_plugin(Kinds {
+                den,
+                calls: Arc::clone(&calls),
+            })
+            .unwrap();
         let mut process = extensions.initialize().unwrap();
         // Never probe the developer’s configured or default loopback server.
         process
@@ -142,6 +188,7 @@ impl Fixture {
             .unwrap();
         let following = live.clone().follow(hub.handle(), |_| {});
         Self {
+            calls,
             setup: Setup::new(live.clone(), hub.handle(), paths),
             live,
             hub,
@@ -253,6 +300,56 @@ fn rows(list: &pb::GetProviderSetupResponse) -> Vec<(&str, &str, &str)> {
         .filter(|row| fixture.contains(&row.id.as_option().unwrap().r#type.as_str()))
         .map(|row| (row.heading.as_str(), row.label.as_str(), row.found.as_str()))
         .collect()
+}
+
+#[tokio::test]
+async fn checking_requirements_installs_nothing_and_a_dropped_install_releases_the_host() {
+    let config = "version: 1\nproviders:\n  plain:\n    default: {}\n    other: {url: slow}\n    broken: {url: broken, token: sentinel}\n";
+    let keys = r#"{"version": 1, "keys": {"plain/default": "sentinel"}}"#;
+    let fixture = Fixture::new(config, keys, NOWHERE).await;
+    let list = fixture.setup.list().await;
+    assert!(
+        list.providers
+            .iter()
+            .any(|row| row.label == "plain" && row.requirements)
+    );
+    assert!(
+        list.providers
+            .iter()
+            .any(|row| row.label == "Shop" && !row.requirements)
+    );
+    assert!(fixture.calls.lock().unwrap().is_empty());
+    let id = ProviderId::default_instance("plain");
+    let check = fixture.setup.prepare(id.clone(), false).await.unwrap();
+    assert_eq!(*fixture.calls.lock().unwrap(), [false]);
+    assert!(check[0].met && !check[1].met && check[1].installable);
+    {
+        let slow = fixture
+            .setup
+            .prepare(ProviderId::new("plain", "other"), true);
+        tokio::pin!(slow);
+        assert!(futures_util::poll!(&mut slow).is_pending());
+        assert!(fixture.setup.prepare(id.clone(), true).await.is_err());
+    }
+    let failed = fixture.setup.prepare(id.clone(), true).await.unwrap();
+    assert_eq!(failed[1].error, "failed •••");
+    assert!(!format!("{failed:?}").contains("sentinel"));
+    let installed = fixture.setup.prepare(id, true).await.unwrap();
+    assert!(installed[1].met);
+    assert_eq!(*fixture.calls.lock().unwrap(), [false, true, true, true]);
+    let error = fixture
+        .setup
+        .prepare(ProviderId::new("plain", "broken"), false)
+        .await
+        .unwrap_err();
+    assert_eq!(error.to_string(), "invalid •••");
+    assert!(
+        fixture
+            .setup
+            .prepare(ProviderId::default_instance("shop"), true)
+            .await
+            .is_err()
+    );
 }
 
 #[tokio::test]
@@ -744,7 +841,12 @@ async fn another_host_reports_a_pending_move_and_keeps_the_previous_pair() {
     let path = fixture.dir.path().join("config.yaml");
     let config = bruh_config::load(&path).unwrap();
     let mut extensions = Extensions::default();
-    extensions.register_plugin(Kinds { den: NOWHERE }).unwrap();
+    extensions
+        .register_plugin(Kinds {
+            den: NOWHERE,
+            calls: Arc::default(),
+        })
+        .unwrap();
     let mut process = extensions.initialize().unwrap();
     process
         .providers
@@ -801,6 +903,15 @@ async fn another_host_reports_a_pending_move_and_keeps_the_previous_pair() {
         .unwrap();
     assert!(!row.ready && !row.takes_key && row.address.is_none());
     assert_eq!(row.problem, RESTART);
+    assert!(!row.requirements);
+    assert_eq!(
+        other_setup
+            .prepare(id.clone(), true)
+            .await
+            .unwrap_err()
+            .to_string(),
+        RESTART
+    );
     assert!(probed.try_recv().is_err());
     let files = fixture.files();
     for unchecked in [false, true] {

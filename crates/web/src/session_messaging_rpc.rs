@@ -284,6 +284,14 @@ impl crate::connect::bruh::web::v1::BruhService for Endpoint {
         Err(denied())
     }
 
+    async fn prepare_provider_setup(
+        &self,
+        _: RequestContext,
+        _: ServiceRequest<'_, pb::PrepareProviderSetupRequest>,
+    ) -> ServiceResult<connectrpc::ServiceStream<pb::PrepareProviderSetupResponse>> {
+        Err(denied())
+    }
+
     async fn start_provider_login(
         &self,
         _: RequestContext,

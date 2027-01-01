@@ -44,7 +44,7 @@ use tokio::io::{AsyncBufReadExt, BufReader};
 use configuration::plugins::ProcessPlugins;
 pub use configuration::plugins::session::SessionPluginContext;
 pub use configuration::plugins::{Extensions, NativePlugin, ProcessPluginHost};
-pub use configuration::providers::{LoginFlow, Pay, ProviderKind, ProviderSetup};
+pub use configuration::providers::{LoginFlow, Pay, ProviderKind, ProviderSetup, SetupRequirement};
 
 /// `bruh --version`: the crate version, and the commit a release build was
 /// made from (`BRUH_BUILD_COMMIT`, set by the release workflow).

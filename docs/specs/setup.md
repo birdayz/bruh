@@ -6,8 +6,8 @@ owns the flow; the inline terminal, the full-screen terminal and the browser onl
 draw it.
 
 Status: the host's side is **implemented**: the list, the check, what is written
-and the [protocol](#protocol), all without requirements. The frontends and
-requirements are **intended**, except where a sentence says it describes what
+and the [protocol](#protocol), including requirements. The frontends
+are **intended**, except where a sentence says it describes what
 exists today. [Later](#later) is not part of the first version.
 
 ## When it opens
@@ -21,7 +21,11 @@ and whether anyone chose it (`--provider`, the saved `selection`, the journal
 being resumed) or it is only the built-in default. The frontend opens setup
 instead of failing, on that instance if it was chosen, otherwise on the list.
 After a save it sends the same `CreateConversation` once more. A start with a
-ready provider makes no extra call and asks nothing.
+ready provider makes no extra call and asks nothing. When resuming into a new
+journal, the host checks the saved provider before it makes the copy, so
+cancelling leaves no destination and a retry can use the same path. A new copy
+needs an unused journal and settings path: it cannot take over an existing
+settings file or share the source's.
 
 An instance that supports interactive sign-in and was chosen still opens its
 conversation before it is ready, as today
@@ -121,10 +125,10 @@ is a value:
   for it, and the default. If the address in use is a loopback address, the host
   looks for the server when the list opens: one `GET <address>/models` without
   any credential, for at most 500 ms;
-- requirements: a function that checks them one after the other, running local
-  programs if it must, and one that installs what bruh may install. They report
-  lines and a reason and never print. Checking runs when the provider is chosen,
-  not when the list is drawn.
+- requirements: `ProviderKind::with_requirements` checks them in order, running
+  local programs if it must. On an explicit install request it may also install
+  the first missing one. It reports lines and a reason and never prints.
+  Checking runs when the provider is chosen, not when the list is drawn.
 
 Sign-in is not declared again: it is offered when the kind has an interactive
 login, with that login's notice. A kind without a declaration still appears, under
@@ -170,8 +174,8 @@ then the watcher keeps that instance's previous settings together. Changes by
 hand, moves made by another host and incomplete moves require a restart: a
 watcher cannot know whether a replacement key is still coming. The host reports
 this and setup shows the instance as unavailable with a restart message, not
-an editable address or a one-click choice. Setup neither probes it nor accepts
-a save, even unchecked. Other instances still reload. Removal still removes an
+an editable address or a one-click choice. Setup neither probes it nor runs
+requirements or accepts a save, even unchecked. Other instances still reload. Removal still removes an
 instance; adding it back at another address cannot reuse the old cached key.
 
 Startup reads without creating a lock file. It rechecks the
@@ -281,14 +285,13 @@ and say on standard error that none is set up.
 
 ## Protocol
 
-Three calls on `BruhService`, and two additions. `PrepareProviderSetup` and
-`requirements` are not implemented:
+Three calls on `BruhService`, and two additions:
 
 ```proto
 // What can be set up, in the order to offer it. Looks for local servers.
 rpc GetProviderSetup(GetProviderSetupRequest) returns (GetProviderSetupResponse);
 // Check a provider's requirements, or install the first missing one that bruh may
-// install: the lines as they change, until the call ends. Cancelling stops it.
+// install. Progress first, then the checklist. Cancelling stops it.
 rpc PrepareProviderSetup(PrepareProviderSetupRequest) returns (stream PrepareProviderSetupResponse);
 // Check one provider, then save it. Cancelling before the save writes nothing.
 rpc SaveProviderSetup(SaveProviderSetupRequest) returns (SaveProviderSetupResponse);
