@@ -469,28 +469,13 @@ fn a_frame_shows_the_transcript_the_composer_and_the_status_bar() {
     app.mouse(click(MouseEventKind::Up(MouseButton::Left)));
 }
 
-#[tokio::test]
-async fn only_local_copy_success_gets_a_toast_even_when_quit_is_queued() {
+#[test]
+fn only_local_copy_success_gets_a_toast() {
     use crate::clipboard::Outcome;
-    use crossterm::event::{KeyCode, KeyEvent};
-
     let mut app = app();
-    app.load(&[assistant("abc")], 0);
-    app.event(key(KeyCode::Tab));
-    let Action::Copy(text) = app.event(key(KeyCode::Char('y'))) else {
-        panic!("expected copy");
-    };
+    let text = String::from("abc");
     drop(crate::start_copy(&mut app, text.clone()));
-    let mut pending: Option<crate::PendingCopy> = Some(Box::pin(async {
-        tokio::task::yield_now().await;
-        Outcome::Copied("copied 3 chars".into())
-    }));
-    assert_eq!(
-        app.key(KeyEvent::new(KeyCode::Char('d'), KeyModifiers::CONTROL)),
-        Action::Quit
-    );
-    crate::finish_copy(&mut app, &mut pending).await;
-    assert!(pending.is_none());
+    crate::copy_finished(&mut app, Outcome::Copied("copied 3 chars".into()));
     assert_eq!(app.toast.as_ref().unwrap().0, "copied 3 chars");
 
     drop(crate::start_copy(&mut app, text.clone()));

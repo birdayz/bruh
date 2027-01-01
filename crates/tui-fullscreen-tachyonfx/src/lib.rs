@@ -930,6 +930,7 @@ async fn run(
             }
             Action::BrowserProfile(source) => handles.browser_profile(&mut app, source),
             Action::Browser => {
+                finish_copy(&mut app, &mut copying).await;
                 let Some(view) = opts.browser.clone().map(|view| view.pin()) else {
                     app.message = Some("this session has no browser to show".into());
                     continue;
@@ -938,7 +939,6 @@ async fn run(
                     app.message = Some("this session has no browser to show".into());
                     continue;
                 }
-                finish_copy(&mut app, &mut copying).await;
                 browser_graphics.negotiate(&mut keys.reader).await;
                 let mut departure = BrowserDeparture::Back;
                 let shown = app.viewed().unwrap_or("root").to_owned();

@@ -101,6 +101,50 @@ fn fullscreen_keeps_what_is_typed_before_the_first_frame() {
     });
 }
 
+// Use a PATH-local Wayland helper, never the desktop's clipboard.
+#[cfg(target_os = "linux")]
+#[test]
+fn fullscreen_finishes_a_queued_copy_before_quit_or_browser_handoff() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = Session::directory();
+    std::fs::create_dir_all(&dir).unwrap();
+    let helper = dir.join("wl-copy");
+    std::fs::write(&helper, "#!/bin/sh\nsleep 0.15\ncat > \"$HOME/copied\"\n").unwrap();
+    std::fs::set_permissions(&helper, std::fs::Permissions::from_mode(0o700)).unwrap();
+    let path = format!("PATH={}:/usr/bin:/bin", dir.display());
+    for browser in [false, true] {
+        let mut pty = Session::new(&says("answer"))
+            .wrapped(&[
+                "env",
+                "-u",
+                "SSH_TTY",
+                "-u",
+                "SSH_CLIENT",
+                "-u",
+                "SSH_CONNECTION",
+                "WAYLAND_DISPLAY=test",
+                &path,
+            ])
+            .start_fullscreen();
+        pty.type_text("question");
+        pty.send(key::ENTER);
+        pty.until_volatile_within(WAIT, |vt| vt.screen().contains("1 step"));
+        // Tab g y copies the first block, just before the next queued key.
+        if browser {
+            pty.send(b"\tgy\x0e");
+            pty.until_volatile_within(WAIT, |vt| {
+                vt.screen().contains("Ctrl-N") || vt.screen().contains("no browser to show")
+            });
+        } else {
+            pty.send(b"\tgy\x04");
+            pty.wait_for_exit(WAIT);
+        }
+        let copied = dir.join("copied");
+        assert_eq!(std::fs::read_to_string(&copied).unwrap(), "question");
+        std::fs::remove_file(copied).unwrap();
+    }
+}
+
 #[test]
 fn fullscreen_names_the_window_after_the_session_and_gives_it_back() {
     let mut pty = Session::new(&says("ok")).session().start_fullscreen();

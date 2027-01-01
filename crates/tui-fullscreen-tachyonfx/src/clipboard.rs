@@ -52,19 +52,22 @@ async fn send(helper: Option<Command>, text: &str, mut out: impl Write) -> Outco
 }
 
 async fn local(mut command: Command, text: &str) -> io::Result<()> {
-    let mut child = command
+    let mut child = bruh_core::process::isolate(&mut command)
         .stdin(Stdio::piped())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
-        .kill_on_drop(true)
         .spawn()?;
+    let group = bruh_core::process::Group::adopt(child.id());
     child
         .stdin
         .take()
         .unwrap()
         .write_all(text.as_bytes())
         .await?;
-    if child.wait().await?.success() {
+    let status = child.wait().await?;
+    // Clipboard owners such as wl-copy deliberately outlive their launcher.
+    group.release();
+    if status.success() {
         Ok(())
     } else {
         Err(io::Error::other("clipboard helper failed"))
