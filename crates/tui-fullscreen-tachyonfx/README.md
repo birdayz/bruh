@@ -174,7 +174,7 @@ Dropping it restores the terminal even if startup fails.
 |-|-|
 | wheel, PgUp/PgDn, Shift/Ctrl-↑↓ | scroll (a wheel notch eases over frames; a high-resolution wheel scrolls a row per event) |
 | Ctrl-Home / Ctrl-End | top / follow the end |
-| drag | select (auto-scrolls past an edge), copied on release (OSC 52) |
+| drag | select (auto-scrolls past an edge), copied on release (local clipboard, or an OSC 52 request over SSH or if unavailable) |
 | double / triple click | word / whole logical line |
 | right click | extend the selection (Shift-click where the terminal reports it) |
 | `⧉ copy` on a code block, `⧉` on a hovered block | copy that code block / the whole block |

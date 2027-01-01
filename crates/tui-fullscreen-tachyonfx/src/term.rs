@@ -1,5 +1,5 @@
 //! The terminal itself: raw mode, the alternate screen, mouse and paste
-//! reporting, the clipboard, what colours it shows, panics while it is
+//! reporting, what colours it shows, panics while it is
 //! ours, and writing the transcript to the normal screen once the alternate
 //! one is gone.
 
@@ -282,15 +282,6 @@ impl Drop for Guard {
             report_panics();
         }
     }
-}
-
-/// Put `text` on the system clipboard (OSC 52).
-pub fn copy(text: &str) {
-    let mut out = std::io::stdout();
-    let _ = execute!(
-        out,
-        crossterm::clipboard::CopyToClipboard::to_clipboard_from(text.as_bytes())
-    );
 }
 
 fn colour(colour: Color) -> Option<CColor> {

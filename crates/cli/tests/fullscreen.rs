@@ -101,6 +101,82 @@ fn fullscreen_keeps_what_is_typed_before_the_first_frame() {
     });
 }
 
+// Use a PATH-local Wayland helper, never the desktop's clipboard.
+#[cfg(target_os = "linux")]
+#[test]
+fn fullscreen_reports_copy_and_finishes_it_before_quit_or_browser_handoff() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = Session::directory();
+    std::fs::create_dir_all(&dir).unwrap();
+    let helper = dir.join("wl-copy");
+    std::fs::write(
+        &helper,
+        "#!/bin/sh\nsleep 0.15\ncat > \"$HOME/copied\"\ntest ! -f \"$HOME/fail\"\n",
+    )
+    .unwrap();
+    std::fs::set_permissions(&helper, std::fs::Permissions::from_mode(0o700)).unwrap();
+    let path = format!("PATH={}:/usr/bin:/bin", dir.display());
+    let start = |remote| {
+        let mut pty = Session::new(&says("answer"))
+            .wrapped(&[
+                "env",
+                "-u",
+                "SSH_TTY",
+                "-u",
+                "SSH_CLIENT",
+                "-u",
+                "SSH_CONNECTION",
+                "WAYLAND_DISPLAY=test",
+                "BRUH_FIREFOX=/bin/false",
+                &path,
+                if remote {
+                    "SSH_TTY=/dev/pts/1"
+                } else {
+                    "DISPLAY=:0"
+                },
+            ])
+            .start_fullscreen();
+        pty.type_text("question");
+        pty.send(key::ENTER);
+        pty.until_volatile_within(WAIT, |vt| vt.screen().contains("1 step"));
+        pty
+    };
+    let copied = dir.join("copied");
+    let verify = || {
+        assert_eq!(std::fs::read_to_string(&copied).unwrap(), "question");
+        std::fs::remove_file(&copied).unwrap();
+    };
+    // Tab g y copies the first block.
+    let mut pty = start(false);
+    pty.send(b"\tgy");
+    pty.until_volatile_within(WAIT, |vt| vt.screen().contains("copied 8 chars"));
+    verify();
+    pty.send(b"y\x04");
+    pty.wait_for_exit(WAIT);
+    verify();
+
+    // Require the frontend, not just the helper, to complete before the
+    // browser takes over: a failed helper must trigger the OSC 52 fallback.
+    std::fs::write(dir.join("fail"), "").unwrap();
+    let mut pty = start(false);
+    pty.send(b"\tgy\x0e");
+    pty.until_volatile_within(WAIT, |vt| vt.screen().contains("Esc/Ctrl-N"));
+    verify();
+    let output = pty.written();
+    let request = output
+        .find("\x1b]52;c;cXVlc3Rpb24")
+        .expect("OSC 52 question");
+    let probe = output.find("\x1b_Gi=31").expect("graphics query");
+    assert!(request < probe);
+    drop(pty);
+
+    let mut pty = start(true);
+    pty.send(b"\tgy");
+    pty.until_volatile_within(WAIT, |vt| vt.screen().contains("copy requested (OSC 52)"));
+    assert!(!pty.vt.screen().contains("copied 8 chars"));
+    assert!(!copied.exists());
+}
+
 #[test]
 fn fullscreen_names_the_window_after_the_session_and_gives_it_back() {
     let mut pty = Session::new(&says("ok")).session().start_fullscreen();

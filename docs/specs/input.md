@@ -61,6 +61,16 @@ prompt out of their own persistent command lines as well. This is not a
 secrecy or signal-isolation boundary: normal model delivery and journaling still
 apply where enabled, and a process that can signal bruh can still stop it.
 
+## Full-screen clipboard output
+
+Full-screen copy sends text to a local helper on its standard input:
+`wl-copy` on Wayland, `xclip` on X11, `pbcopy` on macOS. A successful exit after
+writing all the text counts as copied. Over SSH, without a helper, or if it
+fails or times out, the terminal gets an OSC 52 request instead. The terminal
+need not honour it: the status line reports a request, never a successful copy.
+A failed terminal write is an error. Clipboard helpers never run on an agent's
+attached computer.
+
 ## Terminal clipboard input
 
 Bracketed paste inserts one editable draft; embedded line breaks never submit.

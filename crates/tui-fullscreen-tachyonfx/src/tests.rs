@@ -470,6 +470,28 @@ fn a_frame_shows_the_transcript_the_composer_and_the_status_bar() {
 }
 
 #[test]
+fn only_local_copy_success_gets_a_toast() {
+    use crate::clipboard::Outcome;
+    let mut app = app();
+    let text = String::from("abc");
+    drop(crate::start_copy(&mut app, text.clone()));
+    crate::copy_finished(&mut app, Outcome::Copied("copied 3 chars".into()));
+    assert_eq!(app.toast.as_ref().unwrap().0, "copied 3 chars");
+
+    drop(crate::start_copy(&mut app, text.clone()));
+    assert!(app.toast.is_none());
+    crate::copy_finished(&mut app, Outcome::Requested);
+    assert!(app.toast.is_none());
+    assert_eq!(app.message.as_deref(), Some("copy requested (OSC 52)"));
+
+    drop(crate::start_copy(&mut app, text));
+    crate::copy_finished(&mut app, Outcome::Failed(std::io::Error::other("broken")));
+    assert!(app.toast.is_none());
+    assert_eq!(app.message.as_deref(), Some("copy failed: broken"));
+    assert_eq!(app.diagnostics.lock().unwrap().tally().unwrap().1, 1);
+}
+
+#[test]
 fn dragging_over_a_wrapped_paragraph_copies_one_line() {
     let mut app = app();
     let paragraph = "This paragraph is long enough that it wraps over several rows of a narrow terminal window.";

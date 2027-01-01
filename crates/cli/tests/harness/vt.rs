@@ -769,6 +769,16 @@ impl Vt {
             return None;
         }
         match b[1] {
+            // The browser's graphics negotiation (graphics::QUERY) has no
+            // screen effect. Ignore exactly that probe, even in a split read.
+            b'_' => {
+                const QUERY: &[u8] = b"\x1b_Gi=31,s=1,v=1,a=q,t=d,f=24;AAAA\x1b\\\x1b[?1016$p\x1b[16t\x1b[>q\x1b[?1;1;0S\x1b[c";
+                assert!(
+                    b.starts_with(QUERY) || QUERY.starts_with(b),
+                    "unexpected graphics sequence"
+                );
+                (b.len() >= QUERY.len()).then_some(QUERY.len())
+            }
             b'[' => self.csi(b),
             // OSC: to the string terminator, whichever form.
             b']' => {
