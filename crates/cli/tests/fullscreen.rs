@@ -185,3 +185,12 @@ fn fullscreen_shows_an_agent_at_work() {
     std::fs::write(Session::directory().join("release"), "").unwrap();
     pty.until_volatile_within(WAIT, |vt| vt.screen().contains("Root heard it."));
 }
+
+#[test]
+fn fullscreen_runs_a_plugins_command() {
+    let mut pty = Session::new(&says("ok")).start_fullscreen();
+    pty.type_text(":goal");
+    pty.until_volatile_within(WAIT, |vt| vt.screen().contains(":goal   Tab"));
+    pty.send(key::ENTER);
+    pty.until_volatile_within(WAIT, |vt| vt.screen().contains("No goal"));
+}

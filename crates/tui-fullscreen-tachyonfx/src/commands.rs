@@ -83,18 +83,36 @@ fn inline_only(name: &str) -> bool {
     )
 }
 
-/// The commands Tab completes and help lists.
-pub fn completions(prefix: &str) -> Vec<&'static str> {
-    bruh_tui::overlays::commands()
-        .iter()
-        .chain(["models", "panel"].iter())
-        .copied()
-        .filter(|name| name.starts_with(prefix) && !inline_only(name))
+/// The commands Tab completes and help lists, `plugins`' after this
+/// renderer's own.
+pub fn completions<'a>(prefix: &str, plugins: &'a [String]) -> Vec<&'a str> {
+    let own = || {
+        bruh_tui::overlays::commands()
+            .iter()
+            .chain(["models", "panel"].iter())
+            .copied()
+    };
+    own()
+        .filter(|name| !inline_only(name))
+        .chain(
+            plugins
+                .iter()
+                .map(String::as_str)
+                .filter(|name| !own().any(|known| known == *name)),
+        )
+        .filter(|name| name.starts_with(prefix))
         .collect()
 }
 
+/// Whether `line` is for a plugin, which knows better what follows its
+/// name. `:skills` alone is the panel.
+pub fn is_plugins(line: &str, plugins: &[String]) -> bool {
+    let name = line.trim_start_matches(':').split_whitespace().next();
+    line.trim() != ":skills" && name.is_some_and(|name| plugins.iter().any(|known| known == name))
+}
+
 /// The keys help (F1).
-pub fn help() -> Vec<(String, Vec<(String, String)>)> {
+pub fn help(plugins: &[String]) -> Vec<(String, Vec<(String, String)>)> {
     let section = |title: &str, rows: &[(&str, &str)]| {
         (
             title.to_string(),
@@ -157,7 +175,7 @@ pub fn help() -> Vec<(String, Vec<(String, String)>)> {
         ),
         (
             "Commands".into(),
-            completions("")
+            completions("", plugins)
                 .into_iter()
                 .map(|name| (format!(":{name}"), String::new()))
                 .collect(),
@@ -179,9 +197,19 @@ mod tests {
         assert_eq!(parse(":q"), Command::Quit);
         assert_eq!(parse(":fork"), Command::Fork);
         assert!(matches!(parse(":live"), Command::Say(s) if s.contains("E492")));
-        assert!(completions("liv").is_empty());
+        assert!(completions("liv", &[]).is_empty());
         assert!(matches!(parse(":nope"), Command::Say(s) if s.contains("E492")));
-        assert_eq!(completions("se"), vec!["secrets", "sessions"]);
+        assert_eq!(completions("se", &[]), vec!["secrets", "sessions"]);
         assert_eq!(parse(":secrets"), Command::Open(Panel::Secrets));
+    }
+
+    #[test]
+    fn a_plugins_commands_are_its_own() {
+        let plugins = ["goal".to_string(), "skills".to_string()];
+        assert_eq!(completions("g", &plugins), ["goal"]);
+        assert_eq!(completions("sk", &plugins), ["skills"]);
+        assert!(is_plugins(":goal ship it", &plugins));
+        assert!(is_plugins(":skills load x", &plugins));
+        assert!(!is_plugins(":skills ", &plugins) && !is_plugins(":compact", &plugins));
     }
 }

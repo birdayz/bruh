@@ -81,8 +81,8 @@ pub mod kit {
     pub use crate::live::{agents as agent_rows, desired, queue as queue_rows};
     pub use crate::output::OutputRow;
     pub use crate::view::{
-        browser_activity_lines, md_lines_with_palette, phase, pwd, step_usage, tool_exchange_lines,
-        turn_footer,
+        browser_activity_lines, md_lines_with_palette, phase, plugin_label, pwd, step_usage,
+        stop_evaluated, tool_exchange_lines, turn_footer,
     };
 
     /// A terminal task update, with the same result fallback as inline.

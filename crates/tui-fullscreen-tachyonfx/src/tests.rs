@@ -584,7 +584,7 @@ fn f1_opens_the_keys_panel_over_a_dimmed_transcript_and_esc_gives_the_composer_b
     let action = app.event(key(KeyCode::F(1)));
     assert_eq!(action, Action::Open(crate::commands::Panel::Help));
     app.open_overlay(Box::new(bruh_tui::overlays::Help::open(
-        crate::commands::help(),
+        crate::commands::help(&[]),
     )));
     let shown = draw(&mut app, &mut terminal);
     assert!(
@@ -607,7 +607,7 @@ fn a_click_outside_a_panel_closes_it() {
     app.load(&[assistant("text")], 0);
     let mut terminal = Terminal::new(TestBackend::new(100, 30)).unwrap();
     app.open_overlay(Box::new(bruh_tui::overlays::Help::open(
-        crate::commands::help(),
+        crate::commands::help(&[]),
     )));
     let shown = draw(&mut app, &mut terminal);
     assert!(shown.contains("Keys"), "{shown}");
@@ -1590,6 +1590,12 @@ fn what_goes_on_beside_the_conversation_is_on_screen() {
             .into(),
             ..Default::default()
         },
+        plugins: vec![pb::PluginStatusInfo {
+            label: "goal".into(),
+            state: pb::PluginStateKind::Paused.into(),
+            ..Default::default()
+        }],
+        commands: vec!["goal".into()],
     };
     assert!(app.ticking(), "an agent at work moves");
     let mut terminal = Terminal::new(TestBackend::new(140, 30)).unwrap();
@@ -1602,6 +1608,7 @@ fn what_goes_on_beside_the_conversation_is_on_screen() {
         "tests",
         "2 bg",
         "1 ready",
+        "goal paused",
         "⌁devbox:/srv",
         "mock-2 (pending) · high",
     ] {
@@ -1621,7 +1628,10 @@ fn what_goes_on_beside_the_conversation_is_on_screen() {
         bar.contains(" idle ") && bar.contains("mock-2 (pending)"),
         "{bar}"
     );
-    assert!(bar.contains("2 bg") && !bar.contains("lead"), "{bar}");
+    assert!(
+        bar.contains("goal paused") && !bar.contains("lead"),
+        "{bar}"
+    );
     // A short screen keeps the conversation and the composer.
     let mut terminal = Terminal::new(TestBackend::new(140, 11)).unwrap();
     let shown = draw(&mut app, &mut terminal);
@@ -1704,4 +1714,42 @@ fn a_lost_connection_says_so_until_it_is_back() {
     };
     assert!(at("hello") < at("↻ reconnected to the daemon"));
     assert!(at("the turn that was running ended") < at("writing"));
+}
+
+#[test]
+fn a_plugin_answers_its_command_and_its_check_is_a_row() {
+    use crossterm::event::KeyCode;
+    let mut app = app();
+    app.load(&[user("hello")], 1);
+    app.beside.commands = vec!["goal".into()];
+    app.composer.paste(":go");
+    app.event(key(KeyCode::Tab));
+    assert_eq!(app.composer.text(), ":goal");
+    app.composer.paste(" ship it");
+    assert_eq!(
+        app.event(key(KeyCode::Enter)),
+        Action::Plugin(":goal ship it".into())
+    );
+    app.answered("Goal: ship it\nStatus: working");
+    app.news(
+        bruh_tui::link::News::Root(bruh_tui::link::Change::Notice(Box::new(pb::Notice {
+            text: "goal check: two requirements left".into(),
+            stop_evaluated: pb::StopEvaluation {
+                source: "goal".into(),
+                outcome: pb::StopOutcomeKind::Continued.into(),
+                message: "two requirements left".into(),
+                ..Default::default()
+            }
+            .into(),
+            ..Default::default()
+        }))),
+        Default::default,
+    );
+    let mut terminal = Terminal::new(TestBackend::new(80, 20)).unwrap();
+    let shown = draw(&mut app, &mut terminal);
+    assert!(shown.contains("Status: working"), "{shown}");
+    assert!(
+        shown.contains("↻ goal check: two requirements left"),
+        "{shown}"
+    );
 }
