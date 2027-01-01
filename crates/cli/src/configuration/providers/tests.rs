@@ -423,18 +423,6 @@ fn replacing_a_key_rebuilds_that_instance_and_keeps_every_other() {
     assert!(kept("two"), "a shared setting alone is no change");
 }
 
-#[tokio::test]
-async fn logout_removes_a_stored_key() {
-    let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("credentials.json");
-    let kinds = keyed();
-    let id = ProviderId::default_instance("keyed");
-    bruh_config::save_key(&path, &id, Some("k")).unwrap();
-    let config = Config::default();
-    kinds.action(&config, &path, &id, "logout").await.unwrap();
-    assert_eq!(bruh_config::load_keys(&path).unwrap().iter().count(), 0);
-}
-
 #[test]
 fn the_key_help_names_instances_that_exist() {
     let kinds = keyed();
@@ -443,9 +431,37 @@ fn the_key_help_names_instances_that_exist() {
         help.ends_with("\n  BRUH_TEST_UNSET_KEY   --provider keyed/default"),
         "{help}"
     );
-    let mut disabled = Config::default();
-    disabled
-        .providers
-        .insert("keyed".into(), Default::default());
-    assert!(!kinds.key_help(&disabled).contains("--provider"));
+    let with = |instances: Value| Config {
+        providers: serde_json::from_value(json!({"keyed": instances})).unwrap(),
+        ..Config::default()
+    };
+    let help = kinds.key_help(&with(json!({"home": {}, "work": {}})));
+    assert!(
+        help.ends_with("keyed/home\n  BRUH_TEST_UNSET_KEY   --provider keyed/work"),
+        "{help}"
+    );
+    assert!(!kinds.key_help(&with(json!({}))).contains("--provider"));
+}
+
+/// The setting each stock kind declares is the one it reads its key from.
+#[test]
+fn a_stored_key_makes_every_stock_kind_that_takes_one_ready() {
+    let dir = tempfile::tempdir().unwrap();
+    let kinds = crate::Extensions::default().initialize().unwrap().providers;
+    let mut checked = 0;
+    for kind in kinds.providers.iter().filter(|kind| kind.key().is_some()) {
+        let id = ProviderId::default_instance(kind.name());
+        let keys = stored(dir.path(), &[(&id.to_string(), "k")]);
+        let config = kinds.with_stored_keys(&Config::default(), &keys);
+        let providers = kinds.instances(&config).unwrap();
+        providers.get(&id).unwrap().ready().unwrap();
+        checked += 1;
+        // A blank one is none, not a reason to refuse every instance.
+        let blank = stored(dir.path(), &[(&id.to_string(), " ")]);
+        assert_eq!(
+            kinds.with_stored_keys(&Config::default(), &blank),
+            Config::default()
+        );
+    }
+    assert!(checked >= 5);
 }

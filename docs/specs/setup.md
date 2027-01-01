@@ -128,37 +128,8 @@ login, with that login's notice. A kind without a declaration still appears, und
 its type name, with sign-in or its `ready()` message and **Check again**. So a
 plugin's provider needs no change, and no frontend names a provider.
 
-For the stock kinds this gives:
-
-| Kind | Heading | Connect | Works already when |
-|:-|:-|:-|:-|
-| `codex` | Coding subscription | sign in with ChatGPT | its credential file, which it shares with the official CLI, holds a login |
-| `claude-code-sdk` | Coding subscription | requirements, below | its `ready()` says so |
-| `kimi-code` | Coding subscription: its keys spend the membership's quota | a key | the variable or a stored key is set |
-| `google-ai-ultra` | Coding subscription, last: a plan, but plan requests do not work yet, and its summary says so | sign in with Google | signed in with the plan permission |
-| `anthropic`, `gemini`, `deepseek` | API key | a key | the variable or a stored key is set |
-| `openai-compat` | Local or custom server | an address and a key | the default address answers, or an address is configured |
-
-### Claude through the installed Claude Code
-
-The requirements of `claude-code-sdk`, in order:
-
-1. a supported platform. Anywhere else the row itself says that it is not
-   supported, and choosing it goes no further;
-2. Node and npm, new enough;
-3. Claude Code, new enough;
-4. the SDK bridge this bruh needs. Enter installs it, as
-   `bruh providers claude-code-sdk/<name> setup` does; nobody has to know that
-   command. The line says first that npm packages are downloaded. A bridge from
-   another bruh version counts as missing. npm's reason for a failure is shown with
-   credentials in addresses removed;
-5. signed in: `claude auth status` answers that locally, and setup reads only its
-   yes or no. Otherwise the line shows `claude auth login`. bruh never handles the
-   credential. Whether the service still accepts a saved sign-in only a request can
-   tell, so the first message reports that.
-
-Its `ready()` stays local and runs no program: platform, `claude` found, bridge
-installed.
+What a kind declares and why, its requirements and how it tells that it is signed
+in are in its crate's README.
 
 ## Where a key is stored
 
@@ -187,12 +158,13 @@ Writing takes a lock, reads the file again and replaces it by rename. A file tha
 cannot be read or decoded is reported, is never overwritten, and does not stop
 bruh from starting; the instances that need it are not ready.
 `bruh providers <kind>/<name> logout` removes a stored key for a kind that
-declares one and has no logout of its own.
+declares one and has no logout of its own, whether or not the instance is
+configured.
 
 Instances are kept or rebuilt by their effective settings, the stored key and the
 shared settings included, so replacing a key rebuilds exactly that instance. The
-host that saved it has it at once; another bruh process has it when it next
-accepts a configuration change or starts.
+host that saved it has it at once; another bruh process reads the file when it
+starts.
 
 A key entered in setup:
 
@@ -385,8 +357,8 @@ No network: a scripted provider kind, and loopback servers where HTTP matters.
   existing entry and CRLF; a section on one line (nothing written); a new address
   without a key drops the stored one.
 - **Requirements:** each one missing in turn, an install that fails and then
-  succeeds, a caller that leaves during one, an unsupported platform, a bridge of
-  another version; fixture programs stand in for Node, npm and `claude`.
+  succeeds, a caller that leaves during one; fixture programs stand in for real
+  ones.
 - **Host:** wrong key, unreachable, default model not in the list, the caller
   leaving, two at once. A failed check leaves every file
   byte-identical. After a save a new conversation uses the new default without a

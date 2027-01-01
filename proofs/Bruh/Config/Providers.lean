@@ -30,7 +30,9 @@ loop {
 }
 ```
 
-`V` is the value of the `providers` section, not the snapshot revision. An
+`V` is the value of the `providers` section, not the snapshot revision, with the
+stored provider keys put into it: a function of the section, since a process
+reads those once (docs/specs/setup.md). An
 unrelated edit need not invalidate a build. The check and the swap are one
 step with respect to acceptance: `ConfigHandle::with_current` takes the same
 lock as the hub's update (`config/src/hub.rs:173-175, 418-429`). Readers of the

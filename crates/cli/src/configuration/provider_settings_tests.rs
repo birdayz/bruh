@@ -227,12 +227,13 @@ async fn live_edits_add_rebuild_and_remove_instances_for_every_holder() {
         "keep": base("https://keep.invalid/v1"),
     }}));
     let process = Arc::new(Extensions::default().initialize().unwrap());
-    let live = super::providers::LiveProviders::start(process, &startup, Vec::new(), None, |_| {})
-        .unwrap();
+    // A stored key belongs to the settings through every edit below.
+    let keep = ProviderId::new("openai-compat", "keep");
+    let keys = bruh_config::StoredKeys::default().with(&keep, Some("stored-key"));
+    let live = super::providers::LiveProviders::start(process, &startup, Vec::new(), keys).unwrap();
     // A frontend's copy, taken before any edit.
     let registry = live.registry();
     let work = ProviderId::new("openai-compat", "work");
-    let keep = ProviderId::new("openai-compat", "keep");
     let personal = ProviderId::new("openai-compat", "personal");
     let startup_work = registry.get(&work).unwrap();
     let startup_keep = registry.get(&keep).unwrap();
@@ -273,6 +274,9 @@ async fn live_edits_add_rebuild_and_remove_instances_for_every_holder() {
         diagnostics.try_recv().is_err(),
         "no restart-required diagnostic"
     );
+    let applied = live.applied().current();
+    let settings = &applied.providers["openai-compat"]["keep"];
+    assert_eq!(settings["api_key"], "stored-key");
     // Unchanged settings keep their instance; changed ones are rebuilt.
     assert!(Arc::ptr_eq(&startup_keep, &registry.get(&keep).unwrap()));
     assert!(!Arc::ptr_eq(&startup_work, &registry.get(&work).unwrap()));

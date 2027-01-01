@@ -79,3 +79,30 @@ fn stored_keys_that_cannot_be_read_are_reported_and_do_not_stop_bruh() {
     assert!(!stderr.contains("sk-sentinel"), "{stderr}");
     assert_eq!(std::fs::read_to_string(&path).unwrap(), "sk-sentinel");
 }
+
+#[test]
+fn logout_removes_a_stored_key_whatever_the_configuration_says() {
+    let home = tempfile::tempdir().unwrap();
+    let bruh = home.path().join(".bruh");
+    std::fs::create_dir(&bruh).unwrap();
+    // The instance is gone, and another one does not build.
+    let config = "version: 1\nproviders: {anthropic: {work: {nonsense: 1}}}\n";
+    std::fs::write(bruh.join("config.yaml"), config).unwrap();
+    let keys = r#"{"version": 1, "keys": {"anthropic/default": "a", "anthropic/work": "b"}}"#;
+    std::fs::write(bruh.join("credentials.json"), keys).unwrap();
+    for expected in ["Removed the stored key", "No key is stored"] {
+        let output = Command::new(env!("CARGO_BIN_EXE_bruh"))
+            .args(["providers", "anthropic/default", "logout"])
+            .env_clear()
+            .env("HOME", home.path())
+            .stdin(Stdio::null())
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{output:?}");
+        let stderr = String::from_utf8(output.stderr).unwrap();
+        assert!(stderr.contains(expected), "{stderr}");
+    }
+    let left = std::fs::read(bruh.join("credentials.json")).unwrap();
+    let left: serde_json::Value = serde_json::from_slice(&left).unwrap();
+    assert_eq!(left["keys"], serde_json::json!({"anthropic/work": "b"}));
+}

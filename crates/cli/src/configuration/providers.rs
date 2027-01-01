@@ -3,7 +3,6 @@
 use std::collections::BTreeSet;
 use std::future::Future;
 use std::num::NonZeroU64;
-use std::path::Path;
 use std::pin::Pin;
 use std::sync::Arc;
 
@@ -18,7 +17,7 @@ pub(super) mod builtins;
 mod live;
 mod login;
 
-pub(crate) use live::{AppliedConfig, LiveProviders, effective};
+pub(crate) use live::{AppliedConfig, LiveProviders};
 
 use login::ConfiguredLogins;
 pub use login::LoginFlow;
@@ -130,6 +129,10 @@ impl ProviderKinds {
     pub(crate) fn with_stored_keys(&self, config: &Config, keys: &StoredKeys) -> Config {
         let mut config = config.clone();
         for (id, key) in keys.iter() {
+            // Every kind refuses a blank key, which would stop bruh from starting.
+            if key.trim().is_empty() {
+                continue;
+            }
             let Some(kind) = self.kind(&id.kind) else {
                 continue;
             };
@@ -164,19 +167,30 @@ impl ProviderKinds {
         config
     }
 
+    /// Whether setup can store a key for `kind` that only `logout` removes.
+    pub(crate) fn logout_removes_key(&self, kind: &str) -> bool {
+        self.kind(kind)
+            .is_some_and(|kind| kind.key().is_some() && !kind.has_logout())
+    }
+
     /// How to choose a provider without a terminal: every instance a variable
     /// can hold the key of, those that are set first.
     pub(crate) fn key_help(&self, config: &Config) -> String {
-        let mut rows: Vec<_> = self
-            .providers
-            .iter()
-            .filter_map(|kind| Some((kind, kind.key()?.variable)))
-            .filter_map(|(kind, variable)| {
-                let id = ProviderId::default_instance(kind.name());
-                let set = std::env::var_os(variable).is_some_and(|value| !value.is_empty());
-                has_instance(kind.as_ref(), config, &id).then_some((!set, variable, id))
-            })
-            .collect();
+        let mut rows = Vec::new();
+        for kind in &self.providers {
+            let Some(KeySetup { variable, .. }) = kind.key() else {
+                continue;
+            };
+            let set = std::env::var_os(variable).is_some_and(|value| !value.is_empty());
+            let names: Vec<&str> = match config.providers.get(kind.name()) {
+                Some(instances) => instances.keys().map(String::as_str).collect(),
+                None if kind.has_default() => vec!["default"],
+                None => vec![],
+            };
+            for name in names {
+                rows.push((!set, variable, ProviderId::new(kind.name(), name)));
+            }
+        }
         rows.sort_by_key(|(unset, ..)| *unset);
         let mut help = String::from("Set a key and choose its provider:");
         for (unset, variable, id) in rows {
@@ -248,7 +262,6 @@ impl ProviderKinds {
     pub(crate) async fn action(
         &self,
         config: &Config,
-        credentials: &Path,
         id: &ProviderId,
         action: &str,
     ) -> Result<()> {
@@ -271,14 +284,6 @@ impl ProviderKinds {
             configured.replace([(id.clone(), (kind.clone(), settings))].into());
             login::terminal(&configured, id).await?;
             eprintln!("Signed in to {id}.");
-            return Ok(());
-        }
-        if action == "logout" && kind.key().is_some() {
-            if bruh_config::save_key(credentials, id, None)? {
-                eprintln!("Removed the stored key of {id}.");
-            } else {
-                eprintln!("No key is stored for {id}.");
-            }
             return Ok(());
         }
         bail!("{}", unsupported());
@@ -490,6 +495,7 @@ trait Registration: Send + Sync {
     fn has_interactive(&self) -> bool;
     fn login_notice(&self) -> Option<&str>;
     fn key(&self) -> Option<KeySetup>;
+    fn has_logout(&self) -> bool;
     fn interactive(&self, id: &ProviderId, settings: Value, flow: LoginFlow) -> Result<AuthFuture>;
 }
 
@@ -551,6 +557,10 @@ impl<S: DeserializeOwned + 'static> Registration for ProviderKind<S> {
 
     fn key(&self) -> Option<KeySetup> {
         self.setup.key
+    }
+
+    fn has_logout(&self) -> bool {
+        self.logout.is_some()
     }
 
     fn interactive(&self, id: &ProviderId, settings: Value, flow: LoginFlow) -> Result<AuthFuture> {

@@ -662,12 +662,19 @@ mod auto_attach_tests {
     }
 }
 
+/// The keys setup stored. A file that cannot be read is reported and not used:
+/// the instances that need it are not ready, and say so.
+fn stored_keys(notice: impl Fn(String)) -> bruh_config::StoredKeys {
+    bruh_config::load_keys(&bruh_config::credentials_path()).unwrap_or_else(|error| {
+        notice(format!("stored provider keys are not used: {error:#}"));
+        Default::default()
+    })
+}
+
 /// `config` with the keys setup stored, for what does not follow changes.
 fn with_stored_keys(process: &ProcessPlugins, config: &bruh_config::Config) -> bruh_config::Config {
-    let path = bruh_config::credentials_path();
-    configuration::providers::effective(process, Some(&path), config, |message| {
-        eprintln!("{message}");
-    })
+    let keys = stored_keys(|message| eprintln!("{message}"));
+    process.providers.with_stored_keys(config, &keys)
 }
 
 /// A run that cannot ask needs a ready provider; say how to choose one.
@@ -711,8 +718,7 @@ fn live_providers(
         process.clone(),
         config,
         provider_extras()?,
-        Some(bruh_config::credentials_path()),
-        notice,
+        stored_keys(notice),
     )
 }
 
@@ -1481,6 +1487,17 @@ async fn app(extensions: Extensions) -> Result<()> {
                 return Ok(());
             }
             Command::Providers { provider, action } => {
+                // Without building anything: a key can be removed whatever
+                // config.yaml says about its instance, and whatever it holds.
+                if action == "logout" && process.providers.logout_removes_key(&provider.kind) {
+                    let path = bruh_config::credentials_path();
+                    if bruh_config::save_key(&path, provider, None)? {
+                        eprintln!("Removed the stored key of {provider}.");
+                    } else {
+                        eprintln!("No key is stored for {provider}.");
+                    }
+                    return Ok(());
+                }
                 let config = bruh_config::load(&bruh_config::default_path())?;
                 let config = with_stored_keys(&process, &config);
                 let registry = providers(&process, &config)?;
@@ -1488,11 +1505,7 @@ async fn app(extensions: Extensions) -> Result<()> {
                     registry.get(provider).is_some(),
                     "unknown provider `{provider}`"
                 );
-                let credentials = bruh_config::credentials_path();
-                let providers = &process.providers;
-                return providers
-                    .action(&config, &credentials, provider, action)
-                    .await;
+                return process.providers.action(&config, provider, action).await;
             }
         }
     }

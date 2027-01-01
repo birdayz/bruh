@@ -20,6 +20,15 @@ impl StoredKeys {
     pub fn iter(&self) -> impl Iterator<Item = (&ProviderId, &str)> {
         self.0.iter().map(|(id, key)| (id, key.as_str()))
     }
+
+    /// These keys with `id`'s replaced or, for `None`, without it.
+    pub fn with(mut self, id: &ProviderId, key: Option<&str>) -> Self {
+        match key {
+            Some(key) => self.0.insert(id.clone(), key.to_string()),
+            None => self.0.remove(id),
+        };
+        self
+    }
 }
 
 #[derive(Serialize, Deserialize)]

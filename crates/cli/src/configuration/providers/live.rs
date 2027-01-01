@@ -5,12 +5,11 @@
 //! edit adds, rebuilds or removes instances for later selections; an
 //! operation that already holds an instance keeps it.
 
-use std::path::{Path, PathBuf};
 use std::sync::{Arc, RwLock};
 use std::time::Duration;
 
 use anyhow::{Context, Result};
-use bruh_config::{Config, ConfigHandle};
+use bruh_config::{Config, ConfigHandle, StoredKeys};
 use bruh_core::provider::{Provider, ProviderLogin, Providers};
 
 use super::login::{Bindings, ConfiguredLogins};
@@ -52,24 +51,22 @@ pub(crate) struct LiveProviders {
     logins: ConfiguredLogins,
     login: Option<Arc<dyn ProviderLogin>>,
     applied: AppliedConfig,
-    /// Where setup stores keys; `None` uses none.
-    credentials: Option<PathBuf>,
+    /// The keys setup stored, as this process read them at its start.
+    keys: Arc<StoredKeys>,
     #[cfg(test)]
     before_publish: Option<Arc<dyn Fn() + Send + Sync>>,
 }
 
 impl LiveProviders {
-    /// Construct the startup instances. Invalid startup settings still fail;
-    /// unreadable stored keys are reported through `notice` and not used.
+    /// Construct the startup instances. Invalid startup settings still fail.
     pub(crate) fn start(
         process: Arc<ProcessPlugins>,
         config: &Config,
         extras: Vec<Arc<dyn Provider>>,
-        credentials: Option<PathBuf>,
-        notice: impl Fn(String),
+        keys: StoredKeys,
     ) -> Result<Self> {
-        let config = &effective(&process, credentials.as_deref(), config, notice);
         let kinds = &process.providers;
+        let config = &kinds.with_stored_keys(config, &keys);
         let mut registry = kinds.instances(config)?;
         for extra in &extras {
             registry.register(extra.clone());
@@ -83,7 +80,7 @@ impl LiveProviders {
             logins,
             login,
             applied: AppliedConfig::from(Arc::new(config.clone())),
-            credentials,
+            keys: Arc::new(keys),
             #[cfg(test)]
             before_publish: None,
             process,
@@ -148,21 +145,13 @@ impl LiveProviders {
         config: ConfigHandle<Config>,
         notice: impl Fn(String) + Send + Sync + 'static,
     ) -> Following {
-        let notice = Arc::new(notice);
         let task = tokio::spawn(async move {
             let mut updates = config.subscribe();
             let mut failed = None;
             loop {
                 let section = updates.borrow_and_update().value.clone();
-                let next = {
-                    let (this, config, notice) = (self.clone(), section.clone(), notice.clone());
-                    tokio::task::spawn_blocking(move || {
-                        let path = this.credentials.as_deref();
-                        Arc::new(effective(&this.process, path, &config, &*notice))
-                    })
-                    .await
-                    .unwrap_or_else(|_| section.clone())
-                };
+                let kinds = &self.process.providers;
+                let next = Arc::new(kinds.with_stored_keys(&section, &self.keys));
                 let applied = self.applied.current();
                 if next.providers == applied.providers {
                     failed = None;
@@ -207,22 +196,6 @@ impl LiveProviders {
         });
         Following(task)
     }
-}
-
-/// `config` with the stored keys in it. Keys that cannot be read are reported
-/// and left out: the instances that need them are not ready, and say so.
-pub(crate) fn effective(
-    process: &ProcessPlugins,
-    credentials: Option<&Path>,
-    config: &Config,
-    notice: impl Fn(String),
-) -> Config {
-    let keys = credentials.map_or_else(|| Ok(Default::default()), bruh_config::load_keys);
-    let keys = keys.unwrap_or_else(|error| {
-        notice(format!("stored provider keys are not used: {error:#}"));
-        Default::default()
-    });
-    process.providers.with_stored_keys(config, &keys)
 }
 
 /// One revision's instances, built and not yet visible.
