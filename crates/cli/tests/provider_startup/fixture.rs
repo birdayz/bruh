@@ -99,7 +99,7 @@ impl Fixture {
             "version":1,
             "selection":{"provider":id(selection),"model":model,"effort":effort},
             "providers":{
-                "codex":{},"kimi-code":{},"openai-compat":{},"google-ai-ultra":{},"gemini":{},
+                "codex":{},"claude-code-sdk":{},"kimi-code":{},"openai-compat":{},"google-ai-ultra":{},"gemini":{},
                 "anthropic":instances
             }
         });

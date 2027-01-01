@@ -28,6 +28,7 @@ bruh-session-store.workspace = true
 bruh-config.workspace = true
 bruh-mcp.workspace = true
 bruh-anthropic.workspace = true
+bruh-claude-code-sdk.workspace = true
 bruh-codex.workspace = true
 bruh-kimi-code.workspace = true
 bruh-deepseek.workspace = true

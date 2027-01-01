@@ -76,6 +76,7 @@ Providers are configured per instance, as `type/name`:
 | `anthropic` | Claude | `ANTHROPIC_API_KEY` |
 | `gemini` | Gemini | `GEMINI_API_KEY` |
 | `codex` | OpenAI's GPT models on a ChatGPT plan, through the Codex backend | Sign in with ChatGPT (`bruh providers codex/default login`), or the Codex CLI's existing `~/.codex/auth.json` |
+| `claude-code-sdk` | Claude through the installed Claude Code and its Agent SDK (Linux) | Claude Code's own login (`claude auth login`). Run `bruh providers claude-code-sdk/default setup` once; it downloads the SDK with npm |
 | `google-ai-ultra` | Gemini on a Google AI Ultra plan | Sign in with Google (`bruh providers google-ai-ultra/default login`). Not usable yet: sign-in works, but Google has not yet enabled bruh's client for plan requests |
 | `openai-compat` | Any OpenAI-compatible server, including Ollama and vLLM | Optional API key |
 | `kimi-code` | Kimi, for coding work as Kimi Code membership intends | Kimi Code Console key |
