@@ -1009,6 +1009,33 @@ it("starts afresh in its place, without a history entry, when a conversation thi
   expect(container.querySelector('.connection-banner[role="alert"]')).toBeNull();
 });
 
+it("keeps deliberate setup save-only when Back reaches a forgotten conversation", async () => {
+  offerSetup();
+  await renderNew();
+  await act(async () => container.querySelector<HTMLButtonElement>('.wordmark[title="Home"]')!.click());
+  await settle();
+  await act(async () => button("Set up").click());
+  const choose = document.querySelector<HTMLButtonElement>('[role="dialog"] .setup-provider')!;
+  await act(async () => window.history.back());
+  await until(() => live()[0]?.id === "new-1", "Back to open the forgotten conversation");
+  const provider = { type: "missing", name: "default" };
+  vi.mocked(client.listProviders).mockResolvedValue(create(ListProvidersResponseSchema, { firstRun: true }));
+  const attempt = vi.mocked(client.createConversation).mockClear().mockRejectedValueOnce(
+    new ConnectError("No key", Code.FailedPrecondition, undefined, [
+      { desc: ProviderNotReadySchema, value: create(ProviderNotReadySchema, { provider }) },
+    ]),
+  );
+  await act(async () => live()[0].fail(new ConnectError("no conversation `new-1`", Code.NotFound)));
+  await settle();
+  expect(window.location.pathname).toBe("/");
+  expect(document.querySelector('[role="dialog"] .setup-provider')).toBe(choose);
+  await act(async () => choose.click());
+  await settle();
+  expect(document.querySelector('[role="dialog"]')).toBeNull();
+  expect(attempt).toHaveBeenCalledTimes(1);
+  expect(live()).toEqual([]);
+});
+
 it("reports a failed replacement after restart instead of opening setup on a configured host", async () => {
   await renderNew();
   const provider = { type: "missing", name: "default" };

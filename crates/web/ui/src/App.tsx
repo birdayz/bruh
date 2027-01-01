@@ -857,7 +857,7 @@ export default function App() {
               if (signal.aborted) return;
               setOfferInlineSetup(false);
               failure = await creationError(error, true, signal);
-              if (failure === undefined && !signal.aborted) setSetup({ cwd });
+              if (failure === undefined && !signal.aborted) setSetup((current) => current ?? { cwd });
             }
             if (signal.aborted) return;
             replaceAddress.current = true;
@@ -997,7 +997,7 @@ export default function App() {
     } catch (e) {
       const failure = await creationError(e, afterSetup === undefined);
       if (authRef.current !== "in") return;
-      if (failure === undefined) setSetup({ cwd });
+      if (failure === undefined) setSetup((current) => current ?? { cwd });
       else notify(failure);
     } finally {
       setCreating(false);
