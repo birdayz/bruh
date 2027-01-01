@@ -832,22 +832,33 @@ impl ScriptSettings {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields, rename_all = "kebab-case")]
 pub struct Tui {
+    /// Which display to use unless overridden on the command line.
+    #[serde(skip_serializing_if = "is_default")]
+    pub renderer: TuiRenderer,
     pub resize_scrollback: ResizeScrollback,
     /// Newest display entries one rebuild or resume writes to native
     /// scrollback; 0 writes them all.
     #[serde(skip_serializing_if = "Tui::is_default_items")]
     pub scrollback_items: usize,
     /// The full-screen terminal's background; `auto` asks the terminal.
-    #[serde(skip_serializing_if = "is_auto")]
+    #[serde(skip_serializing_if = "is_default")]
     pub theme: TuiTheme,
     /// The colours the full-screen terminal draws with; `auto` reads the
     /// environment.
-    #[serde(skip_serializing_if = "is_auto")]
+    #[serde(skip_serializing_if = "is_default")]
     pub colors: TuiColors,
 }
 
-fn is_auto<T: Default + PartialEq>(value: &T) -> bool {
+fn is_default<T: Default + PartialEq>(value: &T) -> bool {
     *value == T::default()
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum TuiRenderer {
+    #[default]
+    Inline,
+    Fullscreen,
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -909,6 +920,7 @@ impl TryFrom<ColorsShape> for TuiColors {
 impl Default for Tui {
     fn default() -> Self {
         Self {
+            renderer: TuiRenderer::default(),
             resize_scrollback: ResizeScrollback::default(),
             scrollback_items: Self::DEFAULT_ITEMS,
             theme: TuiTheme::default(),
@@ -3765,6 +3777,17 @@ mod tests {
                 .contains("scrollback-items")
         );
         assert!(serde_yaml::from_str::<Config>("tui: {scrollback-items: -1}").is_err());
+    }
+
+    #[test]
+    fn tui_renderer_defaults_to_inline_and_round_trips() {
+        let default: Config = serde_yaml::from_str("version: 1\n").unwrap();
+        assert_eq!(default.tui.renderer, TuiRenderer::Inline);
+        let set: Config = serde_yaml::from_str("tui: {renderer: fullscreen}").unwrap();
+        assert_eq!(set.tui.renderer, TuiRenderer::Fullscreen);
+        let saved = serde_yaml::to_string(&set).unwrap();
+        assert_eq!(serde_yaml::from_str::<Config>(&saved).unwrap(), set);
+        assert!(serde_yaml::from_str::<Config>("tui: {renderer: other}").is_err());
     }
 
     #[test]

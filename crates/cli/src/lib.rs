@@ -31,6 +31,7 @@ use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use anyhow::{Context, Result, bail};
+use bruh_config::TuiRenderer;
 use bruh_core::event;
 use bruh_core::provider::{ProviderId, Providers};
 use bruh_core::session::Meta;
@@ -99,7 +100,8 @@ Options:
       --no-session        Do not write a session file
       --think             Show reasoning summaries
       --plain             Stream to stdout instead of the terminal UI
-      --fullscreen        Use the full-screen terminal UI (default: inline)
+      --inline            Use native terminal scrollback (default)
+      --fullscreen        Use the alternate screen (TERM=dumb stays inline)
       --prompt-stdin      Read one UTF-8 prompt from stdin through EOF, not argv
       --goal              With a prompt: once it is answered, check it as the
                           session goal (see :goal) and keep working until
@@ -279,7 +281,7 @@ struct Opts {
     storage: Storage,
     think: bool,
     plain: bool,
-    fullscreen: bool,
+    renderer: Option<TuiRenderer>,
     browser: Option<PathBuf>,
     browser_profile: Option<PathBuf>,
     browser_viewport: Option<String>,
@@ -336,7 +338,7 @@ fn parse_args(args: impl IntoIterator<Item = String>) -> Result<(Opts, bool)> {
         storage: Storage::SqliteJsonl,
         think: false,
         plain: false,
-        fullscreen: false,
+        renderer: None,
         browser: None,
         browser_profile: None,
         browser_viewport: None,
@@ -448,7 +450,8 @@ fn parse_args(args: impl IntoIterator<Item = String>) -> Result<(Opts, bool)> {
             "--think" => o.think = true,
             "--post" => o.post = true,
             "--plain" => o.plain = true,
-            "--fullscreen" => o.fullscreen = true,
+            "--inline" => o.renderer = Some(TuiRenderer::Inline),
+            "--fullscreen" => o.renderer = Some(TuiRenderer::Fullscreen),
             "--prompt-stdin" => prompt_stdin = true,
             "--" => {
                 // Ends the options. When no positional came before it, the
@@ -626,7 +629,7 @@ fn auto_attach_args(args: impl IntoIterator<Item = String>) -> bool {
                 }
             }
             "--think" | "--no-context-files" | "--no-skills" | "--project-skills"
-            | "--no-browser" | "--no-desktop" | "--fullscreen" => {}
+            | "--no-browser" | "--no-desktop" | "--inline" | "--fullscreen" => {}
             _ => return false,
         }
     }
@@ -641,6 +644,7 @@ mod auto_attach_tests {
     fn only_daemon_compatible_options_auto_attach() {
         let args = |values: &[&str]| values.iter().map(|s| s.to_string()).collect::<Vec<_>>();
         assert!(auto_attach_args(args(&[])));
+        assert!(auto_attach_args(args(&["--inline"])));
         assert!(auto_attach_args(args(&[
             "--fullscreen",
             "--resume",
@@ -2926,10 +2930,19 @@ mod prompt_args_tests {
     }
 
     #[test]
-    fn full_screen_is_opt_in_for_either_terminal_host() {
-        assert!(!parse(&[]).unwrap().fullscreen);
-        assert!(parse(&["--fullscreen"]).unwrap().fullscreen);
-        assert!(parse(&["--attach", "--fullscreen"]).unwrap().fullscreen);
+    fn the_last_renderer_flag_overrides_configuration() {
+        use bruh_config::TuiRenderer::{Fullscreen, Inline};
+        assert_eq!(parse(&[]).unwrap().renderer, None);
+        assert_eq!(
+            parse(&["--inline", "--fullscreen"]).unwrap().renderer,
+            Some(Fullscreen)
+        );
+        assert_eq!(
+            parse(&["--attach", "--fullscreen", "--inline"])
+                .unwrap()
+                .renderer,
+            Some(Inline)
+        );
     }
 
     /// The prompt, asserting that nothing was taken as a command.

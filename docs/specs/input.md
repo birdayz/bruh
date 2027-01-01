@@ -301,8 +301,8 @@ feedback, or a waking control — discards any uncommitted empty/reasoning turn,
 retries up to twice (`min(retry.max_retries, 2)`), and fails explicitly if all
 attempts still return nothing. Failed, incomplete, refused or malformed
 responses are not silence and fail without silent-turn recovery; only a
-[resample](provider.md) failure, a tool call the service rejected, is retried
-within the same per-step bound, owed or not.
+[resample](provider.md) failure, a tool call the service rejected or a reply cut
+off at the output limit, is retried within the same per-step bound, owed or not.
 
 ## Delivery boundary
 

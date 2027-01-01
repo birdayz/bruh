@@ -1,0 +1,22 @@
+[package]
+name = "bruh-claude-code-sdk"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+bruh-core.workspace = true
+anyhow.workspace = true
+async-trait.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+tokio.workspace = true
+chrono = { version = "0.4", default-features = false, features = ["std"] }
+tempfile = "3"
+url = "2"
+libc = "0.2"
+uuid = { version = "1", features = ["v4"] }
+
+[dev-dependencies]
+bruh-core = { workspace = true, features = ["test-support"] }

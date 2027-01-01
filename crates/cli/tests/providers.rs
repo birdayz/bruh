@@ -136,7 +136,7 @@ fn error(home: &std::path::Path, args: &[&str]) -> String {
     String::from_utf8(output.stderr).unwrap()
 }
 
-const LOGIN_KINDS: &[&str] = &["codex"];
+const LOGIN_KINDS: &[&str] = &["codex", "claude-code-sdk"];
 
 #[test]
 fn login_kinds_have_an_implicit_default_that_a_configured_name_replaces() {
@@ -160,6 +160,7 @@ fn login_kinds_have_an_implicit_default_that_a_configured_name_replaces() {
 fn invalid_settings_report_the_exact_instance_before_auth() {
     for (kind, settings) in [
         ("codex", serde_json::json!({"unexpected": true})),
+        ("claude-code-sdk", serde_json::json!({"unexpected": true})),
         (
             "codex",
             serde_json::json!({"auth_path": "relative/auth.json"}),
@@ -205,4 +206,32 @@ fn an_explicit_codex_credential_path_is_not_replaced_by_the_ambient_login() {
     );
     assert!(err.contains(path.to_str().unwrap()), "{err}");
     assert!(!path.exists());
+}
+
+#[test]
+fn sdk_setup_is_discoverable_and_login_stays_with_the_official_cli() {
+    let home = home_with(serde_json::json!({"claude-code-sdk": {"work": {}}}));
+    let help = run(home.path(), &["providers", "claude-code-sdk/work", "help"]);
+    assert!(help.status.success(), "{help:?}");
+    assert!(
+        String::from_utf8_lossy(&help.stdout).contains("setup"),
+        "{help:?}"
+    );
+    let err = error(
+        home.path(),
+        &["providers", "claude-code-sdk/default", "setup"],
+    );
+    assert!(err.contains("claude-code-sdk/default"), "{err}");
+    let err = error(home.path(), &["providers", "claude-code-sdk/work", "login"]);
+    assert!(err.contains("claude auth login"), "{err}");
+    // Nothing but the explicit setup installs the bridge, not even a first turn.
+    let args = [
+        "--plain",
+        "--no-session",
+        "--provider",
+        "claude-code-sdk/work",
+    ];
+    let err = error(home.path(), &[&args[..], &["-p", "unused"]].concat());
+    assert!(err.contains("claude-code-sdk"), "{err}");
+    assert!(!home.path().join(".bruh/claude-code-sdk").exists());
 }

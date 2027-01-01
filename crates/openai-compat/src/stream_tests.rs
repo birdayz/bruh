@@ -87,6 +87,7 @@ async fn truncated_or_filtered_responses_fail_with_measured_usage_and_are_not_si
             .downcast_ref::<bruh_core::provider::ResponseFailure>()
             .expect("measured usage must be preserved on ResponseFailure");
         assert!(!failure.is_silent(), "{reason} must never be silent");
+        assert_eq!(failure.is_truncated(), reason == "length", "{reason}");
         assert_eq!(failure.usage().input, 50);
         assert_eq!(failure.usage().output, 12);
     }
@@ -100,6 +101,10 @@ async fn incomplete_streams_preserve_measured_usage() {
         (
             "data: {\"choices\":[{\"delta\":{\"content\":\"ok\"},\"finish_reason\":\"stop\"}]}\n\n".to_owned() + USAGE,
             "stream ended before [DONE]", (13, 5),
+        ),
+        (
+            "data: {\"choices\":[{\"delta\":{},\"finish_reason\":\"length\"}]}\n\n".to_owned() + USAGE,
+            "length", (13, 5),
         ),
         (
             "data: {\"error\":{\"code\":503,\"message\":\"same-frame error\"},\"usage\":{\"prompt_tokens\":13,\"completion_tokens\":5}}\n\n".into(),
@@ -139,6 +144,7 @@ async fn incomplete_streams_preserve_measured_usage() {
         assert_eq!((failure.usage().input, failure.usage().output), expected);
         assert!(error.to_string().contains(reason));
         assert!(!failure.is_silent());
+        assert!(!failure.is_resample());
         assert!(!is_retryable_interrupted(&error));
     }
 

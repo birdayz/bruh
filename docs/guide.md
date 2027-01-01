@@ -6,6 +6,7 @@ Detailed usage and behaviour. The [README](../README.md) has the overview and qu
 crates/core       the harness: items, provider trait, tool trait, event stream, the loop
 crates/goal       native goal plugin: commands, durable state, structured stop checks
 crates/anthropic  provider: Anthropic Messages API, using an Anthropic API key
+crates/claude-code-sdk  provider: Claude through Claude Code and the Claude Agent SDK
 crates/codex      provider: OpenAI's GPT models on a ChatGPT plan, through the Codex backend
 crates/kimi-code  provider: Kimi Code, using a subscription-backed Console key
 crates/google-ai  provider: Gemini, on a Google AI Ultra plan or with a Gemini API key
@@ -53,8 +54,8 @@ Five things, and the loop is 40 lines of the five.
 ## Auth
 
 Most providers use a credential their vendor issues for third-party use. `codex`
-uses the login of a vendor's own client instead; whether your plan's terms allow
-that is for you to check.
+and `claude-code-sdk` use the login of a vendor's own client instead; whether your
+plan's terms allow that is for you to check.
 
 - **Anthropic** (the default, `anthropic/default`): create an API key in the
   [Anthropic Console] and set `ANTHROPIC_API_KEY`, or set `api_key` on a
@@ -73,6 +74,10 @@ that is for you to check.
   saves to `~/.codex/auth.json`, the file the official Codex CLI uses; an existing
   CLI login works as it is. `auth_path` on a configured instance selects another
   file. See [crates/codex](../crates/codex/README.md).
+- **Claude Code SDK** (`claude-code-sdk`, Linux): needs Node 20 or newer, npm and an
+  installed Claude Code, which keeps the login; bruh never reads it. `bruh providers
+  claude-code-sdk/default setup` downloads the pinned Agent SDK; nothing else does.
+  See [crates/claude-code-sdk](../crates/claude-code-sdk/README.md).
 - **OpenAI-compatible** (`openai-compat`): `OPENAI_API_KEY`, `OPENAI_BASE_URL`
   and `OPENAI_MODEL`, or the same settings on a configured instance.
 
@@ -105,8 +110,10 @@ cargo build --release
 ### Full-screen terminal
 
 Run `bruh --fullscreen` for a scrollable transcript in the alternate screen.
-The usual inline terminal remains the default. The flag also works with
-`--attach` and `--resume`; it does not change one-shot or plain output.
+Inline is the default. To use full screen every time, set `tui.renderer` to
+`fullscreen` in `~/.bruh/config.yaml`. Run `bruh --inline` to switch back for
+one session. Both flags work with `--attach` and `--resume`; neither changes
+one-shot or plain output. With `TERM=dumb` bruh always stays inline.
 
 Press **Ctrl-G** or type `:panel` to show the session's live progress beside
 the conversation. Scroll it with Alt-↑/↓ or the wheel over the panel. In a
@@ -376,14 +383,16 @@ even while a response is streaming.
 
 ```yaml
 tui:
+  renderer: inline              # inline (default) | fullscreen
   scrollback-items: 30          # 0 rewrites everything
   resize-scrollback: preserve   # default: rebuild; keeps earlier terminal history
-  theme: auto                   # --fullscreen only: auto | dark | light
-  colors: auto                  # --fullscreen only: auto | truecolor | 256 | 16 | none
+  theme: auto                   # full screen only: auto | dark | light
+  colors: auto                  # full screen only: auto | truecolor | 256 | 16 | none
 ```
 
 `preserve` only refits the live prompt; older transcript rows retain their original
-wrapping. Both settings reload live, and Ctrl-L remains available in either mode.
+wrapping. The terminal reads these settings at startup. Ctrl-L remains available
+in either mode.
 
 ## Code review
 

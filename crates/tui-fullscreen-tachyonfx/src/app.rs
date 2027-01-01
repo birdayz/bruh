@@ -164,6 +164,8 @@ pub enum Action {
     Open(Panel),
     /// A `:` command for the root's queue or the session.
     Command(Command),
+    /// A `:` command a plugin answers.
+    Plugin(String),
     /// Shift-Tab: the model's next effort.
     CycleEffort,
 }
@@ -200,6 +202,9 @@ pub struct Beside {
     pub computer: Option<pb::ExecutionTarget>,
     /// The queue, and the settings asked for.
     pub inbox: pb::InboxSnapshot,
+    pub plugins: Vec<pb::PluginStatusInfo>,
+    /// The plugins' `:` commands.
+    pub commands: Vec<String>,
 }
 
 /// What the blocks are laid out with.
@@ -1172,6 +1177,16 @@ impl App {
 
     fn notice(&mut self, notice: &pb::Notice) {
         use pb::notice::Level;
+        if let Some(stop) = notice.stop_evaluated.as_option() {
+            self.close_stream();
+            let rows = kit::stop_evaluated(&stop.source, stop.outcome.as_known(), &stop.message);
+            self.push(Kind::Note {
+                // Its own blank row is the block's.
+                rows: rows.into_iter().skip(1).collect(),
+                gap: true,
+            });
+            return;
+        }
         let (glyph, colour) = match notice.level.as_known() {
             Some(Level::LEVEL_ERROR) => ("✘ ", theme::ERR),
             Some(Level::LEVEL_RETRY) => ("↻ ", theme::WARN),
@@ -1231,6 +1246,21 @@ impl App {
             rows: vec![Line::styled(text, Style::default().fg(colour))],
             gap: true,
         });
+    }
+
+    /// What a plugin answered a command: it can be long, so it stays.
+    pub fn answered(&mut self, text: &str) {
+        if !text.trim().is_empty() {
+            self.push(Kind::Note {
+                rows: text
+                    .lines()
+                    .map(|line| Line::styled(line.to_string(), Style::default().fg(theme::MUTED)))
+                    .collect(),
+                gap: true,
+            });
+            self.follow_tail();
+        }
+        self.dirty = true;
     }
 
     /// Coming back is said by the recovery that brings the conversation back.
@@ -2222,6 +2252,9 @@ impl App {
                 }
                 self.composer.edit(Input::submit);
                 if kit::is_command(&text) {
+                    if commands::is_plugins(&text, &self.beside.commands) {
+                        return Action::Plugin(text);
+                    }
                     return match commands::parse(&text) {
                         Command::Quit => Action::Quit,
                         Command::Fork => Action::Fork,
@@ -2301,7 +2334,7 @@ impl App {
         }
         let (prefix, index) = match self.completion.take() {
             Some((prefix, index))
-                if commands::completions(&prefix)
+                if commands::completions(&prefix, &self.beside.commands)
                     .get(index)
                     .is_some_and(|n| *n == typed) =>
             {
@@ -2309,14 +2342,15 @@ impl App {
             }
             _ => (typed, 0),
         };
-        let names = commands::completions(&prefix);
+        let names = commands::completions(&prefix, &self.beside.commands);
         if names.is_empty() {
             self.message = Some(format!("no command starts with :{prefix}"));
             return;
         }
         let index = index % names.len();
+        let completed = format!(":{}", names[index]);
         self.composer.clear();
-        self.composer.insert(&format!(":{}", names[index]));
+        self.composer.insert(&completed);
         self.completion = Some((prefix, index));
     }
 

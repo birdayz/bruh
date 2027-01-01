@@ -472,7 +472,7 @@ impl App {
                 // Tab takes the first: say so before it is pressed.
                 None => (prefix, Some(0)),
             };
-            let names = crate::commands::completions(base);
+            let names = crate::commands::completions(base, &self.beside.commands);
             if names.is_empty() {
                 spans.push(Span::styled(
                     "no such command",
@@ -623,10 +623,21 @@ impl App {
                 Style::default().fg(theme::WARN),
             ));
         }
-        right.push(Span::styled(
-            format!("{}↑ {}↓", abbrev(input), abbrev(self.status.cost.output)),
-            Style::default().fg(theme::MUTED),
-        ));
+        let (plugins, plugins_colour) =
+            bruh_tui::kit::plugin_label(&self.beside.plugins, self.status.phase);
+        let plugins_width = wrap::width(&plugins);
+        if plugins_width > 0 {
+            right.push(Span::styled(plugins, Style::default().fg(plugins_colour)));
+            right.push(Span::styled("  ·  ", Style::default().fg(theme::DIM)));
+        }
+        // On a narrow bar a goal's state goes before the totals.
+        if plugins_width == 0 || area.width >= 72 {
+            right.push(Span::styled(
+                format!("{}↑ {}↓", abbrev(input), abbrev(self.status.cost.output)),
+                Style::default().fg(theme::MUTED),
+            ));
+            right.push(Span::styled("  ·  ", Style::default().fg(theme::DIM)));
+        }
         let context = self.status.context.unwrap_or(self.status.cost.context);
         let mut provider = self.status.provider.clone();
         let mut model = self.status.model.clone();
@@ -649,7 +660,6 @@ impl App {
             }
             None => (abbrev(context), theme::MUTED),
         };
-        right.push(Span::styled("  ·  ", Style::default().fg(theme::DIM)));
         right.push(Span::styled(ctx_text, Style::default().fg(ctx_colour)));
         right.push(Span::raw(" "));
         if self.opening {

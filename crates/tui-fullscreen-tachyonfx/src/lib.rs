@@ -289,6 +289,8 @@ impl Handles {
                 .and_then(|agents| agents.entry("root"))
                 .and_then(|root| root.execution.into_option()),
             inbox: self.inbox.snapshot(),
+            plugins: self.commands.statuses(),
+            commands: self.commands.names(),
         };
         paint(terminal, app)
     }
@@ -378,7 +380,7 @@ impl Handles {
                 Some(secrets) => Box::new(secrets),
                 None => return app.message = Some("no password manager is configured".into()),
             },
-            Panel::Help => Box::new(o::Help::open(commands::help())),
+            Panel::Help => Box::new(o::Help::open(commands::help(&app.beside.commands))),
         };
         app.open_overlay(panel);
     }
@@ -408,6 +410,19 @@ impl Handles {
             }
         }
         app.dirty = true;
+    }
+
+    /// A `:` command a plugin answers, as inline asks it.
+    fn plugin(&self, app: &mut App, line: &str) {
+        match self.commands.prepare(line) {
+            Ok(Some(output)) => app.answered(&output.message.unwrap_or_default()),
+            // The plugin is gone since the command was listed.
+            Ok(None) => app.message = Some(format!("E492: Not an editor command: {line}")),
+            Err(error) => {
+                app.composer.paste(line);
+                app.message = Some(format!("{error:#}"));
+            }
+        }
     }
 
     /// A `:` command for the root's queue or the session.
@@ -590,6 +605,7 @@ async fn run(
         secrets: opts.secrets.clone(),
     };
     let mut agents_watch = opts.agents.as_ref().map(|agents| agents.subscribe());
+    let mut plugins_watch = Some(handles.commands.subscribe());
     let mut tasks_watch = handles.tasks.subscribe_tally();
     let mut secrets_watch = opts.secrets.as_ref().map(|secrets| secrets.subscribe());
     // A panel that must be answered is open: keys are not the composer's.
@@ -745,6 +761,7 @@ async fn run(
                 app.connection_changed(state);
             }
             Some(()) = next_change(&mut agents_watch) => app.dirty = true,
+            Some(()) = next_change(&mut plugins_watch) => app.dirty = true,
             Ok(()) = tasks_watch.changed() => app.dirty = true,
             // The next turn of the loop asks.
             Some(()) = next_change(&mut secrets_watch) => {}
@@ -1012,6 +1029,7 @@ async fn run(
             Action::CycleEffort => {
                 inbox.push_action(link::action(link::ActionKind::CycleEffort(true)));
             }
+            Action::Plugin(line) => handles.plugin(&mut app, &line),
             Action::Command(command) => handles.command(&mut app, command, root.as_ref()),
             Action::Redraw => {
                 let size = terminal.size()?;

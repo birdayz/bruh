@@ -233,12 +233,14 @@ async fn run_on(
     channel: Channel,
     host: Host<'_>,
 ) -> Result<Option<bruh_tui::FinalSession>> {
-    // The full-screen terminal's colours come from it, before the first frame.
+    // The terminal chooses its own renderer and colours, on either host.
     let config = bruh_config::load(&bruh_config::default_path())?;
     // Both hosts now have signal handlers. Paint before opening the conversation;
     // dropping the screen on any error or cancelled attach restores the terminal.
-    let screen = opts
-        .fullscreen
+    let fullscreen = opts.renderer.unwrap_or(config.tui.renderer)
+        == bruh_config::TuiRenderer::Fullscreen
+        && std::env::var("TERM").as_deref() != Ok("dumb");
+    let screen = fullscreen
         .then(|| bruh_tui_fullscreen_tachyonfx::early_frame(crate::fullscreen_colours(&config)))
         .transpose()?;
     bruh_tui::prewarm_highlighting();

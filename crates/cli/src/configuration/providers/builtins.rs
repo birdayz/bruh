@@ -34,6 +34,21 @@ pub(crate) fn register(extensions: &mut ProcessPluginHost<'_>) -> Result<()> {
         )),
     )?;
     extensions.register_provider(
+        ProviderKind::new(bruh_claude_code_sdk::NAME, |_, settings| {
+            bruh_claude_code_sdk::ClaudeCodeSdk::from_settings(settings)
+        })
+        .with_default_instance()
+        .with_login(|_, _| async {
+            bail!("use the official `claude auth login` command; bruh never handles Claude credentials")
+        })
+        .with_action("setup", "Install the pinned Claude Code SDK bridge", |_, _| async {
+            let path = bruh_claude_code_sdk::setup().await?;
+            println!("Claude Code SDK bridge installed at {}", path.display());
+            println!("Authentication stays with Claude Code. Use `claude auth login` if needed.");
+            Ok(())
+        }),
+    )?;
+    extensions.register_provider(
         ProviderKind::new("kimi-code", |_, settings| {
             bruh_kimi_code::KimiCode::from_settings(settings)
         })

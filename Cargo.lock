@@ -723,6 +723,24 @@ dependencies = [
 ]
 
 [[package]]
+name = "bruh-claude-code-sdk"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "async-trait",
+ "bruh-core",
+ "chrono",
+ "libc",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "tempfile",
+ "tokio",
+ "url",
+ "uuid",
+]
+
+[[package]]
 name = "bruh-cli"
 version = "0.1.0"
 dependencies = [
@@ -732,6 +750,7 @@ dependencies = [
  "bruh-agents",
  "bruh-anthropic",
  "bruh-browser",
+ "bruh-claude-code-sdk",
  "bruh-codex",
  "bruh-compute",
  "bruh-compute-docker",

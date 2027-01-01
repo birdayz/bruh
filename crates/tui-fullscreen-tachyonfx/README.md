@@ -1,7 +1,9 @@
 # bruh-tui-fullscreen-tachyonfx
 
-`bruh --fullscreen` opts into a scrollable alternate screen. The default
-terminal stays inline. Ratatui draws the viewport; tachyonfx adds short effects.
+`bruh --fullscreen` opts into a scrollable alternate screen. Inline remains
+the default. If you set `tui.renderer: fullscreen` in the [config](../../docs/specs/config.md#terminal-renderer),
+`bruh --inline` switches back for one run. `TERM=dumb` always stays inline.
+Ratatui draws the viewport; tachyonfx adds short effects.
 
 Markdown links in assistant messages use native terminal hyperlinks (OSC 8).
 Use your terminal's link picker to open them. Copying text keeps the label.
@@ -111,7 +113,8 @@ moves through a panel's rows.
 
 `:` in the composer is the command line, with the inline terminal's commands
 (`:compact`, `:effort [level]`, `:name [text|-]`, `:cd`, `:pwd`, the panels,
-`:secrets`, `:q`); Tab completes and the composer's last row lists what fits.
+`:secrets`, `:q`) and the plugins' (`:goal`), whose answer goes into the
+transcript; Tab completes and the composer's last row lists what fits.
 
 Ctrl-P signs in to a provider that wants a login, and a turn that fails for
 want of one offers it. The sign-in stays until Esc; a click outside does not
@@ -184,5 +187,5 @@ On exit the transcript's last 2,000 rows are written to the normal screen
 
 Viewing another agent's conversation, `--think` expansion, status palette
 customization,
-`:delivery`, `:diagnostics`, `:scripts`, plugin commands, images, the script call log past what a result itemized
+`:delivery`, `:diagnostics`, `:scripts`, images, the script call log past what a result itemized
 (`ListExecutionCalls`).

@@ -22,8 +22,9 @@ alternatives apply simultaneously. No dependency license changes bruh's own
 license or grants rights in a separately operated service. Manifest metadata is
 not a substitute for per-file terms.
 
-<!-- cargo-lock-sha256: 3e17179aa78ec37e62ffdee6a2fdc310d6d59da6729a1a5656d532988e6cbf0b -->
+<!-- cargo-lock-sha256: d16b50df8a1790c38594ce74237177dff5d0434c0208cd689d53118a7a1b4736 -->
 <!-- ui-lock-sha256: 62ce7d16824e0f275af4038e1d05ff26eef22084f6f9e808f6df0fe43178bb5c -->
+<!-- notice-source-sha256: crates/claude-code-sdk/NOTICE fb5bc38161725088713402f04db040d3621b97f06db228dbd3a8de6cedc0e816 -->
 <!-- notice-source-sha256: crates/compute-substrate/fixtures/LICENSE-APACHE-2.0 cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30 -->
 <!-- notice-source-sha256: crates/script/node/LICENSE 8e603aa87c70d36e497004f0dec63111511cb61b7d65ace12e10ea791599286c -->
 <!-- notice-source-sha256: crates/script/node/VERSION b26441604894a1a4e4cac96bfb464737575d9b6a2e8b9d3e996283005bd67b37 -->
@@ -33,7 +34,7 @@ not a substitute for per-file terms.
 <!-- notice-source-sha256: crates/web/ui/licenses/KATEX-FONTS.txt 44943b2a7497d21a14fb6f04d58bf99055efb63abbc9edc6dc2587c55bd5868e -->
 <!-- notice-source-sha256: crates/web/ui/licenses/MODELS-DEV-LOGOS.txt 6e842e40ddabf392974a47cb18b1e46738c4b35b20e156fca9a8e7b9656727a7 -->
 <!-- notice-source-sha256: crates/web/ui/licenses/NEWSREADER.txt 26028ec4e13b650065fa525a09532176f8a668b76ff849ea01c564a7480f91e7 -->
-<!-- notice-source-sha256: crates/web/ui/licenses/collect-notices.mjs 0d6ec9a88e2f6a45cee2ca82520831f11aef980d25336bda510d6647b03a843b -->
+<!-- notice-source-sha256: crates/web/ui/licenses/collect-notices.mjs 6d02c7ae8f928cc3ee39d349aadd10c29c783e7d14113ba50d7fd243fa6b757c -->
 <!-- notice-source-sha256: crates/web/ui/licenses/rust-upstream/Aleph-Alpha--ts-rs--1dce5297090804082e9639d2b7d851ba815aa359--LICENSE db7f7f8e7236a2d0b41b855b2501b7b913caebbcda6ce498637a304ad1706ce1 -->
 <!-- notice-source-sha256: crates/web/ui/licenses/rust-upstream/DelSkayn--rquickjs--d7ef5eeae702fea24c03643064de454f1c1dd4b0--LICENSE 976ad3d07927343ab99b31510625acba89eac8e0e517c712925620ddeda91b70 -->
 <!-- notice-source-sha256: crates/web/ui/licenses/rust-upstream/DoumanAsh--clipboard-win--3b27cf2bfd1adcfa6e0264eb51c1025ddaf0f342--LICENSE c9bff75738922193e67fa726fa225535870d2aa1059f91452c411736284ad566 -->
@@ -525,6 +526,11 @@ not a substitute for per-file terms.
   adapt the Apache-2.0 Google LLC schema at
   f69f41d36fccd9ac5535b320696381ac83b9089e. Their copyright/modification notices
   remain in crates/compute-substrate/src/{wire,resources,egress}.rs.
+- The Claude Agent SDK bridge's context-window discovery in
+  crates/claude-code-sdk/bridge is adapted from OpenCode 2.2.3 at
+  082ac6281fd395c2d0c17fd3c38214db2f89621f (MIT). The Agent SDK itself is
+  proprietary, is not part of bruh, and is downloaded from npm only by the
+  explicit setup action.
 - Geist, Newsreader, and KaTeX fonts retain their own OFL-1.1 copyright and
   reserved-name statements below. KaTeX's JavaScript MIT grant does not replace
   the fonts' terms.
@@ -1832,8 +1838,9 @@ The referenced notice numbers identify full legal text, not just SPDX labels.
 | Vendored/adapted: KaTeX 0.16.47 fonts | OFL-1.1 | [656](#notice-656) |
 | Vendored/adapted: models.dev provider logos 47bca0693e957d595bd28feae9bf70edc19d1896 | MIT | [657](#notice-657) |
 | Vendored/adapted: Substrate protobuf projections f69f41d36fccd9ac5535b320696381ac83b9089e, Copyright 2026 Google LLC | Apache-2.0 | [20](#notice-20) |
-| vendored:shadcn/ui@4.21.0 | See included legal text | [658](#notice-658) |
-| vendored:Node-WPT-legacy-W3C | See included legal text | [659](#notice-659), [660](#notice-660), [661](#notice-661) |
+| Vendored/adapted: OpenCode 2.2.3 prompt-free context probe (Claude Agent SDK bridge) | MIT | [658](#notice-658) |
+| vendored:shadcn/ui@4.21.0 | See included legal text | [659](#notice-659) |
+| vendored:Node-WPT-legacy-W3C | See included legal text | [660](#notice-660), [661](#notice-661), [662](#notice-662) |
 
 ## Full license and notice texts
 
@@ -42132,6 +42139,42 @@ SOFTWARE.
 ### Notice 658
 
 Sources:
+- crates/claude-code-sdk/NOTICE
+
+`````text
+Early context-window discovery is adapted from OpenCode v2.2.3:
+https://github.com/anomalyco/opencode/blob/v2.2.3/packages/core/src/plugin/provider/claude-agent/claude/probe.ts
+Source revision: 082ac6281fd395c2d0c17fd3c38214db2f89621f
+
+The adaptation uses the public Claude Agent SDK's prompt-free model selection
+and summary context controls. Other provider behavior remains bruh's own.
+
+MIT License
+
+Copyright (c) 2025 opencode
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+`````
+
+### Notice 659
+
+Sources:
 - https://raw.githubusercontent.com/shadcn-ui/ui/7c9eaba1c0a6404c990c144a654792e3313c650d/LICENSE.md
 
 `````text
@@ -42158,7 +42201,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 `````
 
-### Notice 659
+### Notice 660
 
 Sources:
 - https://www.w3.org/Consortium/Legal/2008/04-testsuite-copyright.html
@@ -42188,7 +42231,7 @@ been invented; the license's example copyright placeholder remains a
 placeholder, not an attribution assigned to the fixtures.
 `````
 
-### Notice 660
+### Notice 661
 
 Sources:
 - https://www.w3.org/copyright/test-suite-license-2008/
@@ -42225,7 +42268,7 @@ Disclaimers
 THIS WORK IS PROVIDED BY W3C, MIT, ERCIM, KEIO, BEIHANG, THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS" AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE DISCLAIMED. IN NO EVENT SHALL W3C, MIT, ERCIM, KEIO, BEIHANG, THE COPYRIGHT OWNER OR CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 `````
 
-### Notice 661
+### Notice 662
 
 Sources:
 - https://www.w3.org/copyright/3-clause-bsd-license-2008/

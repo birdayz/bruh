@@ -210,6 +210,14 @@ until stage 2 the in-process terminal repainted live). A malformed colour or
 unknown palette field rejects the candidate as a whole, so a terminal starting
 then uses the last-known-good palette. Selection writes preserve the palette.
 
+### Terminal renderer
+
+`tui.renderer` chooses the interactive terminal's display at startup: `inline`
+(the default) uses native scrollback; `fullscreen` uses an alternate screen.
+`--inline` and `--fullscreen` override it for one invocation. The last flag
+wins. With `TERM=dumb` the terminal always uses inline. Neither setting nor
+flags change plain or one-shot output.
+
 ### Full-screen colours
 
 The full-screen terminal (`--fullscreen`) draws Tokyo Night and adapts each

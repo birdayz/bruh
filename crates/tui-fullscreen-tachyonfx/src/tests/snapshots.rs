@@ -70,7 +70,7 @@ fn scene(name: &str) -> App {
             app.load(&[user("hello"), assistant("A reply.")], 1);
             app.event(key(crossterm::event::KeyCode::F(1)));
             app.open_overlay(Box::new(bruh_tui::overlays::Help::open(
-                crate::commands::help(),
+                crate::commands::help(&[]),
             )));
         }
         "empty" => app.load(&[], 0),
