@@ -462,6 +462,11 @@ uv run bench/hlb_score.py bench/runs/<tb-run> bench/runs/<swe-run> --arm bruh-de
 uv run bench/hlb_score.py bench/runs/<tb-run> bench/runs/<swe-run> --arm opencode-deepinfra
 ```
 
+**Leaderboard Lite.** The `hlb-lite-*` suites are the setups the board runs a community
+harness on before a full evaluation: GLM-5.3-Flash low, DeepSeek-V4.1-Flash low and
+Inkling 2 Mini max, one attempt on each of 137 tasks (the `lite` lists in
+`hlb_subsets.json`), on the same route and key.
+
 To A/B a change on these tasks, run both arms in one job against a pinned baseline
 build (the `bruh-pinned` arm reads `bench/dist/bruh-baseline`):
 

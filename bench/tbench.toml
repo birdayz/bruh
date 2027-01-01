@@ -202,6 +202,68 @@ attempts = 3
 prune = true
 chunk = 8
 
+# Leaderboard Lite's three setups (hlb/data/community_light.json, version
+# 2026-12-18b): one attempt per task, all of Terminal-Bench and 50 DeepSWE tasks.
+[suites.hlb-lite-tb-deepseek]
+dataset = "hlb-tb21"
+tasks = "@hlb:terminal-bench-2.1:lite"
+model = "deepseek/deepseek-ai/DeepSeek-V4.1-Flash"
+effort = "low"
+arms = ["bruh-deepinfra"]
+attempts = 1
+prune = true
+chunk = 10
+
+[suites.hlb-lite-swe-deepseek]
+dataset = "hlb-deepswe"
+tasks = "@hlb:deep-swe:lite"
+model = "deepseek/deepseek-ai/DeepSeek-V4.1-Flash"
+effort = "low"
+arms = ["bruh-deepinfra"]
+attempts = 1
+prune = true
+chunk = 8
+
+[suites.hlb-lite-tb-glm]
+dataset = "hlb-tb21"
+tasks = "@hlb:terminal-bench-2.1:lite"
+model = "deepseek/zai-org/GLM-5.3-Flash"
+effort = "low"
+arms = ["bruh-deepinfra-glm"]
+attempts = 1
+prune = true
+chunk = 10
+
+[suites.hlb-lite-swe-glm]
+dataset = "hlb-deepswe"
+tasks = "@hlb:deep-swe:lite"
+model = "deepseek/zai-org/GLM-5.3-Flash"
+effort = "low"
+arms = ["bruh-deepinfra-glm"]
+attempts = 1
+prune = true
+chunk = 8
+
+[suites.hlb-lite-tb-inkling]
+dataset = "hlb-tb21"
+tasks = "@hlb:terminal-bench-2.1:lite"
+model = "deepseek/thinkingmachines/Inkling-2-Mini"
+effort = "max"
+arms = ["bruh-deepinfra-inkling"]
+attempts = 1
+prune = true
+chunk = 10
+
+[suites.hlb-lite-swe-inkling]
+dataset = "hlb-deepswe"
+tasks = "@hlb:deep-swe:lite"
+model = "deepseek/thinkingmachines/Inkling-2-Mini"
+effort = "max"
+arms = ["bruh-deepinfra-inkling"]
+attempts = 1
+prune = true
+chunk = 8
+
 [suites.hlb-tb]
 dataset = "hlb-tb21"
 tasks = "@hlb:terminal-bench-2.1:full"
@@ -236,6 +298,18 @@ agent = "bench.harbor.bruh_agent:Bruh"
 agent = "bench.harbor.bruh_agent:Bruh"
 env = { BRUH_PROVIDER = "deepseek/deepinfra" }
 kwargs = { config = { providers = { deepseek = { deepinfra = { base_url = "https://api.deepinfra.com/v1/openai", max_output_tokens = 393216 } } } } }
+
+[arms.bruh-deepinfra-glm]
+# The same route for the Lite setups' other models, each with its own longest
+# reply (the board's limits, hlb/data/models.json).
+agent = "bench.harbor.bruh_agent:Bruh"
+env = { BRUH_PROVIDER = "deepseek/deepinfra" }
+kwargs = { config = { providers = { deepseek = { deepinfra = { base_url = "https://api.deepinfra.com/v1/openai", max_output_tokens = 131072 } } } } }
+
+[arms.bruh-deepinfra-inkling]
+agent = "bench.harbor.bruh_agent:Bruh"
+env = { BRUH_PROVIDER = "deepseek/deepinfra" }
+kwargs = { config = { providers = { deepseek = { deepinfra = { base_url = "https://api.deepinfra.com/v1/openai", max_output_tokens = 943718 } } } } }
 
 [arms.bruh-deepinfra-pinned]
 agent = "bench.harbor.bruh_agent:Bruh"
