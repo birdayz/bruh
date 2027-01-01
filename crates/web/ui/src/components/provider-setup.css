@@ -1,0 +1,131 @@
+.setup {
+  display: grid;
+  gap: 2px;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.setup h3 {
+  margin: 12px 0 4px;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--muted-foreground);
+}
+.setup > div:first-child h3 { margin-top: 0; }
+.setup-row, .setup-back {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.setup-back {
+  justify-self: start;
+  margin-bottom: 12px;
+  color: var(--muted-foreground);
+  font-size: 13px;
+}
+.setup > div { min-width: 0; }
+.setup-provider {
+  display: flex;
+  align-items: center;
+  min-width: 0;
+  gap: 10px;
+  width: 100%;
+  padding: 8px 10px;
+  border-radius: 8px;
+  text-align: left;
+  font-size: 13.5px;
+}
+.setup-provider:hover { background: var(--accent); }
+.setup-provider:focus-visible { background: var(--muted); outline: 2px solid var(--ring); }
+.setup-provider b { font-size: 12px; color: var(--primary); }
+.setup-provider strong { font-weight: 600; }
+.setup-provider span {
+  flex: 1;
+  min-width: 0;
+  color: var(--muted-foreground);
+  font-size: 12.5px;
+  overflow-wrap: anywhere;
+}
+.setup-connect {
+  display: grid;
+  gap: 12px;
+  padding: 10px 0 14px;
+  font-size: 13px;
+  overflow-wrap: anywhere;
+  min-width: 0;
+}
+.setup-connect label {
+  display: grid;
+  gap: 4px;
+  min-width: 0;
+}
+.setup-connect label > span {
+  font-size: 12px;
+  font-weight: 600;
+}
+.setup-connect label input,
+.setup-connect label select {
+  width: 100%;
+  min-width: 0;
+  padding: 7px 9px;
+  border: 1px solid var(--input);
+  border-radius: 7px;
+  background: transparent;
+  font-size: 13px;
+}
+.setup-connect small,
+.setup-note {
+  color: var(--muted-foreground);
+  font-size: 12px;
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+}
+.setup-connect small a {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  color: var(--foreground);
+  text-decoration: underline;
+}
+.setup-problem,
+.setup-warning {
+  margin: 0;
+  font-size: 12.5px;
+  line-height: 1.45;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.setup-problem { color: var(--destructive); }
+.setup-warning { color: var(--warning); }
+.setup-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+/* On the home page, where there are no projects yet. */
+.setup-first {
+  display: grid;
+  gap: 8px;
+  max-width: 40rem;
+  width: 100%;
+  margin: 0 auto;
+  padding: 16px;
+  background: var(--card);
+  border: 1px solid var(--border);
+  border-radius: 12px;
+}
+.setup-first .home-heading { margin: 0; font-size: 16px; }
+.setup-first > p { margin: 0; color: var(--muted-foreground); font-size: 13px; }
+.setup-dialog {
+  max-height: min(92dvh, 760px);
+  overflow-y: auto;
+}
+@media (max-width: 540px) {
+  .setup-provider { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 2px; }
+  .setup-provider span { grid-row: 2; }
+  .setup-provider :is(b, svg) { grid-area: 1 / 2 / 3; }
+}
+@media (pointer: coarse) {
+  .setup-provider { min-height: 44px; }
+  .setup-connect label input,
+  .setup-connect label select { font-size: 16px; }
+}

@@ -15,6 +15,9 @@ import {
   ConfigureResponseSchema,
   GetModelInfoResponseSchema,
   ListProvidersResponseSchema,
+  ProviderNotReadySchema,
+  GetProviderSetupResponseSchema,
+  SaveProviderSetupResponseSchema,
   BrowserControl,
   BrowserControlAction,
   EntrySchema,
@@ -179,6 +182,8 @@ vi.mock("./lib/rpc", async (original) => {
       send: vi.fn(async () => ({})),
       configure: vi.fn(),
       listProviders: vi.fn(),
+      getProviderSetup: vi.fn(),
+      saveProviderSetup: vi.fn(),
       getModelInfo: vi.fn(),
       renameConversation: vi.fn(async () => ({ title: "", revision: 9n })),
       stop: vi.fn(async () => ({})),
@@ -789,6 +794,188 @@ it("opens in the dark theme where the LCARS look, now gone, was saved", async ()
   expect(items.some((text) => text?.includes("LCARS"))).toBe(false);
 });
 
+function offerSetup() {
+  const id = { type: "detected", name: "default" };
+  vi.mocked(client.getProviderSetup).mockResolvedValue(create(GetProviderSetupResponseSchema, { providers: [
+    { id, label: "Detected", heading: "Ready", found: "running, 1 model", ready: true, address: "http://127.0.0.1:11434/v1" },
+    { id: { type: "missing", name: "default" }, label: "Missing", heading: "API key", takesKey: true },
+  ] }));
+  vi.mocked(client.saveProviderSetup).mockResolvedValue(create(SaveProviderSetupResponseSchema, {
+    result: { case: "saved", value: { model: "m1" } },
+  }));
+}
+
+it("replaces projects only on first run and accepts a detected server only on confirmation", async () => {
+  offerSetup();
+  const id = { type: "missing", name: "default" };
+  vi.mocked(client.listProviders).mockResolvedValue(create(ListProvidersResponseSchema, {
+    firstRun: true, defaultProvider: id, providers: [{ id, available: false }],
+  }));
+  await act(async () => root.render(<App />));
+  await settle();
+  expect(container.textContent).not.toContain("Your projects");
+  expect(document.activeElement).toBe(button("Detected"));
+  expect(live()).toEqual([]);
+  await act(async () => button("Detected").click());
+  await settle();
+  expect(live().map((s) => s.id)).toEqual(["new-1"]);
+  const provider = { type: "detected", name: "default" };
+  await snapshot([{ status: status("root", { provider, model: "m1" }) }]);
+  expect(container.textContent).toContain("Detected · m1");
+  await snapshot([{ status: status("root", { provider: { ...provider, name: "work" }, model: "other" }) }]);
+  expect(container.textContent).not.toContain("Change in Model settings");
+});
+
+it.each([false, true])("deliberate setup saves without creating a conversation (first run: %s)", async (firstRun) => {
+  offerSetup();
+  vi.mocked(client.listProviders).mockResolvedValue(create(ListProvidersResponseSchema, {
+    defaultProvider: { type: "missing", name: "default" }, firstRun,
+  }));
+  await act(async () => root.render(<App />));
+  await settle();
+  expect(!!container.querySelector(".setup-first")).toBe(firstRun);
+  await act(async () => button("Set up").click());
+  const choose = document.querySelector<HTMLButtonElement>('[role="dialog"] .setup-provider')!;
+  expect(document.activeElement).toBe(choose);
+  const missing = document.querySelectorAll<HTMLButtonElement>('[role="dialog"] .setup-provider')[1];
+  await act(async () => missing.click());
+  const input = document.querySelector<HTMLInputElement>('[role="dialog"] input[type="password"]')!;
+  await act(async () => {
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input, "sentinel-key");
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+  await act(async () => input.form!.requestSubmit());
+  await settle();
+  expect(vi.mocked(client.saveProviderSetup).mock.lastCall?.[0]).toMatchObject({
+    provider: { type: "missing", name: "default" }, key: "sentinel-key", select: true,
+  });
+  expect(JSON.stringify([localStorage, sessionStorage])).not.toContain("sentinel-key");
+  expect(document.querySelector('[role="dialog"]')).toBeNull();
+  expect(client.listProviders).toHaveBeenCalledTimes(2);
+  expect(container.textContent).toContain("Your projects");
+  expect(live()).toEqual([]);
+});
+
+it("retries an unchosen first-run refusal once in the same project and shows its actual model", async () => {
+  offerSetup();
+  const cwd = "/p/start";
+  const provider = { type: "missing", name: "default" };
+  vi.mocked(client.listConversations).mockResolvedValueOnce({ conversations: [
+    { id: "old", title: "Earlier work", model: "m", activity: 2n, revision: 1n, cwd },
+  ] } as never);
+  vi.mocked(client.listProviders).mockResolvedValue(create(ListProvidersResponseSchema, {
+    firstRun: true, defaultProvider: provider, providers: [{ id: provider, available: false }],
+  }));
+  const attempt = vi.mocked(client.createConversation).mockClear().mockRejectedValueOnce(
+    new ConnectError("No key", Code.FailedPrecondition, undefined, [
+      { desc: ProviderNotReadySchema, value: create(ProviderNotReadySchema, { provider }) },
+    ]),
+  );
+  await act(async () => root.render(<App />));
+  await settle();
+  await act(async () => container.querySelector<HTMLButtonElement>(`.board-head[title="${cwd}"]`)!.click());
+  await settle();
+  await act(async () => document.querySelector<HTMLButtonElement>('[role="dialog"] .setup-provider')!.click());
+  await settle();
+  expect(vi.mocked(client.saveProviderSetup).mock.lastCall?.[0]).toMatchObject({
+    provider: { type: "detected", name: "default" }, select: true,
+  });
+  expect(attempt.mock.calls).toEqual([[{ cwd }], [{ cwd }]]);
+  expect(live().map((s) => s.id)).toEqual(["new-1"]);
+  await snapshot([{ status: status("root", { cwd, provider: { type: "detected", name: "default" }, model: "saved-model" }) }]);
+  const dismiss = container.querySelector<HTMLButtonElement>('[aria-label="Dismiss setup notice"]')!;
+  expect(dismiss.parentElement?.textContent).toContain("Detected · saved-model");
+  await act(async () => dismiss.click());
+  expect(container.textContent).not.toContain("Change in Model settings");
+});
+
+it.each(["chosen", "unavailable", "other ready", "old host", "list failed"])(
+  "keeps projects and shows the original refusal instead of setup: %s", async (scenario) => {
+    const provider = { type: "missing", name: "default" };
+    const list = vi.mocked(client.listProviders);
+    if (scenario === "list failed") list.mockRejectedValue(new Error("offline"));
+    else if (scenario !== "old host") list.mockResolvedValue(create(ListProvidersResponseSchema, {
+      defaultProvider: provider, firstRun: false, providers: [
+        { id: provider, available: false },
+        { id: { type: "other", name: "default" }, available: scenario === "other ready" },
+      ],
+    }));
+    vi.mocked(client.getProviderSetup).mockClear();
+    vi.mocked(client.createConversation).mockRejectedValueOnce(
+      new ConnectError("No key", Code.FailedPrecondition, undefined, [
+        { desc: ProviderNotReadySchema, value: create(ProviderNotReadySchema, { provider, chosen: scenario === "chosen" }) },
+      ]),
+    );
+    await renderNew();
+    expect(container.textContent).toContain("Your projects");
+    expect(container.textContent).toContain("No key");
+    expect(container.textContent).toContain("Providers → Set up");
+    expect(client.getProviderSetup).not.toHaveBeenCalled();
+    expect(list).toHaveBeenCalledTimes(scenario === "chosen" ? 1 : 2);
+    expect(document.querySelector('[role="dialog"]')).toBeNull();
+  },
+);
+
+it.each(["denied", "failed"])("does not reuse Home's first-run permission after a %s recheck", async (result) => {
+  offerSetup();
+  vi.mocked(client.getProviderSetup).mockClear();
+  const list = vi.mocked(client.listProviders).mockResolvedValueOnce(create(ListProvidersResponseSchema, { firstRun: true }));
+  if (result === "denied") list.mockResolvedValueOnce(create(ListProvidersResponseSchema, { firstRun: false }));
+  else list.mockRejectedValueOnce(new Error("offline"));
+  const provider = { type: "missing", name: "default" };
+  vi.mocked(client.createConversation).mockRejectedValueOnce(
+    new ConnectError("No key", Code.FailedPrecondition, undefined, [
+      { desc: ProviderNotReadySchema, value: create(ProviderNotReadySchema, { provider }) },
+    ]),
+  );
+  await renderNew();
+  expect(client.getProviderSetup).toHaveBeenCalledTimes(1);
+  expect(container.textContent).toContain("Your projects");
+  expect(container.textContent).toContain("Providers → Set up");
+  expect(document.querySelector('[role="dialog"]')).toBeNull();
+});
+
+it("does not open a save-only dialog while checking a creation refusal", async () => {
+  offerSetup();
+  const provider = { type: "missing", name: "default" };
+  let approve!: () => void;
+  vi.mocked(client.listProviders).mockResolvedValueOnce(create(ListProvidersResponseSchema))
+    .mockImplementationOnce(() => new Promise((resolve) => {
+      approve = () => resolve(create(ListProvidersResponseSchema, { firstRun: true }));
+    }));
+  vi.mocked(client.createConversation).mockRejectedValueOnce(
+    new ConnectError("No key", Code.FailedPrecondition, undefined, [
+      { desc: ProviderNotReadySchema, value: create(ProviderNotReadySchema, { provider }) },
+    ]),
+  );
+  await renderNew();
+  expect(button("Set up")).toBeUndefined();
+  await act(async () => approve());
+  expect(document.querySelector('[role="dialog"] .setup-provider')).not.toBeNull();
+  expect(button("Set up")).toBeDefined();
+});
+
+it("does not reopen setup if the first-run retry fails", async () => {
+  offerSetup();
+  const provider = { type: "missing", name: "default" };
+  const failure = new ConnectError("No key", Code.FailedPrecondition, undefined, [
+    { desc: ProviderNotReadySchema, value: create(ProviderNotReadySchema, { provider }) },
+  ]);
+  vi.mocked(client.listConversations).mockResolvedValueOnce({ conversations: [
+    { id: "old", title: "Earlier work", model: "m", activity: 2n, revision: 1n, cwd: "/p/start" },
+  ] } as never);
+  vi.mocked(client.listProviders).mockResolvedValue(create(ListProvidersResponseSchema, { firstRun: true }));
+  const attempt = vi.mocked(client.createConversation).mockClear().mockRejectedValueOnce(failure).mockRejectedValueOnce(failure);
+  await renderNew();
+  await act(async () => document.querySelector<HTMLButtonElement>('[role="dialog"] .setup-provider')!.click());
+  await settle();
+  expect(attempt.mock.calls).toEqual([[{ cwd: "" }], [{ cwd: "" }]]);
+  expect(document.querySelector('[role="dialog"]')).toBeNull();
+  expect(document.body.textContent).toContain("No key");
+  expect(document.body.textContent).toContain("Providers → Set up");
+  expect(client.listProviders).toHaveBeenCalledTimes(3); // Home, refusal and post-save refresh.
+});
+
 it("says on the home page why a new conversation could not start, and stays there", async () => {
   vi.mocked(client.createConversation).mockRejectedValueOnce(
     new ConnectError("anthropic: not signed in", Code.FailedPrecondition),
@@ -820,6 +1007,49 @@ it("starts afresh in its place, without a history entry, when a conversation thi
   expect(window.location.pathname).toBe("/c/new-2");
   expect(window.history.length).toBe(entries);
   expect(container.querySelector('.connection-banner[role="alert"]')).toBeNull();
+});
+
+it("keeps deliberate setup save-only when Back reaches a forgotten conversation", async () => {
+  offerSetup();
+  await renderNew();
+  await act(async () => container.querySelector<HTMLButtonElement>('.wordmark[title="Home"]')!.click());
+  await settle();
+  await act(async () => button("Set up").click());
+  const choose = document.querySelector<HTMLButtonElement>('[role="dialog"] .setup-provider')!;
+  await act(async () => window.history.back());
+  await until(() => live()[0]?.id === "new-1", "Back to open the forgotten conversation");
+  const provider = { type: "missing", name: "default" };
+  vi.mocked(client.listProviders).mockResolvedValue(create(ListProvidersResponseSchema, { firstRun: true }));
+  const attempt = vi.mocked(client.createConversation).mockClear().mockRejectedValueOnce(
+    new ConnectError("No key", Code.FailedPrecondition, undefined, [
+      { desc: ProviderNotReadySchema, value: create(ProviderNotReadySchema, { provider }) },
+    ]),
+  );
+  await act(async () => live()[0].fail(new ConnectError("no conversation `new-1`", Code.NotFound)));
+  await settle();
+  expect(window.location.pathname).toBe("/");
+  expect(document.querySelector('[role="dialog"] .setup-provider')).toBe(choose);
+  await act(async () => choose.click());
+  await settle();
+  expect(document.querySelector('[role="dialog"]')).toBeNull();
+  expect(attempt).toHaveBeenCalledTimes(1);
+  expect(live()).toEqual([]);
+});
+
+it("reports a failed replacement after restart instead of opening setup on a configured host", async () => {
+  await renderNew();
+  const provider = { type: "missing", name: "default" };
+  vi.mocked(client.listProviders).mockResolvedValue(create(ListProvidersResponseSchema, { firstRun: false }));
+  vi.mocked(client.createConversation).mockRejectedValueOnce(
+    new ConnectError("No key", Code.FailedPrecondition, undefined, [
+      { desc: ProviderNotReadySchema, value: create(ProviderNotReadySchema, { provider }) },
+    ]),
+  );
+  await act(async () => live()[0].fail(new ConnectError("no conversation `new-1`", Code.NotFound)));
+  await settle();
+  expect(window.location.pathname).toBe("/");
+  expect(document.querySelector('[role="dialog"]')).toBeNull();
+  expect(container.querySelector('.home-panel [role="alert"]')?.textContent).toContain("No key");
 });
 
 it("shows a link to a missing conversation as failed in place and creates none", async () => {

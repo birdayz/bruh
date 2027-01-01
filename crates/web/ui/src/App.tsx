@@ -46,6 +46,7 @@ import { decodeTranscriptCache, TranscriptLog } from "./lib/transcript-cache";
 import { transcriptStorage } from "./lib/transcript-storage";
 import { forkKey } from "./lib/fork";
 import { HomePage, ProjectHero } from "./components/home-page";
+import { ProviderSetup, type SetupNotice } from "./components/provider-setup";
 import { conversationPath, createdInThisTab, linkedConversation, rememberCreated } from "./lib/route";
 import { mergeTitles, observeTitle, reuseChats, type TitleObservation } from "./lib/titles";
 import { applyListChange, toChat } from "./lib/conversation-list";
@@ -54,7 +55,7 @@ import { agentColor, waitingNotice } from "./lib/agents";
 import { ExecutionScopeContext } from "./lib/execution-calls";
 import { BrowserControl, BrowserControlAction, SessionSwitchState, type McpServer, type McpSettings, type SessionSwitch } from "./gen/bruh/web/v1/web_pb";
 import { paneWidth } from "./lib/browser";
-import type { ProviderId } from "./lib/provider";
+import { providerNotReady, sameProvider, type ProviderId } from "./lib/provider";
 import { blurOutside, isMobileLayout, SIDEBAR_WIDTH } from "./lib/layout";
 import { applyTheme, initialTheme, saveTheme, type Theme } from "./lib/theme";
 import { useSidebarSwipe } from "./lib/sidebar-swipe";
@@ -280,6 +281,18 @@ const overlayOpen = () =>
 /** An input method is composing text; its keys are its own. */
 const composing = (e: KeyboardEvent) => e.isComposing || e.keyCode === 229;
 
+/** Only a fresh host can turn an unchosen refusal into setup (no error to show). */
+async function creationError(error: unknown, allowAutomatic: boolean, signal?: AbortSignal): Promise<string | undefined> {
+  const detail = providerNotReady(error);
+  if (!detail) return errorMessage(error);
+  if (allowAutomatic && !detail.chosen) {
+    try {
+      if ((await client.listProviders({}, { signal })).firstRun === true) return undefined;
+    } catch { /* Keep the original refusal when the host cannot confirm first run. */ }
+  }
+  return `${errorMessage(error)} Open Home → Providers → Set up to choose a provider.`;
+}
+
 export default function App() {
   const [auth, setAuth] = useState<"loading" | "in" | "out">("loading");
   const signedOut = auth === "out";
@@ -396,6 +409,14 @@ export default function App() {
   const [dragging, setDragging] = useState(false);
   const [uploading, setUploading] = useState(false);
   const [creating, setCreating] = useState(false);
+  // When cwd is present, retry creation in that same directory after setup.
+  const [setup, setSetup] = useState<{ cwd?: string } | null>(null);
+  const [setupRevision, setSetupRevision] = useState(0);
+  // After a creation attempt, its own check supersedes Home’s first-run snapshot.
+  const [offerInlineSetup, setOfferInlineSetup] = useState(true);
+  const [setupNotice, setSetupNotice] = useState<SetupNotice & { id: string }>();
+  const openSetup = useCallback(() => setSetup({}), []);
+  useEffect(() => { if (auth !== "in") setSetup(null); }, [auth]);
   const [forkSource, setForkSource] = useState<string | null>(null);
   const [forking, setForking] = useState(false);
   const [forkError, setForkError] = useState<string | null>(null);
@@ -824,18 +845,24 @@ export default function App() {
           if (isCode(e, Code.NotFound) && createdInThisTab(conversation)) {
             flush();
             let id: string | null = null;
+            let failure: string | undefined;
+            const cwd = picked.current ?? "";
             try {
               ({ id } = await client.createConversation(
-                { cwd: picked.current ?? "" },
+                { cwd },
                 { signal },
               ));
               rememberCreated(id);
-            } catch {
-              // The home page takes its place instead.
+            } catch (error) {
+              if (signal.aborted) return;
+              setOfferInlineSetup(false);
+              failure = await creationError(error, true, signal);
+              if (failure === undefined && !signal.aborted) setSetup((current) => current ?? { cwd });
             }
             if (signal.aborted) return;
             replaceAddress.current = true;
             dispatch([{ type: "opening", id }]);
+            if (failure !== undefined) notify(failure);
             setConversation(id);
             return;
           }
@@ -958,21 +985,30 @@ export default function App() {
     return () => window.removeEventListener("popstate", popped);
   }, [openChat, goHome]);
   /** A new conversation in `cwd`; by default in the picked project. */
-  const newChat = useCallback(async (cwd?: string) => {
+  const newChat = useCallback(async (cwd = picked.current ?? "", afterSetup?: SetupNotice) => {
     if (uploadBusy.current) return;
+    setOfferInlineSetup(false);
     setCreating(true);
     try {
-      const { id } = await client.createConversation({
-        cwd: cwd ?? picked.current ?? "",
-      });
+      const { id } = await client.createConversation({ cwd });
       rememberCreated(id);
+      if (afterSetup) setSetupNotice({ id, ...afterSetup });
       openChat(id);
     } catch (e) {
-      notify(errorMessage(e));
+      const failure = await creationError(e, afterSetup === undefined);
+      if (authRef.current !== "in") return;
+      if (failure === undefined) setSetup((current) => current ?? { cwd });
+      else notify(failure);
     } finally {
       setCreating(false);
     }
   }, [openChat, notify]);
+  function setupSaved(notice: SetupNotice, cwd?: string) {
+    setSetup(null);
+    setOfferInlineSetup(false);
+    setSetupRevision((n) => n + 1);
+    if (cwd !== undefined) void newChat(cwd, notice);
+  }
   const forkChat = useCallback(async () => {
     if (!forkSource || forking) return;
     // Keep the same key until a successful response, including across reload.
@@ -1521,6 +1557,12 @@ export default function App() {
   // notice, its start page or its transcript, then the composer.
   const body = (
           <>
+            {setupNotice?.id === conversation && root && empty && sameProvider(setupNotice.provider, root.status.provider) && (
+              <div className="connection-banner" role="status">
+                <span>{setupNotice.summary} · {root.status.model} · Change in Model settings</span>
+                <button aria-label="Dismiss setup notice" onClick={() => setSetupNotice(undefined)}><X size={14} /></button>
+              </div>
+            )}
             {forkNotice?.id === conversation && (
               <div className="connection-banner" role="status">
                 <span>
@@ -2015,6 +2057,10 @@ export default function App() {
               onStar={toggleStar}
               onNewChat={startChat}
               onOpen={openChat}
+              onSetUp={creating ? undefined : openSetup}
+              setupRevision={setupRevision}
+              noConversations={hasList && !chats.length && !setup && offerInlineSetup}
+              onFirstSetup={(notice) => setupSaved(notice, picked.current ?? "")}
               error={state.error}
               onDismissError={dismissError}
             />
@@ -2067,6 +2113,15 @@ export default function App() {
         secrets={state.secrets}
         connected={connection === "online"}
       />
+      <Dialog open={!!setup} onOpenChange={(open) => { if (!open) setSetup(null); }}>
+        <DialogContent className="setup-dialog">
+          <DialogHeader>
+            <DialogTitle>Set up a provider</DialogTitle>
+            <DialogDescription>Choose the default for new conversations.</DialogDescription>
+          </DialogHeader>
+          {setup && <ProviderSetup onSaved={(notice) => setupSaved(notice, setup.cwd)} />}
+        </DialogContent>
+      </Dialog>
       <Dialog open={!!forkSource} onOpenChange={(open) => { if (!open && !forking) setForkSource(null); }}>
         <DialogContent>
           <DialogHeader>
