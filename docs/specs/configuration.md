@@ -15,7 +15,9 @@ typed selector and one of three contracts:
   provider instances). This is an explicit lifecycle delegation, not an
   implicit permission to ignore updates.
 - **Restart required**: changes are diagnosed and do not claim to have been applied.
-  Startup selection currently uses this contract.
+  Startup selection currently uses this contract until
+  [setup](setup.md#what-else-is-written) saves one on this host; new conversations
+  then follow local setup and embedded picker saves, not external edits.
 
 Registration is sealed before attachment to the live source. Missing/duplicate
 owners are errors; the application schema's section inventory is exhaustive.
@@ -102,7 +104,12 @@ terminal, or the plain line reader) owns the registry; every conversation, model
 picker (Ctrl-P, the web UI's model selector), child-agent factory, resume and
 fork shares it, and a session's own components only acknowledge the section.
 Throughout, the section is taken with the keys [setup](setup.md#where-a-key-is-stored)
-stored put into it, which the process reads when it starts.
+stored put into it, which the process reads when it starts. A key it saves itself
+it has at once, and that asks for a pass like an accepted edit. An existing
+server that declares a setup key keeps its active settings across an address
+change until the local setup that made it supplies the matching key or its
+absence. Other moves require a restart; the host reports this rather than
+using a half-written pair.
 An accepted edit builds the next set of instances off the async executor: an
 instance whose settings are unchanged keeps its handle (its clients, quota cache
 and sign-in state), an added or changed one is constructed, a removed one leaves
@@ -117,8 +124,9 @@ under the hub's acceptance lock
 ([`Bruh.Config.Providers.publish_only_current`](../../proofs/Bruh/Config/Providers.lean)).
 If the section changed, it discards the build
 and reconciles the latest section instead. Once the reconciler has seen the
-hub's current `providers` section and is not building, the registry is built
-from that section, or exactly that section is recorded as failed and the
+effective section (the hub's providers with stored keys and any pending server
+moves held back as above) and is not building, the registry is built from that
+section, or exactly that section is recorded as failed and the
 previous instances remain
 ([`Bruh.Config.Providers.quiescent_converged`](../../proofs/Bruh/Config/Providers.lean),
 [`Bruh.Config.Providers.failed_build_keeps_applied`](../../proofs/Bruh/Config/Providers.lean)).

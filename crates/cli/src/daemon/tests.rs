@@ -182,6 +182,8 @@ async fn frontend_factories_advertise_current_browser_catalog_after_resume() {
         let mut opts = web_browser_opts(crate::Command::Web);
         opts.no_browser = disabled;
         let factory = CliFactory {
+            resumed: false,
+            setup: None,
             provider: provider.clone(),
             providers,
             session_plugins: Default::default(),

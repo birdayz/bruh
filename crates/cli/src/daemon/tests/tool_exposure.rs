@@ -23,6 +23,8 @@ async fn all_frontend_builds_apply_minimal_mode_and_existing_children_follow_rel
         let mut opts = web_browser_opts(crate::Command::Web);
         opts.no_desktop = true;
         let factory = CliFactory {
+            resumed: false,
+            setup: None,
             provider: provider.clone(),
             providers,
             session_plugins: Default::default(),
@@ -205,6 +207,8 @@ async fn all_frontend_builds_apply_script_mode_exposing_only_script() {
         let mut opts = web_browser_opts(crate::Command::Web);
         opts.no_desktop = true;
         let factory = CliFactory {
+            resumed: false,
+            setup: None,
             provider: provider.clone(),
             providers,
             session_plugins: Default::default(),

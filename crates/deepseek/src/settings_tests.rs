@@ -227,6 +227,9 @@ fn scripted_host(
 ) -> (String, std::sync::mpsc::Receiver<serde_json::Value>) {
     use std::io::{BufRead, Read, Write};
     let catalog = match catalog {
+        Some(refusal) if refusal.contains("error") => {
+            http("401 Unauthorized", "application/json", refusal)
+        }
         Some(body) => http("200 OK", "application/json", body),
         None => http("404 Not Found", "application/json", "{}"),
     };
@@ -308,6 +311,30 @@ async fn stream_with_limit(
         )
         .await;
     (result, seen.try_iter().collect())
+}
+
+#[tokio::test]
+async fn a_refused_catalog_is_reported_and_a_loaded_one_clears_it() {
+    let provider = |catalog| {
+        let (origin, _) = scripted_host(Vec::new(), catalog);
+        let mut provider = DeepSeek::new()
+            .with_base_url(origin)
+            .with_api_key("synthetic-key");
+        provider.http = reqwest::Client::builder().no_proxy().build().unwrap();
+        provider
+    };
+    let refused = provider(Some(
+        r#"{"error":{"message":"synthetic-key was revoked"}}"#,
+    ));
+    assert_eq!(refused.catalog_error(), None);
+    assert_eq!(refused.models().await, [refused.default_model()]);
+    let error = refused.catalog_error().unwrap();
+    assert!(error.contains("API key refused (401"), "{error}");
+    assert!(error.ends_with(" was revoked"), "{error}");
+    assert!(!error.contains("synthetic-key"), "{error}");
+    let refused = refused.with_base_url(provider(Some(r#"{"data":[{"id":"m"}]}"#)).base_url);
+    assert_eq!(refused.models().await, ["m"]);
+    assert_eq!(refused.catalog_error(), None);
 }
 
 #[tokio::test]

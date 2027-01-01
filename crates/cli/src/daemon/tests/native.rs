@@ -76,6 +76,8 @@ fn factory(
     opts.provider = daemon_instance.id();
     (
         CliFactory {
+            resumed: false,
+            setup: None,
             provider: daemon_instance,
             providers,
             session_plugins: Default::default(),
@@ -539,6 +541,8 @@ async fn daemon_conversation_creation_defers_effort_validation_without_waiting_o
     startup.no_browser = true;
     startup.no_desktop = true;
     let factory = CliFactory {
+        resumed: false,
+        setup: None,
         provider,
         providers,
         session_plugins: Default::default(),

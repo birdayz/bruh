@@ -63,6 +63,8 @@ async fn cli_factory_shares_vault_hub_isolates_brokers_and_guards_tools() {
     vault_hub.register(mem);
 
     let factory = CliFactory {
+        resumed: false,
+        setup: None,
         provider: provider.clone(),
         providers: providers.clone(),
         session_plugins: Default::default(),
@@ -186,6 +188,8 @@ async fn cli_factory_shares_vault_hub_isolates_brokers_and_guards_tools() {
     let disabled_hub = crate::secrets::build_vault_hub(&config.secrets, true);
     assert!(disabled_hub.is_empty());
     let disabled_factory = CliFactory {
+        resumed: false,
+        setup: None,
         provider,
         providers,
         session_plugins: Default::default(),

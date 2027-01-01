@@ -15,7 +15,7 @@ use std::sync::Arc;
 use anyhow::{Result, bail};
 use bruh_core::session_store::SessionStore;
 
-use super::{CliFactory, Notice, SPEECH};
+use super::{CliFactory, Notice, SPEECH, Setup};
 use crate::configuration::plugins::ProcessPlugins;
 use crate::configuration::plugins::session::SessionPlugins;
 use crate::{Opts, attach, default_sessions_dir, lifecycle};
@@ -126,7 +126,14 @@ pub(crate) async fn run(opts: Opts, process: &Arc<ProcessPlugins>, start: Start)
         opts.only.as_deref(),
     );
     let vault_settings = Arc::new(std::sync::Mutex::new(vault_settings));
+    let setup = Arc::new(Setup::new(
+        live_providers.clone(),
+        hub.handle(),
+        Default::default(),
+    ));
     let factory = Arc::new(CliFactory {
+        resumed: false,
+        setup: Some(setup.clone()),
         provider,
         providers,
         provider_login,
@@ -134,7 +141,16 @@ pub(crate) async fn run(opts: Opts, process: &Arc<ProcessPlugins>, start: Start)
         config: hub.handle(),
         vault_hub,
         vault_settings,
-        opts: opts.clone(),
+        // Only the factory counts an adopted startup selection as chosen.
+        // The attaching terminal still distinguishes an explicit CLI override.
+        opts: Opts {
+            provider_explicit: opts.provider_explicit
+                || config
+                    .selection
+                    .as_ref()
+                    .is_some_and(|saved| saved.provider == opts.provider),
+            ..opts.clone()
+        },
         // Each conversation its own servers.
         host_mcp: None,
         desktop: Arc::default(),
@@ -155,7 +171,6 @@ pub(crate) async fn run(opts: Opts, process: &Arc<ProcessPlugins>, start: Start)
     // How a signal reaches the terminal: it decides whether running turns
     // are suspended or stopped.
     let (exit_tx, exit_rx) = bruh_tui::exit_channel();
-    let selection_path = bruh_config::default_path();
     let embedded = attach::Embedded {
         exit: exit_rx,
         daemon: Arc::new(move || {
@@ -163,14 +178,11 @@ pub(crate) async fn run(opts: Opts, process: &Arc<ProcessPlugins>, start: Start)
             Box::pin(async move { attach::daemon_available(&socket).await })
         }),
         save_selection: Arc::new(move |provider, model, effort| {
-            bruh_config::save_selection(
-                &selection_path,
-                bruh_config::Selection {
-                    provider: provider.clone(),
-                    model: model.to_string(),
-                    effort: effort.map(String::from),
-                },
-            )
+            setup.save_selection(bruh_config::Selection {
+                provider: provider.clone(),
+                model: model.to_string(),
+                effort: effort.map(String::from),
+            })
         }),
         notices,
     };

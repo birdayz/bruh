@@ -333,7 +333,7 @@ fn keyed() -> ProviderKinds {
                 Ok(Mock::new(serde_json::from_value(script)?))
             })
             .with_default_instance()
-            .with_setup(ProviderSetup::default().key("token", "BRUH_TEST_UNSET_KEY")),
+            .with_setup(ProviderSetup::default().key("token", "BRUH_TEST_UNSET_KEY", "")),
         )
         .unwrap();
     kinds
@@ -446,6 +446,8 @@ fn the_key_help_names_instances_that_exist() {
         "{help}"
     );
     assert!(!kinds.key_help(&with(json!({}))).contains("--provider"));
+    let help = kinds.key_help(&with(json!({"home": {"token": "k"}, "work": {}})));
+    assert!(!help.contains("keyed/home"), "its own key wins: {help}");
 }
 
 /// The setting each stock kind declares is the one it reads its key from.
@@ -454,7 +456,7 @@ fn a_stored_key_makes_every_stock_kind_that_takes_one_ready() {
     let dir = tempfile::tempdir().unwrap();
     let kinds = crate::Extensions::default().initialize().unwrap().providers;
     let mut checked = 0;
-    for kind in kinds.providers.iter().filter(|kind| kind.key().is_some()) {
+    for kind in kinds.providers.iter().filter(|kind| kind.setup().key.is_some()) {
         let id = ProviderId::default_instance(kind.name());
         let keys = stored(dir.path(), &[(&id.to_string(), "k")]);
         let config = kinds.with_stored_keys(&Config::default(), &keys);

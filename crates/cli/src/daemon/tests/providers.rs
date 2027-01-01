@@ -68,6 +68,8 @@ async fn web_factory_selects_and_describes_the_exact_same_kind_instance() {
     providers.register(first.clone());
     providers.register(second.clone());
     let factory = CliFactory {
+        resumed: false,
+        setup: None,
         provider: second.clone(),
         providers,
         session_plugins: Default::default(),
@@ -847,5 +849,185 @@ async fn a_superseded_provider_build_is_not_published() {
             .get(&ProviderId::new("superseded-fixture", "work"))
             .is_some()
     );
+    hub.close().await;
+}
+
+/// What first-run setup relies on (docs/specs/setup.md): a typed refusal, and a
+/// saved provider that new conversations run on without a restart.
+#[tokio::test]
+async fn an_unready_default_is_refused_typed_until_setup_saves_another() {
+    use crate::configuration::providers::{LiveProviders, Paths, Pay, ProviderSetup, Setup};
+
+    struct Keyed(Option<String>);
+
+    #[async_trait]
+    impl Provider for Keyed {
+        fn name(&self) -> &str {
+            "setup-fixture"
+        }
+        fn default_model(&self) -> &str {
+            "test-model"
+        }
+        fn ready(&self) -> Result<()> {
+            anyhow::ensure!(self.0.is_some(), "no key");
+            Ok(())
+        }
+        async fn stream(&self, _: Request<'_>, _: &bruh_core::event::EventTx) -> Result<Response> {
+            unreachable!("nobody sends a message")
+        }
+    }
+
+    struct Fixture;
+
+    impl crate::NativePlugin for Fixture {
+        fn namespace(&self) -> &str {
+            "setup-fixture"
+        }
+        fn register(&self, host: &mut crate::ProcessPluginHost<'_>) -> Result<()> {
+            let setup = ProviderSetup::new("Fixture", "", Pay::Key);
+            host.register_provider(
+                crate::ProviderKind::new("setup-fixture", |_, settings: serde_json::Value| {
+                    Ok(Keyed(settings["key"].as_str().map(String::from)))
+                })
+                .with_setup(setup.key("key", "BRUH_TEST_UNSET_KEY", "")),
+            )
+        }
+    }
+
+    let mut extensions = crate::Extensions::default();
+    extensions.register_plugin(Fixture).unwrap();
+    let process = Arc::new(extensions.initialize().unwrap());
+    let directory = tempfile::tempdir().unwrap();
+    let paths = Paths {
+        config: directory.path().join("config.yaml"),
+        credentials: directory.path().join("credentials.json"),
+    };
+    let yaml = "version: 1\nproviders:\n  setup-fixture:\n    first: {}\n    second: {}\n";
+    std::fs::write(&paths.config, yaml).unwrap();
+    let config = bruh_config::load(&paths.config).unwrap();
+    let live = LiveProviders::start(process, &config, Vec::new(), Default::default()).unwrap();
+    let hub = ConfigHub::start(bruh_config::FileLoader::yaml(&paths.config))
+        .await
+        .unwrap();
+    let _following = live.clone().follow(hub.handle(), |_| {});
+    let first = ProviderId::new("setup-fixture", "first");
+    let second = ProviderId::new("setup-fixture", "second");
+    let mut opts = web_browser_opts(crate::Command::Web);
+    opts.no_browser = true;
+    opts.no_desktop = true;
+    opts.provider = first.clone();
+    let startup = live.registry().get(&first).unwrap();
+    let mut factory = CliFactory::for_switches(startup, live.registry(), hub.handle(), opts);
+    let unready = live.registry().get(&second).unwrap();
+    factory.setup = Some(Arc::new(Setup::new(
+        live.clone(),
+        hub.handle(),
+        paths.clone(),
+    )));
+
+    let meta = bruh_core::session::Meta {
+        provider: second.clone(),
+        model: "test-model".into(),
+        cwd: directory.path().display().to_string(),
+    };
+    let cwd = || directory.path().to_path_buf();
+    let refused = |error: Option<anyhow::Error>| {
+        let error = error.unwrap();
+        let error = error.downcast_ref::<bruh_web::ProviderNotReady>().unwrap();
+        (error.provider.clone(), error.reason.clone(), error.chosen)
+    };
+    // Before setup, a picker save changes the file, not the factory's choice.
+    let pick = bruh_config::Selection {
+        provider: first.clone(),
+        model: "test-model".into(),
+        effort: None,
+    };
+    let setup = factory.setup.clone().unwrap();
+    let choice = pick.clone();
+    tokio::task::spawn_blocking(move || setup.save_selection(choice))
+        .await
+        .unwrap()
+        .unwrap();
+    hub.handle().settle().await.unwrap();
+    let created = bruh_web::Factory::create(&factory, cwd()).await;
+    assert_eq!(
+        refused(created.err()),
+        (first.clone(), "no key".into(), false)
+    );
+    let resumed = bruh_web::Factory::create_for_resume(&factory, cwd(), &meta, false).await;
+    assert_eq!(
+        refused(resumed.err()),
+        (second.clone(), "no key".into(), true)
+    );
+
+    let saved = bruh_web::Factory::setup(&factory)
+        .unwrap()
+        .save(bruh_web::SetupRequest {
+            provider: second.clone(),
+            key: Some("k".to_string().into()),
+            address: None,
+            model: None,
+            select: true,
+            unchecked: false,
+        })
+        .await
+        .unwrap();
+    assert!(matches!(saved, bruh_web::SetupResult::Saved(_)));
+    let default = bruh_web::Factory::provider(&factory, None).unwrap();
+    assert_eq!(default.id(), second);
+    // A different writer picks another ready instance. The hub sees the
+    // selection-only edit but new conversations keep this host's choice.
+    let connected = bruh_web::Factory::setup(&factory)
+        .unwrap()
+        .save(bruh_web::SetupRequest {
+            provider: first,
+            key: Some("first-key".to_string().into()),
+            address: None,
+            model: None,
+            select: false,
+            unchecked: false,
+        })
+        .await
+        .unwrap();
+    assert!(matches!(connected, bruh_web::SetupResult::Saved(_)));
+    bruh_config::save_selection(&paths.config, pick.clone()).unwrap();
+    hub.handle().settle().await.unwrap();
+    live.settle().await.unwrap();
+    assert_eq!(hub.handle().current().value.selection.as_ref(), Some(&pick));
+    // The browser's new conversation, and a terminal's.
+    let options = bruh_proto::pb::ConversationOptions {
+        no_browser: true,
+        no_desktop: true,
+        ..Default::default()
+    };
+    for mut session in [
+        bruh_web::Factory::create(&factory, cwd()).await.unwrap(),
+        bruh_web::Factory::create_native(&factory, cwd(), &options)
+            .await
+            .unwrap(),
+    ] {
+        assert_eq!(session.agent.provider_id(), second);
+        assert_eq!(session.agent.model(), "test-model");
+        session
+            .agent
+            .tasks()
+            .shutdown(bruh_core::process::GRACE)
+            .await;
+        session
+            .agents
+            .take()
+            .unwrap()
+            .shutdown(bruh_core::process::GRACE)
+            .await;
+        session.resources.take().unwrap().close().await;
+    }
+    // A file-only choice cannot change the provenance of the adopted default either.
+    factory.providers.replace(vec![unready]);
+    let created = bruh_web::Factory::create(&factory, cwd()).await;
+    assert_eq!(refused(created.err()), (second, "no key".into(), true));
+    // Removing the saved default cannot silently charge the startup account.
+    factory.providers.replace(vec![factory.provider.clone()]);
+    assert!(bruh_web::Factory::provider(&factory, None).is_err());
+    assert!(bruh_web::Factory::provider(&factory, Some(&factory.provider.id())).is_ok());
     hub.close().await;
 }

@@ -18,7 +18,8 @@ providers: {}
 updates `selection` atomically. The file is read again immediately before the
 write so unrelated edits made since startup survive. An invalid file is never
 overwritten. Command-line provider/model/effort flags override the selection for
-that invocation and are not persisted. Interactive startup restores the selected
+that invocation, or until [setup](setup.md#what-else-is-written) saves another,
+and are not persisted. Interactive startup restores the selected
 model and effort without waiting for provider metadata. Before the first model
 request, core validates the restored effort: an unavailable saved effort warns
 and uses the model default without rewriting configuration; an unavailable

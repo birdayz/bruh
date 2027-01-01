@@ -5,9 +5,10 @@ conversation. No environment variable and no hand-written `config.yaml`. The hos
 owns the flow; the inline terminal, the full-screen terminal and the browser only
 draw it.
 
-Status: **intended**, except where a section says **implemented** or a sentence
-says it describes what exists today. [Later](#later) is not part of the first
-version.
+Status: the host's side is **implemented**: the list, the check, what is written
+and the [protocol](#protocol), all without requirements. The frontends and
+requirements are **intended**, except where a sentence says it describes what
+exists today. [Later](#later) is not part of the first version.
 
 ## When it opens
 
@@ -40,7 +41,7 @@ exits with status 1 and the [headless message](#without-a-terminal).
 **1. Provider.** One list under headings that say how a person pays, with no
 question before it. Empty headings are left out:
 
-1. **Works on this machine:** a key in the environment or stored, a sign-in
+1. **Ready:** a key in the environment or stored, a sign-in
    another tool left behind that the provider reads anyway, a local server that
    answers. A provider listed here is not repeated below.
 2. **Coding subscription:** a plan paid by the month, however it is proven. So a
@@ -49,8 +50,8 @@ question before it. Empty headings are left out:
 4. **Local or custom server:** an address, with a key if it wants one.
 5. **Other:** plugin kinds that declare nothing.
 
-Within a heading the order is registration order, and a provider that cannot work
-yet says so and comes last. The host sends the list in this order with each
+Within a heading the order is registration order. A stock provider that cannot
+work yet says so and is registered last under its heading. The host sends the list in this order with each
 entry's heading; the frontends draw it.
 
 The cursor starts on the first row, so Enter alone accepts something detected. It
@@ -82,7 +83,8 @@ Then the conversation opens, with one line: the provider, the model, where the k
 went, and how to change the model. There is no model step, no effort step and no
 question about defaults: the provider's default model is used at its default
 effort. Only when the provider's list does not contain its default model and has
-more than one does setup ask which.
+more than one does setup ask which, and only when selecting a model. Reconnecting
+a chosen instance still checks the list but never asks for a model.
 
 ### The check
 
@@ -103,7 +105,8 @@ first message.
 
 The provider's message is shown above the field, the input stays, and Enter tries
 again. A second choice, **Save anyway**, appears only after a failure, for a
-machine that is offline. Cancelling drops the call and writes nothing.
+machine that is offline. Cancelling during the check writes nothing. Once the write begins, it finishes
+even if the caller leaves.
 
 ## What a provider declares
 
@@ -115,9 +118,9 @@ is a value:
 - the setting that holds its key, the environment variable that stands in for it,
   and the page where a person makes one;
 - for a server, the setting that holds its address, the variable that stands in
-  for it, and the default. If the default is a loopback address and none is
-  configured, the host looks for it when the list opens: one `GET
-  <address>/models` without any credential, for at most 500 ms;
+  for it, and the default. If the address in use is a loopback address, the host
+  looks for the server when the list opens: one `GET <address>/models` without
+  any credential, for at most 500 ms;
 - requirements: a function that checks them one after the other, running local
   programs if it must, and one that installs what bruh may install. They report
   lines and a reason and never print. Checking runs when the provider is chosen,
@@ -132,9 +135,6 @@ What a kind declares and why, its requirements and how it tells that it is signe
 in are in its crate's README.
 
 ## Where a key is stored
-
-**implemented:** the file, its precedence, rebuilding by effective settings and
-`logout`. Entering a key is not.
 
 In `~/.bruh/credentials.json`, mode `0600`, one entry per provider instance:
 
@@ -164,7 +164,21 @@ configured.
 Instances are kept or rebuilt by their effective settings, the stored key and the
 shared settings included, so replacing a key rebuilds exactly that instance. The
 host that saved it has it at once; another bruh process reads the file when it
-starts.
+starts. For an existing instance declaring both server and key, an address
+change made in setup here takes effect together with the key decision. Until
+then the watcher keeps that instance's previous settings together. Changes by
+hand, moves made by another host and incomplete moves require a restart: a
+watcher cannot know whether a replacement key is still coming. The host reports
+this and setup shows the instance as unavailable with a restart message, not
+an editable address or a one-click choice. Setup neither probes it nor accepts
+a save, even unchecked. Other instances still reload. Removal still removes an
+instance; adding it back at another address cannot reuse the old cached key.
+
+Startup reads without creating a lock file. It rechecks the
+provider settings and keys under a shared lock if a writer has created the lock
+file before or during the read. If the provider settings changed in between, it
+reports that and uses no stored keys rather than pairing new keys with stale
+settings.
 
 A key entered in setup:
 
@@ -172,7 +186,8 @@ A key entered in setup:
   transcript cache, and is dropped when setup closes;
 - travels in the save request only, which is never logged, formatted or retried
   automatically;
-- is held zeroizing on the host, and is replaced by `•••` wherever it occurs in a
+- is held in a zeroizing save request on the host (provider settings and the
+  registry still use ordinary strings), and is replaced by `•••` wherever it occurs in a
   message before that leaves the host;
 - is never in an `Item`, journal, `Watch` update, diagnostic, process argument or
   environment variable. Setup is no tool, and no agent can call it.
@@ -187,7 +202,8 @@ In `config.yaml`, under its lock and applied to the file as it is at that moment
 
 - `selection`, as the model picker writes it;
 - a server's address, as `providers.<type>.<name>.<setting>`, when it is not the
-  one already in use. The screen names the file.
+  one already in use or a key is being saved and the address is not in the file.
+  The screen names the file.
 
 Comments, order and everything else stay as they are. Where the address cannot be
 added in place, for example to a section written on one line, setup changes nothing
@@ -198,15 +214,36 @@ then means none, so a stored key is never sent to a new address. A key in the
 environment is still used by a server that has none of its own, and the form says
 so.
 
-The key is written first, so a crash in between leaves a stored key and the old
-selection. Environment variables are never written or copied.
+The host checks the current file under its lock, also for key-only saves.
+If this instance has changed while its models were checked, setup asks for a retry.
+Setup saves only the validated address the person submitted, even when it
+started as a suggestion from the environment. It never silently copies a
+variable. The confirmed address lives in the existing provider setting, not a
+second address record in the credentials file. Changing endpoints by hand,
+including for kinds without a declared server, does not remove stored keys:
+log out first.
+
+The host prepares the edit before touching credentials and holds the config
+lock across both writes. Normally the key goes first, so a crash may leave a
+stored key and the old selection. To move a server, it removes any old key,
+replaces and syncs the config, then writes any new key. An interrupted move may
+leave either address without a key, never the other address's key. After any
+replacement, a failure is reported as a host error, including when a directory
+sync failed and durability is uncertain. After a partial move check the files
+and restart to use what is on disk before retrying.
 
 The selection is not changed when setup opened because a chosen instance was not
 ready: that instance gets its key and the conversation that asked for it opens.
 
-The save answers once the host's registry has the instance. The host's default for
-new conversations follows the saved selection from then on, also over the
-`--provider` it was started with; that flag applies again at its next start.
+The save answers once the host's registry has the instance, or with an error that
+says it is saved and why this host cannot use it. The host's default for
+new conversations follows its own successful selecting saves. After the first
+such save it also follows the embedded model picker’s successful writes. Other
+changes to the selection in the file take effect at restart.
+A selecting save keeps the previous default until the pass with its intended
+key succeeds, including when a watcher sees the selection first. The saved choice
+takes precedence over the `--provider` the host was started with; that flag
+applies again at its next start.
 Running conversations keep their instance. `:setup` in a conversation also selects
 the result there, like the model picker.
 
@@ -244,7 +281,8 @@ and say on standard error that none is set up.
 
 ## Protocol
 
-Three calls on `BruhService`, and two additions:
+Three calls on `BruhService`, and two additions. `PrepareProviderSetup` and
+`requirements` are not implemented:
 
 ```proto
 // What can be set up, in the order to offer it. Looks for local servers.
@@ -258,7 +296,8 @@ rpc SaveProviderSetup(SaveProviderSetupRequest) returns (SaveProviderSetupRespon
 message GetProviderSetupRequest {}
 message GetProviderSetupResponse {
   repeated SetupProvider providers = 1;
-  string credentials_path = 2;
+  string credentials_path = 2;  // for people to read, as is the next
+  string config_path = 3;
 }
 message SetupProvider {
   ProviderIdentity id = 1;
@@ -271,7 +310,7 @@ message SetupProvider {
   bool takes_key = 8;
   string key_url = 9;
   string key_found = 10;    // what is used if the key stays empty
-  optional string address = 11;  // the one in use; absent: takes none
+  optional string address = 11;  // the one in use; absent: not to be changed here
   bool interactive_login = 12;
   optional string login_notice = 13;
   bool requirements = 14;   // call PrepareProviderSetup first
@@ -294,7 +333,7 @@ message SetupRequirement {
 message SaveProviderSetupRequest {
   ProviderIdentity provider = 1;
   optional string key = 2;  // a secret: never log a request that holds one
-  optional string address = 3;  // for a server, with its key
+  optional string address = 3;  // required with a nonempty server key, even unchanged
   string model = 4;         // empty: the provider's default
   bool select = 5;          // make it the selection
   bool unchecked = 6;       // save although the check failed

@@ -528,6 +528,9 @@ terminal reloads it (below).
   cancels auxiliary work without stopping any conversational turn, including one
   that started after the client last observed idle. `DeleteAgent` removes a
   named agent subtree; `Send`/`Stop` also operate on named agents.
+- `GetProviderSetup` and `SaveProviderSetup` are [first-run
+  setup](setup.md#protocol): what can be set up, and checking and saving one
+  provider's key, address and selection in this host's files.
 - `ListProviders`, `GetModelInfo` and `GetProviderQuota` consult the daemon's
   provider registry. `ListConversations`, `RenameConversation` and
   `GetTranscript` provide the catalog, names and history.
@@ -661,8 +664,10 @@ What differs on a daemon from the embedded host:
 - Not yet available attached: explicit `:detach` and configuration
   diagnostics.
 - A model or effort chosen attached is not saved as the next startup
-  `selection`. In process it is, and the configuration runtime then warns that
-  `selection` needs a restart (a diagnostics badge attached terminals do not show).
+  `selection`. In process it is, and after setup on this host has selected a
+  default, the embedded picker also updates that default for new conversations.
+  The configuration runtime still warns about restarting for `selection`
+  (a diagnostics badge attached terminals do not show).
 - Tools use the daemon's environment, not the attaching shell's. There is no
   client environment transfer, bundled socket-activation unit or `--drain`.
 

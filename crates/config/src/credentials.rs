@@ -8,7 +8,9 @@ use anyhow::{Context, Result, ensure};
 use bruh_core::provider::ProviderId;
 use serde::{Deserialize, Serialize};
 
-use crate::schema::{config_write_lock, default_path, write_private};
+use crate::schema::{
+    Config, config_lock_path, config_write_lock, default_path, load, write_private,
+};
 
 const VERSION: u32 = 1;
 
@@ -40,6 +42,39 @@ struct File {
 
 pub fn credentials_path() -> PathBuf {
     default_path().with_file_name("credentials.json")
+}
+
+/// The caller may have read its settings long before constructing providers.
+/// Never pair that snapshot with keys saved for different server addresses.
+pub fn load_startup_keys(config_path: &Path, startup: &Config) -> Result<StoredKeys> {
+    read_startup_keys(config_path, startup, load_keys)
+}
+
+fn read_startup_keys(
+    config_path: &Path,
+    startup: &Config,
+    keys: impl Fn(&Path) -> Result<StoredKeys>,
+) -> Result<StoredKeys> {
+    let path = config_path.with_file_name("credentials.json");
+    let read = || {
+        ensure!(
+            load(config_path)?.providers == startup.providers,
+            "provider settings changed during startup; restart to use stored keys"
+        );
+        keys(&path)
+    };
+    // Writers create the lock before either write and never unlink it. A
+    // first writer racing a read forces a second read under that lock.
+    let lock = config_lock_path(config_path);
+    if !lock.try_exists()? {
+        let snapshot = read();
+        if !lock.try_exists()? {
+            return snapshot;
+        }
+    }
+    let file = std::fs::File::open(lock)?;
+    file.lock_shared()?;
+    read()
 }
 
 /// The stored keys; none when there is no file.
@@ -130,6 +165,66 @@ mod tests {
         }
         assert!(save_key(&path, &id("one"), None).unwrap());
         assert_eq!(stored(&path), [("fixture/two".into(), "second".into())]);
+    }
+
+    #[test]
+    fn startup_needs_no_write_access_or_lock_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let config = dir.path().join("config.yaml");
+        let path = dir.path().join("credentials.json");
+        std::fs::write(&path, r#"{"version":1,"keys":{"fixture/one":"key"}}"#).unwrap();
+        let keys = load_startup_keys(&config, &Config::default()).unwrap();
+        assert_eq!(keys.iter().next(), Some((&id("one"), "key")));
+        assert!(!config_lock_path(&config).exists());
+    }
+
+    #[test]
+    fn first_writer_between_startup_reads_cannot_pair_old_settings_with_a_new_key() {
+        let dir = tempfile::tempdir().unwrap();
+        let config = dir.path().join("config.yaml");
+        let startup = load(&config).unwrap();
+        let result = read_startup_keys(&config, &startup, |path| {
+            let _lock = config_write_lock(&config)?;
+            std::fs::write(
+                &config,
+                "version: 1\nproviders:\n  fixture:\n    one: {url: new}\n",
+            )?;
+            save_key(path, &id("one"), Some("new-key"))?;
+            load_keys(path)
+        });
+        assert!(
+            result
+                .err()
+                .unwrap()
+                .to_string()
+                .contains("changed during startup")
+        );
+    }
+
+    #[test]
+    fn startup_waits_for_the_first_key_after_the_config_rename() {
+        let dir = tempfile::tempdir().unwrap();
+        let config = dir.path().join("config.yaml");
+        let lock = config_write_lock(&config).unwrap();
+        std::fs::write(&config, "version: 1\n").unwrap();
+        let startup = load(&config).unwrap();
+        let (send, received) = std::sync::mpsc::channel();
+        std::thread::scope(|scope| {
+            scope.spawn(|| send.send(load_startup_keys(&config, &startup)).unwrap());
+            assert!(matches!(
+                received.recv_timeout(std::time::Duration::from_millis(100)),
+                Err(std::sync::mpsc::RecvTimeoutError::Timeout)
+            ));
+            save_key(
+                &dir.path().join("credentials.json"),
+                &id("first"),
+                Some("key"),
+            )
+            .unwrap();
+            drop(lock);
+            let keys = received.recv().unwrap().unwrap();
+            assert_eq!(keys.iter().next(), Some((&id("first"), "key")));
+        });
     }
 
     #[test]

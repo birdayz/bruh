@@ -16,11 +16,15 @@ use serde_json::{Map, Value};
 pub(super) mod builtins;
 mod live;
 mod login;
+mod setup;
 
 pub(crate) use live::{AppliedConfig, LiveProviders};
 
 use login::ConfiguredLogins;
 pub use login::LoginFlow;
+#[cfg(test)]
+pub(crate) use setup::Paths;
+pub(crate) use setup::Setup;
 
 #[cfg(test)]
 mod tests;
@@ -136,32 +140,15 @@ impl ProviderKinds {
             let Some(kind) = self.kind(&id.kind) else {
                 continue;
             };
-            let Some(setting) = kind.key().map(|key| key.setting) else {
+            let Some(setting) = kind.setup().key.map(|key| key.setting) else {
                 continue;
             };
             if !has_instance(kind.as_ref(), &config, id) {
                 continue;
             }
-            let entry = config
-                .providers
-                .entry(id.kind.clone())
-                .or_default()
-                .entry(id.name.clone())
-                .or_default();
-            let Ok(mut settings) = serde_json::to_value(&*entry) else {
-                continue;
-            };
-            if settings.is_null() {
-                settings = Value::Object(Map::new());
-            }
-            // Anything but an object is left for the decoder to refuse.
-            if let Value::Object(own) = &mut settings
-                && own.get(setting).is_none_or(Value::is_null)
-            {
-                own.insert(setting.into(), key.into());
-                if let Ok(with_key) = serde_json::from_value(settings) {
-                    *entry = with_key;
-                }
+            let set = self.entry(&config, id).unwrap_or_default();
+            if set[setting].is_null() {
+                put_setting(&mut config, id, setting, key);
             }
         }
         config
@@ -170,7 +157,7 @@ impl ProviderKinds {
     /// Whether setup can store a key for `kind` that only `logout` removes.
     pub(crate) fn logout_removes_key(&self, kind: &str) -> bool {
         self.kind(kind)
-            .is_some_and(|kind| kind.key().is_some() && !kind.has_logout())
+            .is_some_and(|kind| kind.setup().key.is_some() && !kind.has_logout())
     }
 
     /// How to choose a provider without a terminal: every instance a variable
@@ -178,18 +165,20 @@ impl ProviderKinds {
     pub(crate) fn key_help(&self, config: &Config) -> String {
         let mut rows = Vec::new();
         for kind in &self.providers {
-            let Some(KeySetup { variable, .. }) = kind.key() else {
+            let Some(KeySetup {
+                variable, setting, ..
+            }) = kind.setup().key
+            else {
                 continue;
             };
-            let set = std::env::var_os(variable).is_some_and(|value| !value.is_empty());
-            let names: Vec<&str> = match config.providers.get(kind.name()) {
-                Some(instances) => instances.keys().map(String::as_str).collect(),
-                None if kind.has_default() => vec!["default"],
-                None => vec![],
-            };
-            for name in names {
-                rows.push((!set, variable, ProviderId::new(kind.name(), name)));
-            }
+            let set = variable_set(variable).is_some();
+            let mut ids = instance_ids(kind.as_ref(), config);
+            // Its own key wins over the variable.
+            ids.retain(|id| {
+                self.entry(config, id)
+                    .is_ok_and(|entry| entry[setting].is_null())
+            });
+            rows.extend(ids.into_iter().map(|id| (!set, variable, id)));
         }
         rows.sort_by_key(|(unset, ..)| *unset);
         let mut help = String::from("Set a key and choose its provider:");
@@ -297,6 +286,39 @@ fn has_instance(kind: &dyn Registration, config: &Config, id: &ProviderId) -> bo
     )
 }
 
+/// The instances of `kind` that exist, its implicit default included.
+fn instance_ids(kind: &dyn Registration, config: &Config) -> Vec<ProviderId> {
+    let id = |name: &str| ProviderId::new(kind.name(), name);
+    match config.providers.get(kind.name()) {
+        Some(instances) => instances.keys().map(|name| id(name)).collect(),
+        None if kind.has_default() => vec![ProviderId::default_instance(kind.name())],
+        None => vec![],
+    }
+}
+
+/// `setting` of the instance `id` as `value`. An entry that is no object is
+/// left for the decoder to refuse.
+fn put_setting(config: &mut Config, id: &ProviderId, setting: &str, value: &str) {
+    let instances = config.providers.entry(id.kind.clone()).or_default();
+    let entry = instances.entry(id.name.clone()).or_default();
+    let mut settings = match serde_json::to_value(&*entry) {
+        Ok(Value::Object(settings)) => settings,
+        Ok(Value::Null) => Map::new(),
+        _ => return,
+    };
+    settings.insert(setting.into(), value.into());
+    if let Ok(with_setting) = serde_json::from_value(Value::Object(settings)) {
+        *entry = with_setting;
+    }
+}
+
+/// A variable that is set to something, as the providers read theirs.
+fn variable_set(variable: &str) -> Option<String> {
+    std::env::var(variable)
+        .ok()
+        .filter(|value| !value.trim().is_empty())
+}
+
 type AuthFuture = Pin<Box<dyn Future<Output = Result<()>> + Send>>;
 type Factory<S> = Box<dyn Fn(&ProviderId, S) -> Result<Arc<dyn Provider>> + Send + Sync>;
 type AuthHandler<S> = Box<dyn Fn(ProviderId, S) -> AuthFuture + Send + Sync>;
@@ -312,7 +334,22 @@ struct Action<S> {
 /// Public text, never a value.
 #[derive(Default)]
 pub struct ProviderSetup {
+    label: &'static str,
+    summary: &'static str,
+    pay: Option<Pay>,
     key: Option<KeySetup>,
+    server: Option<ServerSetup>,
+}
+
+/// How a person pays for a provider: the heading setup lists it under.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Pay {
+    /// A plan paid by the month, also where the service hands out a key for it.
+    Subscription,
+    /// By use.
+    Key,
+    /// A server of one's own, or whatever a gateway asks.
+    Server,
 }
 
 #[derive(Clone, Copy)]
@@ -321,13 +358,55 @@ pub(crate) struct KeySetup {
     setting: &'static str,
     /// The environment variable the provider reads without it.
     variable: &'static str,
+    /// Where a person makes one.
+    url: &'static str,
+}
+
+#[derive(Clone, Copy)]
+pub(crate) struct ServerSetup {
+    setting: &'static str,
+    variable: &'static str,
+    /// What the provider uses without either.
+    default: &'static str,
 }
 
 impl ProviderSetup {
-    /// The kind takes a key in `setting`, or from the environment `variable`.
-    /// A key stored by setup reaches the kind as that setting.
-    pub fn key(mut self, setting: &'static str, variable: &'static str) -> Self {
-        self.key = Some(KeySetup { setting, variable });
+    /// What to call the kind, one line about it, and how it is paid for.
+    pub fn new(label: &'static str, summary: &'static str, pay: Pay) -> Self {
+        Self {
+            label,
+            summary,
+            pay: Some(pay),
+            ..Self::default()
+        }
+    }
+
+    /// The kind takes a key in `setting`, or from the environment `variable`;
+    /// people make one at `url`, which may be empty. A key stored by setup
+    /// reaches the kind as that setting.
+    pub fn key(mut self, setting: &'static str, variable: &'static str, url: &'static str) -> Self {
+        self.key = Some(KeySetup {
+            setting,
+            variable,
+            url,
+        });
+        self
+    }
+
+    /// The kind talks to a server whose address is in `setting`, or in the
+    /// environment `variable`, or is `default`. Setup looks whether one on
+    /// this machine answers `GET <address>/models`.
+    pub fn server(
+        mut self,
+        setting: &'static str,
+        variable: &'static str,
+        default: &'static str,
+    ) -> Self {
+        self.server = Some(ServerSetup {
+            setting,
+            variable,
+            default,
+        });
         self
     }
 }
@@ -494,7 +573,7 @@ trait Registration: Send + Sync {
     fn action(&self, id: &ProviderId, settings: Value, action: &str) -> Result<Option<AuthFuture>>;
     fn has_interactive(&self) -> bool;
     fn login_notice(&self) -> Option<&str>;
-    fn key(&self) -> Option<KeySetup>;
+    fn setup(&self) -> &ProviderSetup;
     fn has_logout(&self) -> bool;
     fn interactive(&self, id: &ProviderId, settings: Value, flow: LoginFlow) -> Result<AuthFuture>;
 }
@@ -555,8 +634,8 @@ impl<S: DeserializeOwned + 'static> Registration for ProviderKind<S> {
         self.login_notice.as_deref()
     }
 
-    fn key(&self) -> Option<KeySetup> {
-        self.setup.key
+    fn setup(&self) -> &ProviderSetup {
+        &self.setup
     }
 
     fn has_logout(&self) -> bool {

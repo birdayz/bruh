@@ -55,6 +55,68 @@ pub mod start_provider_login_response {
         }
     }
 }
+pub mod save_provider_setup_response {
+    #[allow(unused_imports)]
+    use super::*;
+    #[derive(Clone, PartialEq, Debug)]
+    pub enum Result {
+        Saved(::buffa::alloc::boxed::Box<super::super::super::SetupSaved>),
+        Problem(::buffa::alloc::boxed::Box<super::super::super::SetupProblem>),
+        ChooseModel(::buffa::alloc::boxed::Box<super::super::super::SetupModels>),
+    }
+    impl ::buffa::Oneof for Result {}
+    impl From<super::super::super::SetupSaved> for Result {
+        fn from(v: super::super::super::SetupSaved) -> Self {
+            Self::Saved(::buffa::alloc::boxed::Box::new(v))
+        }
+    }
+    impl From<super::super::super::SetupSaved> for ::core::option::Option<Result> {
+        fn from(v: super::super::super::SetupSaved) -> Self {
+            Self::Some(Result::from(v))
+        }
+    }
+    impl From<super::super::super::SetupProblem> for Result {
+        fn from(v: super::super::super::SetupProblem) -> Self {
+            Self::Problem(::buffa::alloc::boxed::Box::new(v))
+        }
+    }
+    impl From<super::super::super::SetupProblem> for ::core::option::Option<Result> {
+        fn from(v: super::super::super::SetupProblem) -> Self {
+            Self::Some(Result::from(v))
+        }
+    }
+    impl From<super::super::super::SetupModels> for Result {
+        fn from(v: super::super::super::SetupModels) -> Self {
+            Self::ChooseModel(::buffa::alloc::boxed::Box::new(v))
+        }
+    }
+    impl From<super::super::super::SetupModels> for ::core::option::Option<Result> {
+        fn from(v: super::super::super::SetupModels) -> Self {
+            Self::Some(Result::from(v))
+        }
+    }
+    impl ::serde::Serialize for Result {
+        fn serialize<S: ::serde::Serializer>(
+            &self,
+            s: S,
+        ) -> ::core::result::Result<S::Ok, S::Error> {
+            use ::serde::ser::SerializeMap;
+            let mut map = s.serialize_map(Some(1))?;
+            match self {
+                Self::Saved(v) => {
+                    map.serialize_entry("saved", &**v)?;
+                }
+                Self::Problem(v) => {
+                    map.serialize_entry("problem", &**v)?;
+                }
+                Self::ChooseModel(v) => {
+                    map.serialize_entry("chooseModel", &**v)?;
+                }
+            }
+            map.end()
+        }
+    }
+}
 pub mod quota_applicability {
     #[allow(unused_imports)]
     use super::*;
