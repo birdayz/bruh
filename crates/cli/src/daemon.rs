@@ -85,7 +85,11 @@ pub async fn run(
         .expect("sessions has a parent")
         .to_path_buf();
     let storage = opts.storage;
-    let store = tokio::task::spawn_blocking(move || storage.open(&root)).await??;
+    if let Some(dir) = config.scratchpad.dir() {
+        opts.scratch_dir = dir;
+    }
+    let scratch = opts.scratch_dir.clone();
+    let store = tokio::task::spawn_blocking(move || storage.open(&root, Some(&scratch))).await??;
     // SIGTERM, a closed terminal (SIGHUP), Ctrl-C and SIGQUIT end the server
     // the same way: every session closes, its work gets its grace. A second
     // signal while that runs, other than a repeated SIGHUP, kills what is
@@ -788,9 +792,7 @@ impl CliFactory {
                 context: (!opts.no_context_files).then_some(home),
                 skills: skills_catalog.clone(),
                 computers: Some(catalog.clone()),
-                scratch_home: default_sessions_dir()
-                    .parent()
-                    .map(std::path::Path::to_path_buf),
+                scratch: Some(opts.scratch_dir.clone()),
             },
             &toolbox,
             components.agent_limits.clone(),

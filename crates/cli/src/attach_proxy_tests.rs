@@ -2242,6 +2242,7 @@ fn opts() -> Opts {
         resume: None,
         no_session: false,
         storage: crate::Storage::SqliteJsonl,
+        scratch_dir: crate::default_scratch_dir(),
         think: false,
         plain: false,
         renderer: None,

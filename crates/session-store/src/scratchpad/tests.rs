@@ -8,7 +8,10 @@ use bruh_core::session::{Meta, SessionWriter};
 use bruh_core::session_store::SessionStore;
 use sha2::{Digest, Sha256};
 
-use crate::{JsonlStore, LocalStore, create_unlisted, fork, open_unlisted, with_scratchpad};
+use crate::{
+    JsonlStore, LocalStore, create_unlisted, fork, open_unlisted, with_scratchpad,
+    with_scratchpad_in,
+};
 
 fn meta() -> Meta {
     Meta {
@@ -67,6 +70,63 @@ fn both_backends_allocate_lazily_and_resume_custom_journals() {
         assert!(!replay.records.is_empty());
         assert_eq!(loaded.scratchpad().unwrap(), Some(scratch));
     });
+}
+
+#[test]
+fn a_configured_root_outside_home_holds_every_scratchpad() {
+    for sqlite in [false, true] {
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path().join("home");
+        let disk = dir.path().join("disk");
+        fs::create_dir(&disk).unwrap();
+        let configured = disk.join("bruh-scratch");
+        let store: Box<dyn SessionStore> = if sqlite {
+            Box::new(LocalStore::with_scratch(&home, Some(&configured)).unwrap())
+        } else {
+            Box::new(JsonlStore::with_scratch(&home, Some(&configured)).unwrap())
+        };
+        let journal = dir.path().join("session.jsonl");
+        let writer = store.create(&journal, &meta()).unwrap();
+        assert!(!configured.exists(), "allocation stays lazy");
+        let scratch = writer.scratchpad().unwrap().unwrap();
+        let key = root(Path::new("/"), &journal);
+        assert_eq!(
+            scratch,
+            disk.canonicalize()
+                .unwrap()
+                .join("bruh-scratch")
+                .join(key.file_name().unwrap())
+        );
+        assert!(owner(&scratch).is_file());
+        assert_eq!(
+            fs::metadata(&configured).unwrap().permissions().mode() & 0o7777,
+            0o700
+        );
+        assert!(!home.join("scratch").exists());
+        drop(writer);
+        assert_eq!(
+            store.open(&journal).unwrap().scratchpad().unwrap(),
+            Some(scratch)
+        );
+    }
+}
+
+#[test]
+fn a_configured_root_must_not_be_a_symlink_and_needs_its_parent() {
+    let dir = tempfile::tempdir().unwrap();
+    let target = dir.path().join("target");
+    fs::create_dir(&target).unwrap();
+    fs::set_permissions(&target, fs::Permissions::from_mode(0o700)).unwrap();
+    let link = dir.path().join("link");
+    symlink(&target, &link).unwrap();
+    let journal = dir.path().join("child.jsonl");
+    let writer = with_scratchpad_in(create_unlisted(&journal, &meta()).unwrap(), &link).unwrap();
+    assert!(writer.scratchpad().is_err());
+    assert_eq!(fs::read_dir(&target).unwrap().count(), 0);
+    drop(writer);
+
+    let (writer, _) = open_unlisted(&journal).unwrap();
+    assert!(with_scratchpad_in(writer, &dir.path().join("absent/scratch")).is_err());
 }
 
 #[test]

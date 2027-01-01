@@ -385,7 +385,7 @@ pub(crate) async fn run(args: impl IntoIterator<Item = OsString>) -> Result<()> 
             .parent()
             .context("session directory has no parent")?
             .to_path_buf();
-        let store = storage.open(&root)?;
+        let store = storage.open(&root, None)?;
         catalog(&*store, &directory_for_catalog)
     })
     .await??;

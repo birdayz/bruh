@@ -196,7 +196,7 @@ fn catalog_ignores_the_index_and_inboxes() {
     writer.durable_inbox().unwrap().put(&input("x", 1)).unwrap();
     assert!(store.reconcile().unwrap().is_empty());
     assert_eq!(store.list(&Default::default()).unwrap().sessions.len(), 1);
-    let jsonl = JsonlStore::new(&store.0.home).unwrap();
+    let jsonl = JsonlStore::new(store.0.sessions.parent().unwrap()).unwrap();
     assert!(jsonl.reconcile().unwrap().is_empty());
     assert_eq!(jsonl.list(&Default::default()).unwrap().sessions.len(), 1);
     // The same journal, seen through the other backend, shares index and inbox.

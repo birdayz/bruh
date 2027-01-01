@@ -28,7 +28,7 @@ pub use schema::{
     ExposeUsernamesMode, FeatureFlags, Highlight, HttpMcpServer, HttpMcpTransport,
     MAX_SECRETS_TTL_SECS, MarkdownPalette, Mcp, McpServer, OneShotSettings, Palette,
     PromptSettings, ReadSettings, Replaced, ResizeScrollback, Retired, RetryBackoffSettings,
-    RetrySettings, Rgb, ScriptBackgroundSettings, ScriptExecutionSettings,
+    RetrySettings, Rgb, ScratchpadSettings, ScriptBackgroundSettings, ScriptExecutionSettings,
     ScriptForegroundSettings, ScriptSettings, SecretsSettings, Selection, SkillsSettings,
     SpeechCaptureSettings, SpeechServer, SpeechSettings, SpeechTerminalSettings, StatePalette,
     StateStylePalette, StatusPalette, StdioMcpServer, SyntaxPalette, ToolMode, ToolsSettings, Tui,

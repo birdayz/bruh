@@ -32,8 +32,8 @@ pub struct Factory {
     pub skills: Arc<std::sync::OnceLock<bruh_skills::Catalog>>,
     /// Shared inventory/activation authority; pins never create connections.
     pub computers: Option<Arc<bruh_computers::Catalog>>,
-    /// Application data directory for persisted child-session scratchpads.
-    pub scratch_home: Option<PathBuf>,
+    /// The directory holding persisted child-session scratchpads.
+    pub scratch: Option<PathBuf>,
 }
 
 /// Tools every agent gets from its own plugins rather than from the root.
@@ -192,8 +192,8 @@ impl bruh_agents::Factory for Factory {
 
     fn create_journal(&self, path: &Path, meta: &Meta) -> Result<Box<dyn SessionWriter>> {
         let writer = bruh_session_store::create_unlisted(path, meta)?;
-        match &self.scratch_home {
-            Some(home) => bruh_session_store::with_scratchpad(writer, home),
+        match &self.scratch {
+            Some(root) => bruh_session_store::with_scratchpad_in(writer, root),
             None => Ok(writer),
         }
     }
@@ -204,8 +204,8 @@ impl bruh_agents::Factory for Factory {
 
     fn open_journal(&self, path: &Path) -> Result<(Box<dyn SessionWriter>, Vec<SessionRecord>)> {
         let (writer, loaded) = bruh_session_store::open_unlisted(path)?;
-        let writer = match &self.scratch_home {
-            Some(home) => bruh_session_store::with_scratchpad(writer, home)?,
+        let writer = match &self.scratch {
+            Some(root) => bruh_session_store::with_scratchpad_in(writer, root)?,
             None => writer,
         };
         Ok((writer, loaded.records))
@@ -286,7 +286,7 @@ mod tests {
             context: None,
             skills,
             computers: None,
-            scratch_home: None,
+            scratch: None,
         };
         let has_skills = async |tools| {
             let agent = factory.build(build(tools)).await.unwrap();

@@ -32,6 +32,7 @@ fn web_browser_opts(command: crate::Command) -> Opts {
         resume: None,
         no_session: false,
         storage: crate::Storage::SqliteJsonl,
+        scratch_dir: crate::default_scratch_dir(),
         think: false,
         plain: false,
         renderer: None,

@@ -124,6 +124,11 @@ impl Components {
             "the system prompt is composed at startup; restart to change it",
         )?;
         runtime.restart_required(
+            "scratchpad",
+            |c| c.scratchpad.clone(),
+            "restart the host to use the new scratch directory; files are not moved",
+        )?;
+        runtime.restart_required(
             "skills",
             |c| c.skills.clone(),
             "skills are discovered at startup; restart to change where",

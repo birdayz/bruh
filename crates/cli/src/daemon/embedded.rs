@@ -75,7 +75,8 @@ pub(crate) async fn run(opts: Opts, process: &Arc<ProcessPlugins>, start: Start)
                 .expect("sessions has a parent")
                 .to_path_buf();
             let storage = opts.storage;
-            tokio::task::spawn_blocking(move || storage.open(&root)).await??
+            let scratch = opts.scratch_dir.clone();
+            tokio::task::spawn_blocking(move || storage.open(&root, Some(&scratch))).await??
         }
     };
     let cwd = std::env::current_dir()?;

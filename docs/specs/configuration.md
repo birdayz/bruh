@@ -275,6 +275,12 @@ integrity paragraph to the system prompt ([context](context.md#prompt-shape)).
 The system prompt is composed when a session starts, so a change to `prompt`
 requires a restart.
 
+`scratchpad.dir` (unset by default) is the directory holding every session's
+scratchpad in place of `~/.bruh/scratch`, absolute or starting with `~/`
+([scratchpad](scratchpad.md)). Its parent must exist. The host reads the directory at startup. Even new conversations and child
+agents use that same directory until the host restarts. Changing the setting
+does not move existing roots.
+
 `skills.claude` chooses which Claude Code skill folders are discovered
 ([skills](plugins.md#skills-reference-plugin)). `skills.claude.project` (`on`
 by default) discovers `.claude/skills` from the working directory up to the

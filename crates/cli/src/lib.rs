@@ -239,10 +239,15 @@ impl Storage {
         }
     }
 
-    fn open(self, root: &Path) -> Result<Arc<dyn SessionStore>> {
+    /// `scratch` holds the sessions' scratchpads, `<root>/scratch` when `None`.
+    fn open(self, root: &Path, scratch: Option<&Path>) -> Result<Arc<dyn SessionStore>> {
         match self {
-            Self::Jsonl => Ok(Arc::new(bruh_session_store::JsonlStore::new(root)?)),
-            Self::SqliteJsonl => Ok(Arc::new(bruh_session_store::LocalStore::new(root)?)),
+            Self::Jsonl => Ok(Arc::new(bruh_session_store::JsonlStore::with_scratch(
+                root, scratch,
+            )?)),
+            Self::SqliteJsonl => Ok(Arc::new(bruh_session_store::LocalStore::with_scratch(
+                root, scratch,
+            )?)),
         }
     }
 
@@ -283,6 +288,9 @@ struct Opts {
     resume: Option<PathBuf>,
     no_session: bool,
     storage: Storage,
+    /// Captured before opening the store; switches and children must not
+    /// pick up a newer directory from the live configuration hub.
+    scratch_dir: PathBuf,
     think: bool,
     plain: bool,
     renderer: Option<TuiRenderer>,
@@ -341,6 +349,7 @@ fn parse_args(args: impl IntoIterator<Item = String>) -> Result<(Opts, bool)> {
         resume: None,
         no_session: false,
         storage: Storage::SqliteJsonl,
+        scratch_dir: default_scratch_dir(),
         think: false,
         plain: false,
         renderer: None,
@@ -1329,6 +1338,14 @@ fn default_sessions_dir() -> PathBuf {
     home.join(".bruh").join("sessions")
 }
 
+/// Where session scratchpads live: `scratchpad.dir`, else `~/.bruh/scratch`.
+fn default_scratch_dir() -> PathBuf {
+    default_sessions_dir()
+        .parent()
+        .expect("sessions has a parent")
+        .join("scratch")
+}
+
 fn default_session_path() -> PathBuf {
     let secs = SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -1612,6 +1629,9 @@ async fn app(extensions: Extensions) -> Result<()> {
     });
     let config_path = bruh_config::default_path();
     let config = bruh_config::load(&config_path)?;
+    if let Some(dir) = config.scratchpad.dir() {
+        opts.scratch_dir = dir;
+    }
     if let Some(selection) = &config.selection
         && !opts.provider_explicit
     {
@@ -1632,8 +1652,9 @@ async fn app(extensions: Extensions) -> Result<()> {
             .expect("sessions has a parent")
             .to_path_buf();
         let storage = opts.storage;
+        let scratch = opts.scratch_dir.clone();
         let store = tokio::task::spawn_blocking(move || -> Result<_> {
-            let store = storage.open(&root)?;
+            let store = storage.open(&root, Some(&scratch))?;
             let notes = store.reconcile()?;
             Ok((store, notes))
         })
@@ -1846,7 +1867,7 @@ async fn app(extensions: Extensions) -> Result<()> {
             context: (!opts.no_context_files).then(|| home_dir.clone()),
             skills: skills_catalog.clone(),
             computers: Some(computer_catalog.clone()),
-            scratch_home: default_sessions_dir().parent().map(Path::to_path_buf),
+            scratch: Some(opts.scratch_dir.clone()),
         },
         &toolbox,
         components.agent_limits.clone(),

@@ -7,8 +7,9 @@ is no scratchpad CRUD tool and it does not change the working directory.
 
 ## Identity and storage
 
-The local session-store backend owns allocation. Roots live below the configured
-application data directory (normally `~/.bruh/scratch/`), keyed by the SHA-256 of
+The local session-store backend owns allocation. Roots live in one scratch
+directory, `~/.bruh/scratch/` unless `scratchpad.dir` names another
+([configuration](configuration.md)), keyed by the SHA-256 of
 the canonical absolute journal path. The content root is `<hash>/`, ownership
 metadata is the sibling `<hash>.owner`, and `.lock` serializes allocation. Metadata
 is outside the model's working directory. Backend-owned metadata associates a root
@@ -32,7 +33,13 @@ Allocation errors are visible; a path that could not be safely allocated is neve
 advertised as usable.
 
 The initial allocator supports Unix, using anchored no-follow filesystem
-operations; other platforms leave scratch unavailable. Managed directories are
+operations; other platforms leave scratch unavailable. The scratch directory's
+parent is trusted and resolved once; the directory itself must not be a symlink.
+A configured directory whose parent is missing or not writable (a data disk
+that is not mounted) makes allocation fail visibly rather than fall back to
+`~/.bruh/scratch/`. Changing `scratchpad.dir` takes effect at the next start and
+moves no files: a session whose root was left behind gets a fresh one in the new
+directory unless its root and `.owner` file are moved along. Managed directories are
 private (0700), and managed metadata and spilled outputs are owner-only (0600). Allocation rejects symlinks and mismatched ownership
 metadata. A hash is a namespace, not authorization. Same-user agents are not
 filesystem-isolated, and model-created file permissions follow the tools used.

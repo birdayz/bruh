@@ -151,7 +151,7 @@ impl Session {
                 context: Some(Some(home)),
                 skills: Arc::new(std::sync::OnceLock::new()),
                 computers: Some(catalog.clone()),
-                scratch_home: Some(dir.path().join("home/.bruh")),
+                scratch: Some(dir.path().join("home/.bruh/scratch")),
             },
             built: Mutex::new(BTreeMap::new()),
         });
