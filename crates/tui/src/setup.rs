@@ -39,14 +39,13 @@ pub struct Done {
 impl Done {
     /// A resume or explicit model can override the one offered by setup.
     pub fn greeting(&self, model: &str) -> String {
-        let tail = format!("{} · Ctrl-P: model", self.stored);
-        let room = 80usize.saturating_sub(Line::raw(tail.as_str()).width());
-        let mut name = format!("{} · {model}", self.label);
-        if Line::raw(name.as_str()).width() > room {
-            name = format!("{}/{model}", self.provider.label());
-        }
-        format!("{}{tail}", view::clip_columns(&name, room))
+        format!("{} · {model}{} · Ctrl-P: model", self.label, self.stored)
     }
+}
+
+/// The whole greeting, reflowed at the current terminal width.
+pub fn greeting_rows(message: &str, width: usize) -> Vec<Line<'static>> {
+    view::wrap_line(Line::raw(message.to_owned()), width)
 }
 
 pub struct Setup {

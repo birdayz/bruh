@@ -286,15 +286,15 @@ def joinAll : List D → D
 def endAll (cs : List D) : D := joinAll cs
 
 /-- The teardown of the frontends that own their work, under its deadline
-    (crates/cli/src/lib.rs:2234-2285; crates/cli/src/daemon/embedded.rs:189-208), then the
-    runtime's bounded shutdown (crates/cli/src/lib.rs:1394). -/
+    (crates/cli/src/lib.rs:2095-2145; crates/cli/src/daemon/embedded.rs:209-224), then the
+    runtime's bounded shutdown (crates/cli/src/lib.rs:1269). -/
 def frontendExit (teardown : D) : D :=
   .seq (.timeout TEARDOWN teardown) (.within RUNTIME_SHUTDOWN)
 
 /-- `lifecycle::watchdog` (crates/cli/src/lifecycle.rs:175-188): a thread
     outside the runtime that kills every owned group and exits after
-    `EXIT_LIMIT`, armed as teardown begins (crates/cli/src/lib.rs:2209,
-    crates/cli/src/daemon.rs:90, crates/cli/src/daemon/embedded.rs:184). -/
+    `EXIT_LIMIT`, armed as teardown begins (crates/cli/src/lib.rs:2070,
+    crates/cli/src/daemon.rs:82, crates/cli/src/daemon/embedded.rs:200). -/
 def watchdog (everything : D) : D := .timeout EXIT_LIMIT everything
 
 /-! ## The bounds -/
@@ -399,9 +399,9 @@ theorem end_all_bound (x : Nat) (cs : List D)
     This bound alone exceeds the watchdog's `EXIT_LIMIT` (15 s), which
     also covers what the daemon awaits before and after this join
     (`Server::close_as`,
-    crates/web/src/lib.rs:584-611; crates/cli/src/daemon.rs:193-196), and the
+    crates/web/src/lib.rs:584-611; crates/cli/src/daemon.rs:188-191), and the
     terminal's embedded host gives its whole teardown `TEARDOWN`, which is
-    less than this bound (crates/cli/src/daemon/embedded.rs:189-208). -/
+    less than this bound (crates/cli/src/daemon/embedded.rs:209-224). -/
 theorem hub_suspend_bound (agents : List Nat) :
     ∃ b, bound (endAll (agents.map conversationSuspend)) = some b ∧
       b ≤ 6 * GRACE + 2 * POLL + RESOURCES_DEADLINE :=

@@ -50,7 +50,10 @@ fn server(open: bool) -> String {
                 let body: serde_json::Value = serde_json::from_slice(&body).unwrap();
                 let model = body["model"].as_str().unwrap();
                 let origin = if open { "local" } else { "keyed" };
-                let text = if body["messages"].to_string().contains("[automatic session title]") {
+                let text = if body["messages"]
+                    .to_string()
+                    .contains("[automatic session title]")
+                {
                     r#"{\"name\":null}"#.to_string()
                 } else {
                     format!("Hello from {origin} {model}.")
@@ -72,6 +75,10 @@ fn server(open: bool) -> String {
 }
 
 fn start(home: &Path, env: &[(&str, &str)], args: &[&str]) -> Pty {
+    start_at(home, env, args, 80)
+}
+
+fn start_at(home: &Path, env: &[(&str, &str)], args: &[&str], width: u16) -> Pty {
     let mut cmd = Command::new(env!("CARGO_BIN_EXE_bruh"));
     cmd.env_clear()
         .env("PATH", std::env::var_os("PATH").unwrap())
@@ -83,7 +90,7 @@ fn start(home: &Path, env: &[(&str, &str)], args: &[&str]) -> Pty {
         .envs(env.iter().copied())
         .args(args)
         .current_dir(home);
-    Pty::spawn(cmd, 80, 24).unwrap()
+    Pty::spawn(cmd, width, 24).unwrap()
 }
 
 fn shows(pty: &mut Pty, text: &str) {
@@ -293,6 +300,35 @@ fn a_daemon_provider_can_be_repaired_with_an_explicit_attach_model() {
     shows(&mut pty, "DeepSeek · deepseek-flash");
     ask(&mut pty, "Hello from keyed deepseek-flash.");
     finish(&mut pty);
+}
+
+#[test]
+fn the_greeting_reflows_for_the_viewport_and_keeps_a_long_model_when_it_fits() {
+    let base = server(false);
+    for renderer in ["--inline", "--fullscreen"] {
+        for (width, model) in [
+            (60, MODEL),
+            (120, "a-long-model-name-that-still-fits-on-a-wide-screen"),
+        ] {
+            let home = tempfile::tempdir().unwrap();
+            let mut pty = start_at(
+                home.path(),
+                &[("DEEPSEEK_BASE_URL", &base)],
+                &[renderer, "--provider", "deepseek/default", "--model", model],
+                width,
+            );
+            shows(&mut pty, "Stored in ~/.bruh/credentials.json");
+            pty.send(&key::paste(GOOD));
+            pty.send(key::ENTER);
+            shows(&mut pty, "Ctrl-P: model");
+            let screen = pty.vt.screen();
+            assert!(
+                screen.contains(model) && screen.contains("~/.bruh/credentials.json"),
+                "{screen}"
+            );
+            finish(&mut pty);
+        }
+    }
 }
 
 #[test]

@@ -5492,7 +5492,11 @@ impl Ui {
     /// lines being appended take them in the same breath. See `shrink`.
     fn live_rows(&self, width: usize, budget: usize, floor: usize) -> (Vec<OutputRow>, (u16, u16)) {
         let budget = budget.max(BASE_LIVE);
-        let extra = budget - BASE_LIVE;
+        let greeting = self.opts.greeting.as_deref()
+            .filter(|line| self.message.as_deref() == Some(*line))
+            .map(|line| setup::greeting_rows(line, width))
+            .unwrap_or_default();
+        let extra = (budget - BASE_LIVE).saturating_sub(greeting.len().saturating_sub(1));
         // The open block gets the spare rows first, up to its own ceiling, and
         // never enough to leave the prompt and status bar without theirs.
         // Another agent on screen: its banner instead of the root's open
@@ -5642,7 +5646,8 @@ impl Ui {
 
         // Whatever is left, less the status and command/message lines, and never
         // less than the one row the caret has to sit on.
-        let room = budget.saturating_sub(rows.len() + 2).clamp(1, PROMPT_MAX);
+        let footer = 1 + greeting.len().max(1);
+        let room = budget.saturating_sub(rows.len() + footer).clamp(1, PROMPT_MAX);
         let (prompt, (col, row)) = view::prompt_rows_dim(
             self.input.text(),
             self.input.cursor(),
@@ -5655,7 +5660,7 @@ impl Ui {
         // the one-row minimum here made every draw after Shift-Enter claim one
         // more row, rebuild and clear the viewport, and visibly flicker on each
         // following keystroke until the region hit its maximum height.
-        let held = floor.saturating_sub(rows.len() + prompt.len() + 2);
+        let held = floor.saturating_sub(rows.len() + prompt.len() + footer);
         rows.extend(std::iter::repeat_n(OutputRow::default(), held));
         let caret = (col, rows.len() as u16 + row);
         rows.extend(prompt.into_iter().map(OutputRow::from));
@@ -5667,10 +5672,14 @@ impl Ui {
             .or(dictating.as_deref())
             .or(self.progress.as_deref())
             .or(self.message.as_deref());
-        rows.push(match self.connection_line().filter(|_| said.is_none()) {
-            Some(line) => line.into(),
-            None => view::command_line(None, said).into(),
-        });
+        if !greeting.is_empty() && said == self.opts.greeting.as_deref() {
+            rows.extend(greeting.into_iter().take(budget.saturating_sub(rows.len())).map(OutputRow::from));
+        } else {
+            rows.push(match self.connection_line().filter(|_| said.is_none()) {
+                Some(line) => line.into(),
+                None => view::command_line(None, said).into(),
+            });
+        }
         (rows, caret)
     }
 
