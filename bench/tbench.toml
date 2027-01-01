@@ -58,7 +58,7 @@ commit = "0b9fabbb63b9104d678fe965e1632f2dd9eaa2ea"
 subdir = "tasks"
 # chatgpt.com: the Codex subscription provider's model endpoint; api.anthropic.com:
 # the Claude subscription provider's; api.deepinfra.com: the board's own route
-# for DeepSeek-V4.1-Flash (the hlb-di-* suites).
+# for DeepSeek-V4.1-Flash and Inkling 2 Mini (the hlb-di-* and hlb-lite-* suites).
 agent_allowed_hosts = ["api.deepseek.com", "chatgpt.com", "api.anthropic.com", "api.deepinfra.com"]
 
 # ------------------------------------------------------------------ suites --
@@ -202,8 +202,10 @@ attempts = 3
 prune = true
 chunk = 8
 
-# Leaderboard Lite's three setups (hlb/data/community_light.json, version
+# Two of Leaderboard Lite's three setups (hlb/data/community_light.json, version
 # 2026-12-18b): one attempt per task, all of Terminal-Bench and 50 DeepSWE tasks.
+# The third, GLM-5.3-Flash low, is left out: DeepInfra serves that model at FP4,
+# which the board does not admit (its weights are FP8).
 [suites.hlb-lite-tb-deepseek]
 dataset = "hlb-tb21"
 tasks = "@hlb:terminal-bench-2.1:lite"
@@ -220,26 +222,6 @@ tasks = "@hlb:deep-swe:lite"
 model = "deepseek/deepseek-ai/DeepSeek-V4.1-Flash"
 effort = "low"
 arms = ["bruh-deepinfra"]
-attempts = 1
-prune = true
-chunk = 8
-
-[suites.hlb-lite-tb-glm]
-dataset = "hlb-tb21"
-tasks = "@hlb:terminal-bench-2.1:lite"
-model = "deepseek/zai-org/GLM-5.3-Flash"
-effort = "low"
-arms = ["bruh-deepinfra-glm"]
-attempts = 1
-prune = true
-chunk = 10
-
-[suites.hlb-lite-swe-glm]
-dataset = "hlb-deepswe"
-tasks = "@hlb:deep-swe:lite"
-model = "deepseek/zai-org/GLM-5.3-Flash"
-effort = "low"
-arms = ["bruh-deepinfra-glm"]
 attempts = 1
 prune = true
 chunk = 8
@@ -299,14 +281,9 @@ agent = "bench.harbor.bruh_agent:Bruh"
 env = { BRUH_PROVIDER = "deepseek/deepinfra" }
 kwargs = { config = { providers = { deepseek = { deepinfra = { base_url = "https://api.deepinfra.com/v1/openai", max_output_tokens = 393216 } } } } }
 
-[arms.bruh-deepinfra-glm]
-# The same route for the Lite setups' other models, each with its own longest
-# reply (the board's limits, hlb/data/models.json).
-agent = "bench.harbor.bruh_agent:Bruh"
-env = { BRUH_PROVIDER = "deepseek/deepinfra" }
-kwargs = { config = { providers = { deepseek = { deepinfra = { base_url = "https://api.deepinfra.com/v1/openai", max_output_tokens = 131072 } } } } }
-
 [arms.bruh-deepinfra-inkling]
+# The same route for Inkling 2 Mini, with its own longest reply (the board's
+# limits for it, hlb/data/models.json).
 agent = "bench.harbor.bruh_agent:Bruh"
 env = { BRUH_PROVIDER = "deepseek/deepinfra" }
 kwargs = { config = { providers = { deepseek = { deepinfra = { base_url = "https://api.deepinfra.com/v1/openai", max_output_tokens = 943718 } } } } }

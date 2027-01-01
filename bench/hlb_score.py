@@ -70,10 +70,14 @@ POOL_PRICES = {
         "novita": {"input": 0.3, "cached_input": 0.006, "output": 1.2},
         "coreweave": {"input": 0.13, "cached_input": 0.002, "output": 0.59},
     },
+    "thinkingmachines/Inkling-2-Mini": {
+        "hf-endpoint": {"input": 0.021277, "cached_input": 0.004255, "output": 0.070924},
+    },
 }
 # The job's model without the vendor -> the board's model id: DeepSeek's own id, or DeepInfra's (hlb-di-*).
 MODELS = {"deepseek-flash": "deepseek-ai/DeepSeek-V4.1-Flash",
-          "deepseek-ai/DeepSeek-V4.1-Flash": "deepseek-ai/DeepSeek-V4.1-Flash"}
+          "deepseek-ai/DeepSeek-V4.1-Flash": "deepseek-ai/DeepSeek-V4.1-Flash",
+          "thinkingmachines/Inkling-2-Mini": "thinkingmachines/Inkling-2-Mini"}
 BENCHMARKS = {"hlb-tb21": "terminal-bench-2.1", "hlb-deepswe": "deep-swe"}
 FULL = {"terminal-bench-2.1": 87, "deep-swe": 108}
 

@@ -1,5 +1,5 @@
 {
- "_source": "harness-hub/harness-leaderboard@b440a1d965b6a02f991521321de96a6c56d5c76d: hlb/data/benchmarks.json (seed 20261014). The board's task lists, copied so a run here scores the same tasks.",
+ "_source": "harness-hub/harness-leaderboard@b440a1d965b6a02f991521321de96a6c56d5c76d: hlb/data/benchmarks.json (seed 20261014). The board's task lists, copied so a run here scores the same tasks. The lite lists are Leaderboard Lite's: hlb/data/community_light.json, version 2026-12-18b, at d14acc3.",
  "terminal-bench-2.1": {
   "smoke": [
    "configure-git-webserver",
