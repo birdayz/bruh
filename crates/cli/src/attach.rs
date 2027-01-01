@@ -3014,7 +3014,7 @@ impl bruh_tui::link::Queue for Link {
                     Selected::Changed
                 }
             }
-            Err(error) => Selected::Said(format!("{error:#}")),
+            Err(error) => Selected::Failed(format!("{error:#}")),
         }
     }
 }

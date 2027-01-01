@@ -1191,6 +1191,10 @@ impl Overlay for Outputs {
     }
 }
 
+// ----------------------------------------------------------- :diagnostics
+
+pub use crate::diagnostics::Panel as Diagnostics;
+
 // --------------------------------------------- secret requests and :secrets
 
 pub use crate::secrets::{ARMING, Manager as Secrets, Requests as SecretRequests, any_pending};

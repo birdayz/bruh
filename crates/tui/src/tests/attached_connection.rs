@@ -76,9 +76,23 @@ impl link::Queue for Remote {
     fn observe_effort_options(&self, options: pb::ObservedEffortOptions) {
         link::Queue::observe_effort_options(&self.inbox, options);
     }
+    fn select_session(&self, _: u64, _: std::path::PathBuf) -> link::Selected {
+        link::Selected::Failed("switch refused\nfull details".into())
+    }
     fn is_empty(&self) -> bool {
         link::Queue::is_empty(&self.inbox)
     }
+}
+
+#[test]
+fn a_synchronous_switch_refusal_is_kept_in_the_log() {
+    let (mut ui, _, _elsewhere) = attached(&Scripted::new(ConnectionState::Connected));
+    ui.select_session(0, "/other.jsonl".into());
+    assert_eq!(ui.message.as_deref(), Some("switch refused"));
+    assert_eq!(
+        ui.diagnostics.tally(),
+        Some(("!", 1, Some(Severity::Error)))
+    );
 }
 
 /// Commands that run over the connection, refused while it is down.
