@@ -1258,17 +1258,6 @@ impl App {
                 || self.blocks.iter().rev().take(8).any(|b| b.volatile()))
     }
 
-    /// The wait for the next attempt to reconnect is counted down.
-    pub fn counting_down(&self) -> bool {
-        matches!(
-            self.connection,
-            link::ConnectionState::Reconnecting {
-                retry_at: Some(_),
-                ..
-            }
-        )
-    }
-
     /// A notice from the terminal's own host, not the conversation.
     pub fn diagnostic(&mut self, text: String) {
         self.message = Some(text.lines().next().unwrap_or_default().to_string());

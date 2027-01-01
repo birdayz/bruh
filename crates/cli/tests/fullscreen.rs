@@ -128,3 +128,31 @@ fn fullscreen_does_not_type_a_late_background_reply() {
     pty.until_volatile_within(WAIT, |vt| vt.screen().contains("after"));
     assert!(!pty.vt.screen().contains("11;"));
 }
+
+#[test]
+fn fullscreen_shows_background_tasks_and_what_waits_for_the_turn() {
+    let hold = "while [ ! -e release ]; do sleep 0.02; done";
+    let call = |id: &str, args: serde_json::Value| json!({ "calls": [{ "id": id, "name": "bash", "args": args.to_string() }] });
+    let script = json!({ "steps": [
+        call("c1", json!({ "command": hold, "background": true })),
+        call("c2", json!({ "command": hold })),
+        { "text": "first answer" },
+        { "text": "second answer" },
+        { "text": "third answer" }
+    ] });
+    let mut pty = Session::new(&script.to_string())
+        .size(120, 30)
+        .start_fullscreen();
+    pty.type_text("go");
+    pty.send(key::ENTER);
+    pty.until_volatile_within(WAIT, |vt| vt.screen().contains("1 bg"));
+    pty.type_text("and then this");
+    pty.send(key::ENTER);
+    pty.until_volatile_within(WAIT, |vt| vt.screen().contains("⇢ and then this"));
+    std::fs::write(Session::directory().join("release"), "").unwrap();
+    pty.until_volatile_within(WAIT, |vt| {
+        vt.screen().contains("first answer")
+            && !vt.screen().contains('⇢')
+            && !vt.screen().contains("1 bg")
+    });
+}

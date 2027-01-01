@@ -55,10 +55,8 @@ pub struct Colours {
 /// The shortest time between two frames of streamed output: 60 a second.
 /// Keys and mouse draw at once.
 const FRAME: Duration = Duration::from_millis(16);
-/// The spinner's and the clock's frame, while a turn runs.
+/// The spinner's and the clock's frame, while a turn or an agent runs.
 const TICK: Duration = Duration::from_millis(80);
-/// How often the wait to reconnect counts down.
-const COUNTDOWN: Duration = Duration::from_millis(500);
 /// How often a drag past an edge scrolls.
 const AUTOSCROLL: Duration = Duration::from_millis(50);
 /// Rows of the transcript written to the normal screen on exit, unless
@@ -278,6 +276,10 @@ struct Handles {
 impl Handles {
     /// A frame of what the host says now.
     fn paint(&self, terminal: &mut Term, app: &mut App) -> Result<()> {
+        // Not heard, the host's agents are shown as they last were.
+        if !app.connection.is_connected() {
+            return paint(terminal, app);
+        }
         app.beside = app::Beside {
             agents: self.agents.as_ref().map_or_else(Vec::new, |a| a.entries()),
             tasks: self.tasks.tally(),
@@ -679,8 +681,8 @@ async fn run(
             Some(painted + AUTOSCROLL)
         } else if app.ticking() {
             Some(painted + TICK)
-        } else if app.counting_down() {
-            Some(painted + COUNTDOWN)
+        } else if app.connection.counting_down() {
+            Some(painted + bruh_tui::kit::COUNTDOWN)
         } else if let Some(dictating) = &app.dictation {
             // The listening clock's next second.
             Some(Instant::now() + dictating.tick())
@@ -806,7 +808,7 @@ async fn run(
                     app.frame = app.frame.wrapping_add(1);
                     app.dirty = true;
                 }
-                if app.dictation.is_some() || app.counting_down() {
+                if app.dictation.is_some() || app.connection.counting_down() {
                     app.dirty = true;
                 }
             }

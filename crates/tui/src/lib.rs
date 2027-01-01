@@ -73,10 +73,10 @@ pub mod kit {
     use bruh_proto::pb;
     use ratatui::text::Line;
 
-    pub use crate::agents::{running as agent_running, spinner_frame, status_spans as agent_spans};
+    pub use crate::agents::{running as agent_running, status_spans as agent_spans};
     pub use crate::backend::{link_columns, row as encode_row};
     pub use crate::command::Places;
-    pub use crate::connection::{back, lost, waiting};
+    pub use crate::connection::{COUNTDOWN, back, lost, waiting};
     pub use crate::input::{Input, is_command, normalize_newlines};
     pub use crate::live::{agents as agent_rows, desired, queue as queue_rows};
     pub use crate::output::OutputRow;

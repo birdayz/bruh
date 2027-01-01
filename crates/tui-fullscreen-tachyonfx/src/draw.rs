@@ -441,13 +441,7 @@ impl App {
     fn beside_rows(&self, width: usize, room: usize) -> Vec<Line<'static>> {
         use bruh_tui::kit;
         let beside = &self.beside;
-        let mut rows = kit::agent_rows(
-            &beside.agents,
-            kit::spinner_frame(),
-            &self.look.places,
-            width,
-            room,
-        );
+        let mut rows = kit::agent_rows(&beside.agents, self.frame, &self.look.places, width, room);
         let room = room - rows.len();
         let pending = beside.inbox.pending.clone();
         rows.extend(kit::queue_rows(
@@ -565,6 +559,34 @@ impl App {
         buf.set_line(area.x, area.y, &Line::from(spans), area.width);
     }
 
+    /// Agents with their state and the background tasks, as far as `room` goes.
+    fn beside_spans(&self, width: usize, mut room: usize) -> Vec<Span<'static>> {
+        let sep = || Span::styled("  ·  ", Style::default().fg(theme::DIM));
+        let mut spans = Vec::new();
+        for (count, what) in [
+            (self.beside.tasks.running, "bg"),
+            (self.beside.tasks.ready, "ready"),
+        ] {
+            let text = format!("{count} {what}");
+            if count > 0 && text.len() + 5 <= room {
+                room -= text.len() + 5;
+                spans.push(Span::styled(text, Style::default().fg(theme::MUTED)));
+                spans.push(sep());
+            }
+        }
+        let mut agents = bruh_tui::kit::agent_spans(
+            &self.beside.agents,
+            self.frame,
+            (width / 3).min(room.saturating_sub(5)),
+            &self.look.palette.agents,
+        );
+        if !agents.is_empty() {
+            agents.push(sep());
+            spans.splice(0..0, agents);
+        }
+        spans
+    }
+
     fn draw_status(&mut self, buf: &mut Buffer, area: Rect) {
         let (label, colour) = match self.status.phase {
             _ if !self.connection.is_connected() => ("offline", theme::ERR),
@@ -601,28 +623,6 @@ impl App {
                 Style::default().fg(theme::WARN),
             ));
         }
-        // A message takes their room, and goes at the next key.
-        if toast_text.is_none() && self.message.is_none() {
-            let mut beside = vec![bruh_tui::kit::agent_spans(
-                &self.beside.agents,
-                bruh_tui::kit::spinner_frame(),
-                area.width as usize / 3,
-                &self.look.palette.agents,
-            )];
-            for (count, what) in [
-                (self.beside.tasks.running, "bg"),
-                (self.beside.tasks.ready, "ready"),
-            ] {
-                if count > 0 {
-                    let text = format!("{count} {what}");
-                    beside.push(vec![Span::styled(text, Style::default().fg(theme::MUTED))]);
-                }
-            }
-            for spans in beside.into_iter().filter(|spans| !spans.is_empty()) {
-                right.extend(spans);
-                right.push(Span::styled("  ·  ", Style::default().fg(theme::DIM)));
-            }
-        }
         right.push(Span::styled(
             format!("{}↑ {}↓", abbrev(input), abbrev(self.status.cost.output)),
             Style::default().fg(theme::MUTED),
@@ -655,8 +655,6 @@ impl App {
         if self.opening {
             right.clear();
         }
-        let right_line = Line::from(right);
-        let right_width = right_line.width() as u16;
         let sep = || Span::styled(" ❯ ", Style::default().fg(theme::DIM));
         let mut left = vec![
             Span::styled(
@@ -680,6 +678,15 @@ impl App {
         if self.opening {
             left.truncate(1);
         }
+        // Agents and tasks get the room the state, the model and the counts
+        // leave; a message takes it from them, and goes at the next key.
+        if !self.opening && toast_text.is_none() && self.message.is_none() {
+            let used = Line::from(left.clone()).width() + Line::from(right.clone()).width() + 2;
+            let room = (area.width as usize).saturating_sub(used);
+            right.splice(0..0, self.beside_spans(area.width as usize, room));
+        }
+        let right_line = Line::from(right);
+        let right_width = right_line.width() as u16;
         // What is left goes to the directory, cut from its start, and the title.
         let used = Line::from(left.clone()).width() as u16 + 3;
         let room = area.width.saturating_sub(used + right_width + 2) as usize;

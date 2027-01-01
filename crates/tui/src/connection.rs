@@ -12,7 +12,7 @@ use link::ConnectionState;
 use ratatui::style::{Color, Style};
 
 /// How often the line under the status bar counts down to the next attempt.
-pub(super) const COUNTDOWN: Duration = Duration::from_millis(500);
+pub const COUNTDOWN: Duration = Duration::from_millis(500);
 
 impl Ui {
     /// There is a connection and it is not up: the host hears nothing from
@@ -25,13 +25,9 @@ impl Ui {
 
     /// The line under the status bar counts down to an attempt.
     pub(super) fn counting_down(&self) -> bool {
-        matches!(
-            self.connection.as_ref().map(|c| c.state()),
-            Some(ConnectionState::Reconnecting {
-                retry_at: Some(_),
-                ..
-            })
-        )
+        self.connection
+            .as_ref()
+            .is_some_and(|connection| connection.state().counting_down())
     }
 
     /// Ask the adapter to try now, and say so.

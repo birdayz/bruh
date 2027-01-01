@@ -417,6 +417,17 @@ impl ConnectionState {
     pub fn is_connected(&self) -> bool {
         matches!(self, Self::Connected)
     }
+
+    /// The next attempt has a time, which the terminal counts down to.
+    pub fn counting_down(&self) -> bool {
+        matches!(
+            self,
+            Self::Reconnecting {
+                retry_at: Some(_),
+                ..
+            }
+        )
+    }
 }
 
 /// What restoring a lost connection found.
