@@ -7,7 +7,8 @@ provider reconciler, which follows the `providers` section of the hub.
 
 ```rust
 loop {
-    let next = updates.borrow_and_update().value.clone();
+    let section = updates.borrow_and_update().value.clone();
+    let next = self.kinds().with_stored_keys(&section, &self.keys());
     let applied = self.applied.current();
     if next.providers == applied.providers { failed = None; }
     else if failed.as_ref() != Some(&next.providers) {
@@ -15,7 +16,8 @@ loop {
         match result {
             Ok(staged) => {
                 let retired = config.with_current(|latest| {
-                    if latest.value.providers != staged.config.providers {
+                    let latest = self.kinds().with_stored_keys(&latest.value, &self.keys());
+                    if latest.providers != staged.config.providers {
                         return Err(staged);
                     }
                     Ok(self.publish(staged))
@@ -26,13 +28,13 @@ loop {
             Err(error) => { notice(..); failed = Some(next.providers.clone()); }
         }
     }
-    if updates.changed().await.is_err() { break; }
+    /* until `updates.changed()`, or a pass is asked for */
 }
 ```
 
 `V` is the value of the `providers` section, not the snapshot revision, with the
-stored provider keys put into it: a function of the section, since a process
-reads those once (docs/specs/setup.md). An
+stored provider keys put into it (docs/specs/setup.md). Setup storing a key is an
+`accept` too: it changes that value and asks for a pass. An
 unrelated edit need not invalidate a build. The check and the swap are one
 step with respect to acceptance: `ConfigHandle::with_current` takes the same
 lock as the hub's update (`config/src/hub.rs:173-175, 418-429`). Readers of the

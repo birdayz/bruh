@@ -14,7 +14,8 @@ surface rather than borrowing browser cookies or a Kimi Code CLI OAuth token.
 Installing Kimi Code CLI is therefore not required. Kimi Code asks third-party
 tools to keep their real identity in the User-Agent; every request sends
 `bruh/<version>`. The keys are part of a programming membership, intended for
-coding tools.
+coding tools. Provider setup therefore lists it as a coding subscription, not
+under API keys.
 
 The global deployment uses `https://api.kimi.ai/coding/v1`; the mainland-China
 deployment uses `https://api.kimi.com/coding/v1`. The provider speaks Kimi's

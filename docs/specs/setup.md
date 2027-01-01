@@ -5,9 +5,10 @@ conversation. No environment variable and no hand-written `config.yaml`. The hos
 owns the flow; the inline terminal, the full-screen terminal and the browser only
 draw it.
 
-Status: **intended**, except where a section says **implemented** or a sentence
-says it describes what exists today. [Later](#later) is not part of the first
-version.
+Status: the host's side is **implemented**: the list, the check, what is written
+and the [protocol](#protocol), all without requirements. The frontends and
+requirements are **intended**, except where a sentence says it describes what
+exists today. [Later](#later) is not part of the first version.
 
 ## When it opens
 
@@ -133,9 +134,6 @@ in are in its crate's README.
 
 ## Where a key is stored
 
-**implemented:** the file, its precedence, rebuilding by effective settings and
-`logout`. Entering a key is not.
-
 In `~/.bruh/credentials.json`, mode `0600`, one entry per provider instance:
 
 ```json
@@ -244,7 +242,8 @@ and say on standard error that none is set up.
 
 ## Protocol
 
-Three calls on `BruhService`, and two additions:
+Three calls on `BruhService`, and two additions. `PrepareProviderSetup` and
+`requirements` are not implemented:
 
 ```proto
 // What can be set up, in the order to offer it. Looks for local servers.
@@ -258,7 +257,8 @@ rpc SaveProviderSetup(SaveProviderSetupRequest) returns (SaveProviderSetupRespon
 message GetProviderSetupRequest {}
 message GetProviderSetupResponse {
   repeated SetupProvider providers = 1;
-  string credentials_path = 2;
+  string credentials_path = 2;  // for people to read, as is the next
+  string config_path = 3;
 }
 message SetupProvider {
   ProviderIdentity id = 1;

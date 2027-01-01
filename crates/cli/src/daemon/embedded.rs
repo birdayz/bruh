@@ -15,7 +15,7 @@ use std::sync::Arc;
 use anyhow::{Result, bail};
 use bruh_core::session_store::SessionStore;
 
-use super::{CliFactory, Notice, SPEECH};
+use super::{CliFactory, Notice, SPEECH, Setup};
 use crate::configuration::plugins::ProcessPlugins;
 use crate::configuration::plugins::session::SessionPlugins;
 use crate::{Opts, attach, default_sessions_dir, lifecycle};
@@ -126,7 +126,10 @@ pub(crate) async fn run(opts: Opts, process: &Arc<ProcessPlugins>, start: Start)
         opts.only.as_deref(),
     );
     let vault_settings = Arc::new(std::sync::Mutex::new(vault_settings));
+    let setup = Setup::new(live_providers.clone(), hub.handle(), Default::default());
     let factory = Arc::new(CliFactory {
+        resumed: false,
+        setup: Some(Arc::new(setup)),
         provider,
         providers,
         provider_login,

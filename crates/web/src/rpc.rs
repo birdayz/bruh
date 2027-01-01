@@ -202,6 +202,23 @@ fn failed(error: impl std::fmt::Display) -> ConnectError {
     ConnectError::failed_precondition(format!("{error:#}"))
 }
 
+/// Why a conversation could not be opened, typed when its provider is not ready.
+fn not_opened(error: anyhow::Error) -> ConnectError {
+    let response = failed(&error);
+    match error.downcast_ref::<crate::ProviderNotReady>() {
+        Some(not_ready) => response.with_detail(connectrpc::ErrorDetail::from_message(
+            "bruh.web.v1.ProviderNotReady",
+            &pb::ProviderNotReady {
+                provider: crate::provider_identity::to_proto(&not_ready.provider).into(),
+                reason: not_ready.reason.clone(),
+                chosen: not_ready.chosen,
+                ..Default::default()
+            },
+        )),
+        None => response,
+    }
+}
+
 fn internal(error: impl std::fmt::Display) -> ConnectError {
     ConnectError::internal(format!("{error:#}"))
 }
@@ -468,7 +485,7 @@ impl Api {
                 .hub
                 .create_native_at(&self.0, id.clone(), cwd, options)
                 .await
-                .map_err(failed)?;
+                .map_err(not_opened)?;
             return Response::ok(pb::CreateConversationResponse {
                 id,
                 ..Default::default()
@@ -508,7 +525,7 @@ impl Api {
             .hub
             .get_native(&self.0, &id, options)
             .await
-            .map_err(failed)?;
+            .map_err(not_opened)?;
         Response::ok(pb::CreateConversationResponse {
             id,
             ..Default::default()
@@ -580,6 +597,57 @@ impl crate::connect::bruh::web::v1::BruhService for Api {
                     ..Default::default()
                 })
                 .collect(),
+            default_provider: self
+                .0
+                .factory
+                .provider(None)
+                .ok()
+                .map(|provider| crate::provider_identity::to_proto(&provider.id()))
+                .into(),
+            ..Default::default()
+        })
+    }
+
+    async fn get_provider_setup(
+        &self,
+        _: RequestContext,
+        _: ServiceRequest<'_, pb::GetProviderSetupRequest>,
+    ) -> ServiceResult<pb::GetProviderSetupResponse> {
+        Response::ok(self.setup()?.list().await)
+    }
+
+    async fn save_provider_setup(
+        &self,
+        _: RequestContext,
+        request: ServiceRequest<'_, pb::SaveProviderSetupRequest>,
+    ) -> ServiceResult<pb::SaveProviderSetupResponse> {
+        let text = |value: Option<&str>, what: &str| {
+            let value = value.unwrap_or_default().trim();
+            bounded(value, 8 * 1024, what)?;
+            if value.chars().any(char::is_control) {
+                return Err(invalid(format!("{what} must be one line")));
+            }
+            Ok(value.to_string())
+        };
+        // The key is moved into what wipes it before anything can fail.
+        let key = zeroize::Zeroizing::new(text(request.key, "The key")?);
+        let address = text(request.address, "The address")?;
+        bounded(request.model, 256, "model")?;
+        let result = self
+            .setup()?
+            .save(crate::SetupRequest {
+                provider: provider_id(request.provider.as_option())?
+                    .ok_or_else(|| invalid("A provider instance is required"))?,
+                key: request.key.is_some().then_some(key),
+                address: request.address.is_some().then_some(address),
+                model: (!request.model.is_empty()).then(|| request.model.to_string()),
+                select: request.select,
+                unchecked: request.unchecked,
+            })
+            .await
+            .map_err(failed)?;
+        Response::ok(pb::SaveProviderSetupResponse {
+            result: Some(result),
             ..Default::default()
         })
     }
@@ -847,7 +915,7 @@ impl crate::connect::bruh::web::v1::BruhService for Api {
                         if error.chain().any(|e| e.is::<bruh_core::session::InUse>()) {
                             ConnectError::aborted(IN_USE)
                         } else {
-                            failed(error)
+                            not_opened(error)
                         }
                     })?;
                 return Response::ok(pb::CreateConversationResponse {
@@ -869,7 +937,7 @@ impl crate::connect::bruh::web::v1::BruhService for Api {
                 .hub
                 .create_native(&self.0, cwd, options)
                 .await
-                .map_err(failed)?;
+                .map_err(not_opened)?;
             return Response::ok(pb::CreateConversationResponse {
                 id: conversation.id.clone(),
                 ..Default::default()
@@ -895,7 +963,7 @@ impl crate::connect::bruh::web::v1::BruhService for Api {
                 }
                 Some(dir)
             };
-        let conversation = self.0.hub.create(&self.0, cwd).await.map_err(failed)?;
+        let conversation = self.0.hub.create(&self.0, cwd).await.map_err(not_opened)?;
         self.0.catalog.nudge();
         Response::ok(pb::CreateConversationResponse {
             id: conversation.id.clone(),
@@ -2082,6 +2150,13 @@ impl crate::connect::bruh::web::v1::BruhService for Api {
 }
 
 impl Api {
+    fn setup(&self) -> Result<Arc<dyn crate::ProviderSetup>, ConnectError> {
+        self.0
+            .factory
+            .setup()
+            .ok_or_else(|| failed("This host cannot set up providers"))
+    }
+
     /// The host's MCP servers, which every conversation shares.
     fn host_mcp(&self) -> Result<Arc<dyn crate::McpServers>, ConnectError> {
         self.0

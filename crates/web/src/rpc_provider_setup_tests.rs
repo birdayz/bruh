@@ -1,0 +1,92 @@
+use super::*;
+
+/// Records what it is asked to save.
+#[derive(Default)]
+struct Setup(Mutex<Vec<crate::SetupRequest>>);
+
+#[async_trait::async_trait]
+impl crate::ProviderSetup for Setup {
+    async fn list(&self) -> pb::GetProviderSetupResponse {
+        pb::GetProviderSetupResponse {
+            credentials_path: "/home/you/.bruh/credentials.json".into(),
+            ..Default::default()
+        }
+    }
+    async fn save(&self, request: crate::SetupRequest) -> anyhow::Result<crate::SetupResult> {
+        let model = request.model.clone().unwrap_or_else(|| "default".into());
+        self.0.lock().unwrap().push(request);
+        Ok(crate::SetupResult::Saved(Box::new(pb::SetupSaved {
+            model,
+            ..Default::default()
+        })))
+    }
+}
+
+#[tokio::test]
+async fn a_signed_in_browser_can_list_and_save_a_provider() {
+    let (_dir, server, factory) = fixture();
+    assert!(http(&server, "GetProviderSetup", json!({})).await.is_err());
+    let setup = Arc::new(Setup::default());
+    *factory.setup.lock().unwrap() = Some(setup.clone());
+    let list = http(&server, "GetProviderSetup", json!({})).await.unwrap();
+    assert_eq!(list["credentialsPath"], "/home/you/.bruh/credentials.json");
+
+    let provider = json!({"type": "shop", "name": "default"});
+    let request = json!({"provider": provider, "key": " sk-1\n", "select": true});
+    let saved = http(&server, "SaveProviderSetup", request).await.unwrap();
+    assert_eq!(saved["saved"]["model"], "default");
+    let request = json!({"provider": provider, "address": "http://a", "model": "m"});
+    let saved = http(&server, "SaveProviderSetup", request).await.unwrap();
+    assert_eq!(saved["saved"]["model"], "m");
+    let id = ProviderId::default_instance("shop");
+    {
+        let saved = setup.0.lock().unwrap();
+        assert!(saved.iter().all(|request| request.provider == id));
+        let key = saved[0].key.as_ref().map(|key| key.as_str());
+        assert_eq!((key, saved[0].select), (Some("sk-1"), true));
+        assert!(saved[0].address.is_none() && saved[1].key.is_none());
+        let address = saved[1].address.as_deref();
+        assert_eq!((address, saved[1].select), (Some("http://a"), false));
+    }
+    for bad in [
+        json!({"key": "sk-1"}),
+        json!({"provider": provider, "key": "sk-1\nsk-2"}),
+        json!({"provider": provider, "key": "k".repeat(9000)}),
+    ] {
+        let error = http(&server, "SaveProviderSetup", bad).await.unwrap_err();
+        assert_eq!(error, "invalid_argument");
+    }
+    assert_eq!(setup.0.lock().unwrap().len(), 2);
+}
+
+#[tokio::test]
+async fn a_provider_that_is_not_ready_is_a_typed_refusal() {
+    let (dir, server, factory) = fixture();
+    let providers = http(&server, "ListProviders", json!({})).await.unwrap();
+    assert_eq!(
+        providers["defaultProvider"],
+        json!({"type": "mock", "name": "default"})
+    );
+    factory.not_ready.store(true, Ordering::SeqCst);
+    let hosted = Hosted::start(&server, &dir.path().join("run/native.sock"));
+    let error = hosted
+        .client
+        .create_conversation(pb::CreateConversationRequest::default())
+        .await
+        .err()
+        .unwrap();
+    assert_eq!(error.code, connectrpc::ErrorCode::FailedPrecondition);
+    assert_eq!(error.message.as_deref(), Some("mock: no key"));
+    let not_ready = pb::ProviderNotReady {
+        provider: crate::provider_identity::to_proto(&ProviderId::default_instance("mock")).into(),
+        reason: "mock: no key".into(),
+        chosen: true,
+        ..Default::default()
+    };
+    let name = "bruh.web.v1.ProviderNotReady";
+    let expected = connectrpc::ErrorDetail::from_message(name, &not_ready);
+    let detail = &error.details[0];
+    assert!(detail.type_url.ends_with(name), "{}", detail.type_url);
+    assert_eq!(detail.value, expected.value);
+    hosted.finish(&server).await;
+}

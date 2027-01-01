@@ -68,6 +68,8 @@ async fn web_factory_selects_and_describes_the_exact_same_kind_instance() {
     providers.register(first.clone());
     providers.register(second.clone());
     let factory = CliFactory {
+        resumed: false,
+        setup: None,
         provider: second.clone(),
         providers,
         session_plugins: Default::default(),
@@ -847,5 +849,120 @@ async fn a_superseded_provider_build_is_not_published() {
             .get(&ProviderId::new("superseded-fixture", "work"))
             .is_some()
     );
+    hub.close().await;
+}
+
+/// What first-run setup relies on (docs/specs/setup.md): a typed refusal, and a
+/// saved provider that new conversations run on without a restart.
+#[tokio::test]
+async fn an_unready_default_is_refused_typed_until_setup_saves_another() {
+    use crate::configuration::providers::{LiveProviders, Paths, Pay, ProviderSetup, Setup};
+
+    struct Keyed(Option<String>);
+
+    #[async_trait]
+    impl Provider for Keyed {
+        fn name(&self) -> &str {
+            "setup-fixture"
+        }
+        fn default_model(&self) -> &str {
+            "test-model"
+        }
+        fn ready(&self) -> Result<()> {
+            anyhow::ensure!(self.0.is_some(), "no key");
+            Ok(())
+        }
+        async fn stream(&self, _: Request<'_>, _: &bruh_core::event::EventTx) -> Result<Response> {
+            unreachable!("nobody sends a message")
+        }
+    }
+
+    struct Fixture;
+
+    impl crate::NativePlugin for Fixture {
+        fn namespace(&self) -> &str {
+            "setup-fixture"
+        }
+        fn register(&self, host: &mut crate::ProcessPluginHost<'_>) -> Result<()> {
+            let setup = ProviderSetup::new("Fixture", "", Pay::Key);
+            host.register_provider(
+                crate::ProviderKind::new("setup-fixture", |_, settings: serde_json::Value| {
+                    Ok(Keyed(settings["key"].as_str().map(String::from)))
+                })
+                .with_setup(setup.key("key", "BRUH_TEST_UNSET_KEY", "")),
+            )
+        }
+    }
+
+    let mut extensions = crate::Extensions::default();
+    extensions.register_plugin(Fixture).unwrap();
+    let process = Arc::new(extensions.initialize().unwrap());
+    let directory = tempfile::tempdir().unwrap();
+    let paths = Paths {
+        config: directory.path().join("config.yaml"),
+        credentials: directory.path().join("credentials.json"),
+    };
+    let yaml = "version: 1\nproviders:\n  setup-fixture:\n    first: {}\n    second: {}\n";
+    std::fs::write(&paths.config, yaml).unwrap();
+    let config = bruh_config::load(&paths.config).unwrap();
+    let live = LiveProviders::start(process, &config, Vec::new(), Default::default()).unwrap();
+    let hub = ConfigHub::start(bruh_config::FileLoader::yaml(&paths.config))
+        .await
+        .unwrap();
+    let _following = live.clone().follow(hub.handle(), |_| {});
+    let first = ProviderId::new("setup-fixture", "first");
+    let second = ProviderId::new("setup-fixture", "second");
+    let mut opts = web_browser_opts(crate::Command::Web);
+    opts.no_browser = true;
+    opts.no_desktop = true;
+    opts.provider = first.clone();
+    let startup = live.registry().get(&first).unwrap();
+    let mut factory = CliFactory::for_switches(startup, live.registry(), hub.handle(), opts);
+    factory.setup = Some(Arc::new(Setup::new(live, hub.handle(), paths)));
+
+    let meta = bruh_core::session::Meta {
+        provider: second.clone(),
+        model: "test-model".into(),
+        cwd: directory.path().display().to_string(),
+    };
+    let cwd = || directory.path().to_path_buf();
+    let refused = |error: Option<anyhow::Error>| {
+        let error = error.unwrap();
+        let error = error.downcast_ref::<bruh_web::ProviderNotReady>().unwrap();
+        (error.provider.clone(), error.reason.clone(), error.chosen)
+    };
+    let created = bruh_web::Factory::create(&factory, cwd()).await;
+    assert_eq!(refused(created.err()), (first, "no key".into(), false));
+    let resumed = bruh_web::Factory::create_for_resume(&factory, cwd(), &meta, false).await;
+    assert_eq!(
+        refused(resumed.err()),
+        (second.clone(), "no key".into(), true)
+    );
+
+    let saved = bruh_web::Factory::setup(&factory)
+        .unwrap()
+        .save(bruh_web::SetupRequest {
+            provider: second.clone(),
+            key: Some("k".to_string().into()),
+            address: None,
+            model: None,
+            select: true,
+            unchecked: false,
+        })
+        .await
+        .unwrap();
+    assert!(matches!(saved, bruh_web::SetupResult::Saved(_)));
+    let default = bruh_web::Factory::provider(&factory, None).unwrap();
+    assert_eq!(default.id(), second);
+    let mut web = bruh_web::Factory::create(&factory, cwd()).await.unwrap();
+    assert_eq!(web.agent.provider_id(), second);
+    assert_eq!(web.agent.model(), "test-model");
+    web.agent.tasks().shutdown(bruh_core::process::GRACE).await;
+    web.agents
+        .take()
+        .unwrap()
+        .shutdown(bruh_core::process::GRACE)
+        .await;
+    web.resources.take().unwrap().close().await;
     hub.close().await;
 }

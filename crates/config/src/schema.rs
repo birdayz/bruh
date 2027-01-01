@@ -1640,6 +1640,61 @@ pub fn save_selection(path: &Path, selection: Selection) -> Result<()> {
     save_config(path, &expected)
 }
 
+/// Save what first-run setup decided (docs/specs/setup.md): `selection`, and a
+/// server's `address` as (setting, value) of `id`. Unlike the other writers it
+/// never rewrites the file for an address: where the setting cannot be added in
+/// place, nothing is written and the error holds the lines to add by hand.
+/// `before` runs once the edit is known to work, before the file is replaced.
+pub fn save_provider_setup(
+    path: &Path,
+    id: &ProviderId,
+    address: Option<(&str, &str)>,
+    selection: Option<Selection>,
+    before: impl FnOnce() -> Result<()>,
+) -> Result<()> {
+    let Some((setting, value)) = address else {
+        before()?;
+        return selection.map_or(Ok(()), |selection| save_selection(path, selection));
+    };
+    id.validate()?;
+    let _lock = config_write_lock(path)?;
+    let raw = read_config_text(path)?.unwrap_or_default();
+    let mut expected = parse_config_text(path, &raw)?;
+    expected.version = 1;
+    let entry = expected
+        .providers
+        .entry(id.kind.clone())
+        .or_default()
+        .entry(id.name.clone())
+        .or_default();
+    if entry.is_null() {
+        *entry = serde_yaml::Value::Mapping(Default::default());
+    }
+    if let Some(settings) = entry.as_mapping_mut() {
+        settings.insert(setting.into(), value.into());
+    }
+    let keys = ["providers", &id.kind, &id.name, setting];
+    let scalar = serde_yaml::to_string(value)?;
+    let mut patched = Some(strip_root_entry(&raw, "computers"));
+    if let Some(selection) = selection {
+        patched = patched.and_then(|text| patch_selection_yaml(&text, &selection));
+        expected.selection = Some(selection);
+    }
+    let patched = patched
+        .and_then(|text| patch_nested_yaml(&text, &keys, scalar.trim_end()))
+        .filter(|text| verify_patched_config(path, text, &expected))
+        .with_context(|| {
+            format!(
+                "{} cannot be edited in place; add this to it:\n{}",
+                path.display(),
+                nested_yaml(&keys, scalar.trim_end(), 0, "\n")
+            )
+        })?;
+    validate_for_write(path, &expected)?;
+    before()?;
+    write_private(path, patched.as_bytes())
+}
+
 pub fn save_mcp_enabled(path: &Path, id: &str, enabled: bool) -> Result<()> {
     let _lock = config_write_lock(path)?;
     let raw = read_config_text(path)?;
@@ -2765,6 +2820,86 @@ fn patch_yaml_scalar(text: &str, section: &str, key: &str, value: &str) -> Optio
         &format!("{pad}{key}: {value}{eol}"),
         eol,
     ))
+}
+
+/// `a: {b: {c: value}}` in block style, `indent` spaces in.
+fn nested_yaml(keys: &[&str], value: &str, indent: usize, eol: &str) -> String {
+    let mut out = String::new();
+    for (depth, key) in keys.iter().enumerate() {
+        let pad = " ".repeat(indent + 2 * depth);
+        let value = if depth + 1 == keys.len() {
+            format!(" {value}")
+        } else {
+            String::new()
+        };
+        out.push_str(&format!("{pad}{key}:{value}{eol}"));
+    }
+    out
+}
+
+/// `text` with the scalar at the path `keys` set to `value` (already YAML),
+/// adding what is missing of the path and touching no other line. `None` where
+/// a mapping on the path is written inline or the old value is no plain scalar.
+fn patch_nested_yaml(text: &str, keys: &[&str], value: &str) -> Option<String> {
+    let eol = detect_eol(text);
+    let lines = split_yaml_lines(text);
+    let (root_indent, mut entries, _) = find_mapping_entries(&lines, 0, lines.len(), true)?;
+    if root_indent != 0 {
+        return None;
+    }
+    let mut indent = 0;
+    // Where a new entry of the mapping at this depth goes.
+    let mut last = entries.last().map(|entry| entry.last_content_line);
+    for (depth, key) in keys.iter().enumerate() {
+        let rest = &keys[depth..];
+        let Some(entry) = entries.iter().find(|entry| entry.key == *key) else {
+            let Some(last) = last else {
+                // Nothing but comments.
+                let mut out = text.to_string();
+                if !out.is_empty() && !out.ends_with('\n') {
+                    out.push_str(eol);
+                }
+                out.push_str(&format!("version: 1{eol}"));
+                out.push_str(&nested_yaml(rest, value, 0, eol));
+                return Some(out);
+            };
+            let block = nested_yaml(rest, value, indent, eol);
+            return Some(insert_after(text, &lines, last, &block, eol));
+        };
+        let line = &lines[entry.key_line];
+        if depth + 1 == keys.len() {
+            if entry.last_content_line != entry.key_line {
+                return None;
+            }
+            // Keep a comment after the value; what is no plain or quoted
+            // scalar fails the caller's comparison.
+            let start = line.start + line.raw.len() - entry.inline_rest.len();
+            let old = entry.inline_rest;
+            let end = old.find(" #").unwrap_or(old.trim_end().len());
+            return Some(format!(
+                "{} {value}{}",
+                &text[..start],
+                &text[start + end..]
+            ));
+        }
+        if matches!(entry.inline_rest.trim(), "{}" | "null" | "~") {
+            let block = nested_yaml(rest, value, indent, eol);
+            return Some(replace_entry_span(text, &lines, entry, &block));
+        }
+        if inline_value_has_content(entry.inline_rest) {
+            return None;
+        }
+        let (first, end) = (entry.key_line + 1, entry.last_content_line + 1);
+        let (child_indent, children, _) = find_mapping_entries(&lines, first, end, false)?;
+        last = Some(entry.last_content_line);
+        indent = if children.is_empty() {
+            indent + 2
+        } else {
+            child_indent
+        };
+        entries = children;
+    }
+    None
 }
 
 fn save_config(path: &Path, config: &Config) -> Result<()> {
@@ -4484,6 +4619,101 @@ providers: {custom: {future: {}}}
         assert!(no_sel_written.contains("# Header"), "{no_sel_written}");
         assert!(no_sel_written.contains("# Tail"), "{no_sel_written}");
         assert_eq!(load(&no_sel_path).unwrap().selection.unwrap().model, "m1");
+    }
+
+    #[test]
+    fn setup_adds_an_address_and_changes_no_other_line() {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("config.yaml");
+        let id = ProviderId::new("server", "default");
+        let save = |text: Option<&str>| {
+            let _ = std::fs::remove_file(&path);
+            if let Some(text) = text {
+                std::fs::write(&path, text).unwrap();
+            }
+            let selection = Selection {
+                provider: id.clone(),
+                model: "m".into(),
+                effort: None,
+            };
+            let address = Some(("base_url", "https://new.example/v1"));
+            save_provider_setup(&path, &id, address, Some(selection), || Ok(())).unwrap();
+            std::fs::read_to_string(&path).unwrap()
+        };
+        let selection =
+            "selection:\n  provider:\n    type: server\n    name: default\n  model: m\n";
+        let added = "providers:\n  server:\n    default:\n      base_url: https://new.example/v1\n";
+
+        assert_eq!(save(None), format!("version: 1\n{selection}{added}"));
+        assert_eq!(
+            save(Some("# mine\n")),
+            format!("# mine\nversion: 1\n{selection}{added}")
+        );
+        assert_eq!(
+            save(Some("version: 1\nproviders: {}\n# end\n")),
+            format!("version: 1\n{added}{selection}# end\n")
+        );
+        assert_eq!(
+            save(Some("version: 1\r\nproviders:\r\n")),
+            format!("version: 1\n{added}{selection}").replace('\n', "\r\n")
+        );
+        // Another kind, another instance, this instance, its old address.
+        let kept = "version: 1\nproviders:\n    # accounts\n    other:\n        work: {} # kept\n";
+        let server = "    server:\n";
+        let second = "        second: {base_url: 'https://2.example'}\n";
+        assert_eq!(
+            save(Some(&format!("{kept}\n# tail\n"))),
+            format!(
+                "{kept}    server:\n      default:\n        base_url: https://new.example/v1\n{selection}\n# tail\n"
+            )
+        );
+        let instance = "        default:\n            # slow\n            model: big # why\n";
+        for (old, new) in [
+            (
+                second.to_string(),
+                format!("{second}        default:\n          base_url: https://new.example/v1\n"),
+            ),
+            (
+                instance.to_string(),
+                format!("{instance}            base_url: https://new.example/v1\n"),
+            ),
+            (
+                format!("{instance}            base_url: 'http://old/#/v1' # gateway\n"),
+                format!("{instance}            base_url: https://new.example/v1 # gateway\n"),
+            ),
+        ] {
+            assert_eq!(
+                save(Some(&format!("{kept}{server}{old}"))),
+                format!("{kept}{server}{new}{selection}")
+            );
+        }
+    }
+
+    #[test]
+    fn setup_writes_nothing_where_an_address_cannot_be_added_in_place() {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("config.yaml");
+        let id = ProviderId::new("server", "default");
+        for text in [
+            "version: 1\nproviders: {server: {default: {}}}\n",
+            "version: 1\nproviders:\n  server: {default: {model: m}} # mine\n",
+            "version: 1\nproviders: [\n",
+        ] {
+            std::fs::write(&path, text).unwrap();
+            let address = Some(("base_url", "https://new.example/v1"));
+            let error = save_provider_setup(&path, &id, address, None, || {
+                panic!("nothing else may be written either")
+            })
+            .unwrap_err();
+            assert_eq!(std::fs::read_to_string(&path).unwrap(), text);
+            if !text.ends_with("[\n") {
+                let error = format!("{error:#}");
+                assert!(
+                    error.contains("add this to it:\nproviders:\n  server:\n    default:\n      base_url: https://new.example/v1"),
+                    "{error}"
+                );
+            }
+        }
     }
 
     #[cfg(unix)]

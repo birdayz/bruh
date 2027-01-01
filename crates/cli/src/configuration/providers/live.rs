@@ -5,13 +5,15 @@
 //! edit adds, rebuilds or removes instances for later selections; an
 //! operation that already holds an instance keeps it.
 
-use std::sync::{Arc, RwLock};
+use std::sync::{Arc, Mutex, RwLock};
 use std::time::Duration;
 
 use anyhow::{Context, Result};
 use bruh_config::{Config, ConfigHandle, StoredKeys};
-use bruh_core::provider::{Provider, ProviderLogin, Providers};
+use bruh_core::provider::{Provider, ProviderId, ProviderLogin, Providers};
+use tokio::sync::{mpsc, oneshot};
 
+use super::ProviderKinds;
 use super::login::{Bindings, ConfiguredLogins};
 use crate::configuration::plugins::ProcessPlugins;
 
@@ -51,8 +53,12 @@ pub(crate) struct LiveProviders {
     logins: ConfiguredLogins,
     login: Option<Arc<dyn ProviderLogin>>,
     applied: AppliedConfig,
-    /// The keys setup stored, as this process read them at its start.
-    keys: Arc<StoredKeys>,
+    /// The keys setup stored: read when the process starts, replaced when it
+    /// stores one itself.
+    keys: Arc<RwLock<StoredKeys>>,
+    /// Asks the reconciler for a pass, answered once it is done.
+    passes: mpsc::UnboundedSender<oneshot::Sender<()>>,
+    asked: Arc<Mutex<Option<mpsc::UnboundedReceiver<oneshot::Sender<()>>>>>,
     #[cfg(test)]
     before_publish: Option<Arc<dyn Fn() + Send + Sync>>,
 }
@@ -74,13 +80,16 @@ impl LiveProviders {
         let logins = ConfiguredLogins::default();
         logins.replace(kinds.login_bindings(config, &registry)?);
         let login = kinds.shared_logins(logins.clone());
+        let (passes, asked) = mpsc::unbounded_channel();
         Ok(Self {
             registry,
             extras: extras.into(),
             logins,
             login,
             applied: AppliedConfig::from(Arc::new(config.clone())),
-            keys: Arc::new(keys),
+            keys: Arc::new(RwLock::new(keys)),
+            passes,
+            asked: Arc::new(Mutex::new(Some(asked))),
             #[cfg(test)]
             before_publish: None,
             process,
@@ -98,6 +107,30 @@ impl LiveProviders {
 
     pub(crate) fn applied(&self) -> AppliedConfig {
         self.applied.clone()
+    }
+
+    pub(super) fn kinds(&self) -> &ProviderKinds {
+        &self.process.providers
+    }
+
+    pub(super) fn keys(&self) -> StoredKeys {
+        self.keys.read().unwrap_or_else(|e| e.into_inner()).clone()
+    }
+
+    /// Use `key` for `id` from the next pass on, which this asks for.
+    pub(super) fn set_key(&self, id: &ProviderId, key: Option<&str>) {
+        let mut keys = self.keys.write().unwrap_or_else(|e| e.into_inner());
+        *keys = std::mem::take(&mut *keys).with(id, key);
+        let _ = self.passes.send(oneshot::channel().0);
+    }
+
+    /// Wait for a pass that began after this call, so that the registry has
+    /// what the hub accepted and [`Self::set_key`] set before it.
+    pub(super) async fn settle(&self) {
+        let (done, settled) = oneshot::channel();
+        if self.passes.send(done).is_ok() {
+            let _ = settled.await;
+        }
     }
 
     /// Build `next`'s instances and sign-in bindings without publishing
@@ -145,13 +178,15 @@ impl LiveProviders {
         config: ConfigHandle<Config>,
         notice: impl Fn(String) + Send + Sync + 'static,
     ) -> Following {
+        let asked = self.asked.lock().unwrap().take();
         let task = tokio::spawn(async move {
+            let mut asked = asked.expect("one reconciler per process");
+            let mut asking = None;
             let mut updates = config.subscribe();
             let mut failed = None;
             loop {
                 let section = updates.borrow_and_update().value.clone();
-                let kinds = &self.process.providers;
-                let next = Arc::new(kinds.with_stored_keys(&section, &self.keys));
+                let next = Arc::new(self.kinds().with_stored_keys(&section, &self.keys()));
                 let applied = self.applied.current();
                 if next.providers == applied.providers {
                     failed = None;
@@ -173,7 +208,9 @@ impl LiveProviders {
                         // either: the next pass reconciles the newer section.
                         Ok(staged) => {
                             let retired = config.with_current(|latest| {
-                                if latest.value.providers != section.providers {
+                                let latest =
+                                    self.kinds().with_stored_keys(&latest.value, &self.keys());
+                                if latest.providers != staged.config.providers {
                                     return Err(staged);
                                 }
                                 Ok(self.publish(staged))
@@ -189,8 +226,17 @@ impl LiveProviders {
                         }
                     }
                 }
-                if updates.changed().await.is_err() {
-                    break;
+                // A build the hub overtook has its next pass waiting already.
+                if !updates.has_changed().unwrap_or(false)
+                    && let Some(asking) = asking.take()
+                {
+                    let _: Result<(), ()> = oneshot::Sender::send(asking, ());
+                }
+                tokio::select! {
+                    changed = updates.changed() => if changed.is_err() {
+                        break;
+                    },
+                    Some(pass) = asked.recv() => asking = Some(pass),
                 }
             }
         });

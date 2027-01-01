@@ -4,7 +4,7 @@ use anyhow::{Result, bail};
 use bruh_core::provider::ProviderId;
 use tokio::io::{AsyncBufReadExt, BufReader};
 
-use super::{LoginFlow, ProviderKind, ProviderSetup};
+use super::{LoginFlow, Pay, ProviderKind, ProviderSetup};
 use crate::ProcessPluginHost;
 
 pub(crate) fn register(extensions: &mut ProcessPluginHost<'_>) -> Result<()> {
@@ -13,21 +13,27 @@ pub(crate) fn register(extensions: &mut ProcessPluginHost<'_>) -> Result<()> {
             bruh_anthropic::Anthropic::from_settings(settings)
         })
         .with_default_instance()
-        .with_setup(ProviderSetup::default().key("api_key", "ANTHROPIC_API_KEY")),
+        .with_setup(
+            ProviderSetup::new("Anthropic", "Claude models", Pay::Key).key(
+                "api_key",
+                "ANTHROPIC_API_KEY",
+                "https://console.anthropic.com/settings/keys",
+            ),
+        ),
     )?;
     extensions.register_provider(
         ProviderKind::new("kimi-code", |_, settings| {
             bruh_kimi_code::KimiCode::from_settings(settings)
         })
         .with_default_instance()
-        .with_setup(ProviderSetup::default().key("api_key", "KIMI_CODE_API_KEY")),
-    )?;
-    extensions.register_provider(
-        ProviderKind::new("deepseek", |_, settings| {
-            bruh_deepseek::DeepSeek::from_settings(settings)
-        })
-        .with_default_instance()
-        .with_setup(ProviderSetup::default().key("api_key", "DEEPSEEK_API_KEY")),
+        .with_setup(
+            // Its keys spend the membership's quota, so it is no pay-per-use key.
+            ProviderSetup::new("Kimi Code", "Kimi membership", Pay::Subscription).key(
+                "api_key",
+                "KIMI_CODE_API_KEY",
+                "https://www.kimi.ai/code/console",
+            ),
+        ),
     )?;
     extensions.register_provider(
         ProviderKind::new(bruh_google_ai::PLAN_PROVIDER, |_, settings| {
@@ -37,6 +43,11 @@ pub(crate) fn register(extensions: &mut ProcessPluginHost<'_>) -> Result<()> {
         .with_login(google_ai_ultra_login)
         .with_interactive_login(google_ai_ultra_interactive)
         .with_login_notice(bruh_google_ai::DATA_USE_NOTICE)
+        .with_setup(ProviderSetup::new(
+            "Google AI Ultra",
+            "Not usable yet: Google has not enabled bruh for the plan",
+            Pay::Subscription,
+        ))
         .with_logout(google_ai_ultra_logout),
     )?;
     extensions.register_provider(
@@ -44,7 +55,11 @@ pub(crate) fn register(extensions: &mut ProcessPluginHost<'_>) -> Result<()> {
             bruh_google_ai::GoogleAi::api_key_from_settings(settings)
         })
         .with_default_instance()
-        .with_setup(ProviderSetup::default().key("api_key", "GEMINI_API_KEY"))
+        .with_setup(ProviderSetup::new("Gemini", "Google's models", Pay::Key).key(
+            "api_key",
+            "GEMINI_API_KEY",
+            "https://aistudio.google.com/apikey",
+        ))
         .with_login(|_, _| async {
             bail!(
                 "the gemini provider uses an API key: set GEMINI_API_KEY or providers.gemini.<name>.api_key"
@@ -52,11 +67,32 @@ pub(crate) fn register(extensions: &mut ProcessPluginHost<'_>) -> Result<()> {
         }),
     )?;
     extensions.register_provider(
+        ProviderKind::new("deepseek", |_, settings| {
+            bruh_deepseek::DeepSeek::from_settings(settings)
+        })
+        .with_default_instance()
+        .with_setup(
+            ProviderSetup::new("DeepSeek", "DeepSeek models", Pay::Key).key(
+                "api_key",
+                "DEEPSEEK_API_KEY",
+                "https://platform.deepseek.com/api_keys",
+            ),
+        ),
+    )?;
+    extensions.register_provider(
         ProviderKind::new("openai-compat", |_, settings| {
             bruh_openai_compat::OpenAiCompat::from_settings(settings)
         })
         .with_default_instance()
-        .with_setup(ProviderSetup::default().key("api_key", "OPENAI_API_KEY")),
+        .with_setup(
+            ProviderSetup::new(
+                "OpenAI-compatible server",
+                "Ollama, vLLM, OpenRouter, a gateway",
+                Pay::Server,
+            )
+            .key("api_key", "OPENAI_API_KEY", "")
+            .server("base_url", "OPENAI_BASE_URL", "http://127.0.0.1:11434/v1"),
+        ),
     )?;
     Ok(())
 }

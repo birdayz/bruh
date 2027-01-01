@@ -99,7 +99,8 @@ terminal, or the plain line reader) owns the registry; every conversation, model
 picker (Ctrl-P, the web UI's model selector), child-agent factory, resume and
 fork shares it, and a session's own components only acknowledge the section.
 Throughout, the section is taken with the keys [setup](setup.md#where-a-key-is-stored)
-stored put into it, which the process reads when it starts.
+stored put into it, which the process reads when it starts. A key it saves itself
+it has at once, and that asks for a pass like an accepted edit.
 An accepted edit builds the next set of instances off the async executor: an
 instance whose settings are unchanged keeps its handle (its clients, quota cache
 and sign-in state), an added or changed one is constructed, a removed one leaves

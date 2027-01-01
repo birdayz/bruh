@@ -527,6 +527,9 @@ terminal reloads it (below).
   cancels auxiliary work without stopping any conversational turn, including one
   that started after the client last observed idle. `DeleteAgent` removes a
   named agent subtree; `Send`/`Stop` also operate on named agents.
+- `GetProviderSetup` and `SaveProviderSetup` are [first-run
+  setup](setup.md#protocol): what can be set up, and checking and saving one
+  provider's key, address and selection in this host's files.
 - `ListProviders`, `GetModelInfo` and `GetProviderQuota` consult the daemon's
   provider registry. `ListConversations`, `RenameConversation` and
   `GetTranscript` provide the catalog, names and history.

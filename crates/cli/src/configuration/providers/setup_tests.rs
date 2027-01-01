@@ -1,0 +1,417 @@
+use super::*;
+use crate::configuration::plugins::ProcessPlugins;
+use crate::{Extensions, NativePlugin, ProcessPluginHost, ProviderKind, ProviderSetup};
+use bruh_config::{ConfigHub, FileLoader};
+use bruh_core::provider::{Request, Response};
+use bruh_web::ProviderSetup as _;
+use std::sync::Arc;
+use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+
+/// Its key decides how listing its models goes.
+struct Shop {
+    kind: &'static str,
+    key: Option<String>,
+    address: String,
+}
+
+#[async_trait]
+impl Provider for Shop {
+    fn name(&self) -> &str {
+        self.kind
+    }
+    fn default_model(&self) -> &str {
+        "small"
+    }
+    fn ready(&self) -> Result<()> {
+        ensure!(
+            self.kind == "den" || self.key.is_some(),
+            "{}: no key",
+            self.kind
+        );
+        Ok(())
+    }
+    async fn models(&self) -> Vec<String> {
+        match self.key.as_deref() {
+            Some("slow") => std::future::pending().await,
+            Some("others") => vec!["one".into(), "two".into()],
+            Some("other") => vec!["one".into()],
+            _ => vec!["big".into(), "small".into()],
+        }
+    }
+    fn catalog_error(&self) -> Option<String> {
+        let key = self
+            .key
+            .as_deref()
+            .filter(|key| key.starts_with("sk-bad"))?;
+        Some(format!("401: {key} refused by {}", self.address))
+    }
+    async fn stream(&self, _: Request<'_>, _: &bruh_core::event::EventTx) -> Result<Response> {
+        panic!("setup sends no inference request")
+    }
+}
+
+#[derive(serde::Deserialize, Default)]
+#[serde(default, deny_unknown_fields)]
+struct Settings {
+    token: Option<String>,
+    url: Option<String>,
+}
+
+struct Kinds {
+    /// What `den` uses when nobody says otherwise.
+    den: &'static str,
+}
+
+impl NativePlugin for Kinds {
+    fn namespace(&self) -> &str {
+        "setup-fixture"
+    }
+    fn register(&self, host: &mut ProcessPluginHost<'_>) -> Result<()> {
+        let den = self.den;
+        let build = move |kind: &'static str| {
+            move |_: &ProviderId, settings: Settings| {
+                Ok(Shop {
+                    kind,
+                    key: settings.token,
+                    address: settings.url.unwrap_or_else(|| den.to_string()),
+                })
+            }
+        };
+        let key = |setup: ProviderSetup| setup.key("token", "BRUH_TEST_UNSET_KEY", "https://k");
+        let shop = ProviderSetup::new("Shop", "by use", Pay::Key);
+        let club = ProviderSetup::new("Club", "by month", Pay::Subscription);
+        let server = ProviderSetup::new("Den", "a server", Pay::Server);
+        for (kind, setup) in [
+            ("den", server.server("url", "BRUH_TEST_UNSET_URL", den)),
+            ("shop", shop),
+            ("club", club),
+        ] {
+            let kind = ProviderKind::new(kind, build(kind)).with_setup(key(setup));
+            host.register_provider(kind.with_default_instance())?;
+        }
+        host.register_provider(ProviderKind::new("plain", build("plain")).with_default_instance())
+    }
+}
+
+struct Fixture {
+    dir: tempfile::TempDir,
+    setup: Setup,
+    live: LiveProviders,
+    hub: ConfigHub<Config>,
+    _following: super::super::live::Following,
+}
+
+impl Fixture {
+    async fn new(config: &str, keys: &str, den: &str) -> Self {
+        let dir = tempfile::tempdir().unwrap();
+        let paths = Paths {
+            config: dir.path().join("config.yaml"),
+            credentials: dir.path().join("credentials.json"),
+        };
+        for (path, text) in [(&paths.config, config), (&paths.credentials, keys)] {
+            if !text.is_empty() {
+                std::fs::write(path, text).unwrap();
+            }
+        }
+        let mut extensions = Extensions::default();
+        let den = Box::leak(den.to_string().into_boxed_str());
+        extensions.register_plugin(Kinds { den }).unwrap();
+        let process: Arc<ProcessPlugins> = Arc::new(extensions.initialize().unwrap());
+        let startup = bruh_config::load(&paths.config).unwrap();
+        let keys = bruh_config::load_keys(&paths.credentials).unwrap();
+        let live = LiveProviders::start(process, &startup, Vec::new(), keys).unwrap();
+        let loader = FileLoader::yaml(&paths.config);
+        let hub = ConfigHub::start_validated(loader, bruh_config::validate)
+            .await
+            .unwrap();
+        let following = live
+            .clone()
+            .follow(hub.handle(), |message| panic!("{message}"));
+        Self {
+            setup: Setup::new(live.clone(), hub.handle(), paths),
+            live,
+            hub,
+            dir,
+            _following: following,
+        }
+    }
+
+    async fn save(&self, request: SetupRequest) -> Result<SetupResult> {
+        tokio::time::timeout(Duration::from_secs(40), self.setup.save(request))
+            .await
+            .expect("setup answers")
+    }
+
+    async fn saved(&self, request: SetupRequest) -> String {
+        match self.save(request).await.unwrap() {
+            SetupResult::Saved(saved) => saved.model,
+            SetupResult::Problem(problem) => panic!("{}", problem.message),
+            SetupResult::ChooseModel(models) => panic!("{:?}", models.models),
+        }
+    }
+
+    async fn problem(&self, request: SetupRequest) -> String {
+        match self.save(request).await.unwrap() {
+            SetupResult::Problem(problem) => problem.message,
+            _ => panic!("expected a problem"),
+        }
+    }
+
+    /// Every file setup may write, as it is.
+    fn files(&self) -> Vec<(String, String)> {
+        let mut files: Vec<_> = std::fs::read_dir(self.dir.path())
+            .unwrap()
+            .map(|entry| entry.unwrap())
+            .map(|entry| (entry.file_name().into_string().unwrap(), entry.path()))
+            .filter(|(name, _)| !name.ends_with(".lock"))
+            .map(|(name, path)| (name, std::fs::read_to_string(path).unwrap()))
+            .collect();
+        files.sort();
+        files
+    }
+
+    fn settings(&self, kind: &str) -> Value {
+        let applied = self.live.applied().current();
+        let id = ProviderId::default_instance(kind);
+        self.live.kinds().settings(&applied, &id).unwrap()
+    }
+}
+
+fn request(kind: &str) -> SetupRequest {
+    SetupRequest {
+        provider: ProviderId::default_instance(kind),
+        key: None,
+        address: None,
+        model: None,
+        select: true,
+        unchecked: false,
+    }
+}
+
+fn with_key(kind: &str, key: &str) -> SetupRequest {
+    SetupRequest {
+        key: Some(key.to_string().into()),
+        ..request(kind)
+    }
+}
+
+/// A server on this machine that lists `models`; what it was asked.
+async fn server(models: Value) -> (String, tokio::sync::mpsc::UnboundedReceiver<String>) {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = format!("http://{}/v1", listener.local_addr().unwrap());
+    let (asked, requests) = tokio::sync::mpsc::unbounded_channel();
+    tokio::spawn(async move {
+        while let Ok((mut socket, _)) = listener.accept().await {
+            let mut head = vec![0; 4096];
+            let read = socket.read(&mut head).await.unwrap_or(0);
+            let _ = asked.send(String::from_utf8_lossy(&head[..read]).into_owned());
+            let body = models.to_string();
+            let answer = format!(
+                "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+                body.len()
+            );
+            let _ = socket.write_all(answer.as_bytes()).await;
+        }
+    });
+    (address, requests)
+}
+
+const NOWHERE: &str = "http://127.0.0.1:1/v1";
+
+fn rows(list: &pb::GetProviderSetupResponse) -> Vec<(&str, &str, &str)> {
+    let fixture = ["den", "shop", "club", "plain"];
+    list.providers
+        .iter()
+        .filter(|row| fixture.contains(&row.id.as_option().unwrap().r#type.as_str()))
+        .map(|row| (row.heading.as_str(), row.label.as_str(), row.found.as_str()))
+        .collect()
+}
+
+#[tokio::test]
+async fn providers_are_listed_by_how_people_pay_and_what_works_comes_first() {
+    let fixture = Fixture::new("", "", NOWHERE).await;
+    let list = fixture.setup.list().await;
+    assert_eq!(
+        rows(&list),
+        [
+            ("Coding subscription", "Club", ""),
+            ("API key", "Shop", ""),
+            ("Local or custom server", "Den", ""),
+            ("Other", "plain", ""),
+        ]
+    );
+    let shop = list
+        .providers
+        .iter()
+        .find(|row| row.label == "Shop")
+        .unwrap();
+    assert!(!shop.ready && shop.takes_key && shop.address.is_none());
+    assert_eq!(
+        (shop.key_url.as_str(), shop.problem.as_str()),
+        ("https://k", "shop: no key")
+    );
+
+    let (address, mut asked) = server(serde_json::json!({"data": [{}, {}, {}]})).await;
+    let keys = r#"{"version": 1, "keys": {"shop/default": "k", "den/default": "secret"}}"#;
+    let config = "version: 1\nproviders:\n  club:\n    mine: {token: k}\n    other: {}\n";
+    let fixture = Fixture::new(config, keys, &address).await;
+    let list = fixture.setup.list().await;
+    assert_eq!(
+        rows(&list),
+        [
+            ("Works on this machine", "Den", "running, 3 models"),
+            ("Works on this machine", "Shop", "stored key"),
+            ("Works on this machine", "Club (mine)", "key in config.yaml"),
+            ("Coding subscription", "Club (other)", ""),
+            ("Other", "plain", ""),
+        ]
+    );
+    let mine = list.providers.iter().find(|row| row.label == "Club (mine)");
+    assert!(!mine.unwrap().takes_key, "the key in config.yaml would win");
+    // Looking for a server sends it nothing of anyone's.
+    let asked = asked.recv().await.unwrap().to_lowercase();
+    assert!(asked.starts_with("get /v1/models "), "{asked}");
+    assert!(
+        !asked.contains("authorization") && !asked.contains("secret"),
+        "{asked}"
+    );
+}
+
+#[tokio::test]
+async fn a_checked_key_is_saved_and_used_at_once_without_a_question() {
+    let config = "# mine\nversion: 1\n";
+    let fixture = Fixture::new(config, "", NOWHERE).await;
+    assert_eq!(fixture.saved(with_key("shop", "good")).await, "small");
+    assert_eq!(
+        fixture.settings("shop"),
+        serde_json::json!({"token": "good"})
+    );
+    let shop = ProviderId::default_instance("shop");
+    fixture.live.registry().get(&shop).unwrap().ready().unwrap();
+    let selected = fixture.setup.selected().unwrap();
+    assert_eq!(
+        (&selected.provider, selected.model.as_str()),
+        (&shop, "small")
+    );
+    let files = fixture.files();
+    assert!(files[0].1.starts_with(config), "{files:?}");
+    assert!(!files[0].1.contains("good"), "{files:?}");
+    assert_eq!(
+        fixture.hub.handle().current().value.selection,
+        Some(selected)
+    );
+    // Replaced, for a conversation that asked for this instance only.
+    let again = SetupRequest {
+        select: false,
+        ..with_key("shop", "other")
+    };
+    assert_eq!(fixture.saved(again).await, "one", "the only model there is");
+    assert_eq!(
+        fixture.settings("shop"),
+        serde_json::json!({"token": "other"})
+    );
+    assert_eq!(fixture.files()[0], files[0], "the selection stays");
+}
+
+#[tokio::test]
+async fn a_refused_key_writes_nothing_and_is_not_repeated() {
+    let fixture = Fixture::new("version: 1\n", "", NOWHERE).await;
+    let before = fixture.files();
+    let problem = fixture.problem(with_key("shop", "sk-bad-sentinel")).await;
+    assert!(problem.starts_with("401: ••• refused"), "{problem}");
+    assert_eq!(fixture.problem(with_key("shop", "")).await, "shop: no key");
+    assert_eq!(fixture.problem(request("shop")).await, "shop: no key");
+    assert_eq!(fixture.files(), before);
+    assert!(fixture.setup.selected().is_none());
+    assert!(fixture.settings("shop").is_null());
+    // Offline, a person may save it all the same.
+    let anyway = SetupRequest {
+        unchecked: true,
+        ..with_key("shop", "sk-bad-sentinel")
+    };
+    assert_eq!(fixture.saved(anyway).await, "small");
+}
+
+#[tokio::test]
+async fn a_model_is_asked_for_only_when_the_default_is_not_offered() {
+    let fixture = Fixture::new("version: 1\n", "", NOWHERE).await;
+    let before = fixture.files();
+    let SetupResult::ChooseModel(choice) = fixture.save(with_key("shop", "others")).await.unwrap()
+    else {
+        panic!("expected a choice");
+    };
+    assert_eq!(choice.models, ["one", "two"]);
+    assert_eq!(fixture.files(), before);
+    let chosen = SetupRequest {
+        model: Some("two".into()),
+        ..with_key("shop", "others")
+    };
+    assert_eq!(fixture.saved(chosen).await, "two");
+    assert_eq!(fixture.setup.selected().unwrap().model, "two");
+}
+
+#[tokio::test]
+async fn an_address_is_saved_beside_comments_and_never_gets_the_old_key() {
+    let config = "# mine\nversion: 1\nproviders:\n  den: # at home\n    default:\n      url: http://old.example/v1 # slow\n";
+    let keys = r#"{"version": 1, "keys": {"den/default": "old"}}"#;
+    let fixture = Fixture::new(config, keys, NOWHERE).await;
+    let to = |address: &str, key: Option<&str>| SetupRequest {
+        address: Some(address.into()),
+        key: key.map(|key| key.to_string().into()),
+        ..request("den")
+    };
+    // The one in use, unchanged: the stored key stays.
+    fixture.saved(to("http://old.example/v1/", None)).await;
+    assert_eq!(fixture.settings("den")["token"], "old");
+    let new = "https://new.example/v1";
+    fixture.saved(to(new, None)).await;
+    assert_eq!(fixture.settings("den"), serde_json::json!({"url": new}));
+    fixture.saved(to(new, Some("fresh"))).await;
+    assert_eq!(
+        fixture.settings("den"),
+        serde_json::json!({"url": new, "token": "fresh"})
+    );
+    let files = fixture.files();
+    assert!(
+        files[0]
+            .1
+            .starts_with(&config.replace("http://old.example/v1", new)),
+        "{files:?}"
+    );
+    for bad in [
+        "new.example/v1",
+        "ftp://new.example",
+        "https://me:pw@new.example",
+    ] {
+        fixture.problem(to(bad, None)).await;
+    }
+    assert_eq!(fixture.files(), files);
+}
+
+#[tokio::test]
+async fn setup_refuses_what_it_did_not_offer_and_a_second_save_meanwhile() {
+    let config = "version: 1\nproviders:\n  shop:\n    default: {token: k}\n  club: {}\n";
+    let fixture = Fixture::new(config, "", NOWHERE).await;
+    let before = fixture.files();
+    for refused in [
+        request("nothing"),
+        request("club"),
+        with_key("shop", "new"),
+        SetupRequest {
+            address: Some("https://new.example".into()),
+            ..request("plain")
+        },
+    ] {
+        assert!(fixture.save(refused).await.is_err());
+    }
+    {
+        let slow = fixture.setup.save(with_key("den", "slow"));
+        tokio::pin!(slow);
+        assert!(futures_util::poll!(&mut slow).is_pending());
+        let error = fixture.save(request("shop")).await.err().unwrap();
+        assert!(error.to_string().contains("in progress"), "{error}");
+    }
+    // The caller left; nothing was written, and the next one is served.
+    assert_eq!(fixture.files(), before);
+    fixture.saved(request("shop")).await;
+}

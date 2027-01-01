@@ -7,6 +7,7 @@ use async_trait::async_trait;
 use bruh_core::{Agent, provider::Provider, tool::ToolCtx, tools};
 
 use crate::configuration::plugins::session::SessionPlugins;
+use crate::configuration::providers::Setup;
 use crate::{Opts, classifier, configured_mcp_name, default_sessions_dir};
 use sys::{remove_owned_socket, socket_identity};
 
@@ -129,7 +130,10 @@ pub async fn run(
         live_providers.applied(),
         opts.only.as_deref(),
     );
+    let setup = Setup::new(live_providers.clone(), hub.handle(), Default::default());
     let factory = Arc::new(CliFactory {
+        resumed: false,
+        setup: Some(Arc::new(setup)),
         provider,
         providers,
         provider_login,
@@ -247,6 +251,10 @@ pub(crate) struct CliFactory {
     /// Each conversation forks its own look at the same screen. Not finding
     /// one is not remembered, so a desktop that appears later is found.
     desktop: Arc<tokio::sync::Mutex<Option<bruh_desktop::Desktop>>>,
+    /// It builds a saved conversation, on the provider its journal names.
+    resumed: bool,
+    /// Provider setup, which also holds the default it saved.
+    setup: Option<Arc<Setup>>,
     /// Set for an embedded host (RFC 0037): where its terminal shows a
     /// conversation's construction and runtime diagnostics. A daemon logs
     /// them to standard error.
@@ -277,8 +285,42 @@ impl CliFactory {
         found.as_ref().map(bruh_desktop::Desktop::fork)
     }
 
+    /// This factory on the selection setup saved, over the one the host started
+    /// with; itself until there is one.
+    fn with_saved_selection(&self) -> Self {
+        let mut factory = self.clone();
+        if let Some(saved) = self.setup.as_ref().and_then(|setup| setup.selected())
+            && let Some(provider) = self.providers.get(&saved.provider)
+        {
+            factory.provider = provider;
+            factory.opts.provider = saved.provider;
+            factory.opts.model = Some(saved.model);
+            factory.opts.model_explicit = false;
+            factory.opts.effort = saved.effort;
+            factory.opts.effort_explicit = false;
+        }
+        factory
+    }
+
+    /// `provider`'s readiness, as the typed refusal setup starts from.
+    fn ensure_ready(&self, provider: &dyn Provider) -> Result<()> {
+        provider.ready().map_err(|error| {
+            let config = self.config.current();
+            let saved = config.value.selection.as_ref();
+            bruh_web::ProviderNotReady {
+                provider: provider.id(),
+                reason: format!("{error:#}"),
+                chosen: self.opts.provider_explicit
+                    || self.resumed
+                    || saved.is_some_and(|saved| saved.provider == provider.id()),
+            }
+            .into()
+        })
+    }
+
     fn resume_selection(&self, meta: &bruh_core::session::Meta) -> Result<Self> {
         let mut factory = self.clone();
+        factory.resumed = true;
         factory.provider = self.providers.get(&meta.provider).ok_or_else(|| {
             anyhow::anyhow!("session needs unavailable provider `{}`", meta.provider)
         })?;
@@ -322,6 +364,8 @@ impl CliFactory {
         vault_settings: Arc<std::sync::Mutex<bruh_config::SecretsSettings>>,
     ) -> Self {
         Self {
+            resumed: false,
+            setup: None,
             provider,
             providers,
             provider_login: None,
@@ -578,7 +622,7 @@ impl CliFactory {
             .as_ref()
             .is_some_and(|login| login.supports(&provider.id()))
         {
-            provider.ready()?;
+            self.ensure_ready(&*provider)?;
         }
         let terminal = terminal_notice.is_some();
         // An embedded host shares its terminal's screen: every conversation
@@ -1251,10 +1295,10 @@ impl Resources for SessionResources {
 #[async_trait]
 impl bruh_web::Factory for CliFactory {
     async fn create(&self, cwd: PathBuf) -> Result<bruh_web::SessionAgent> {
-        self.web_session(cwd, false).await
+        self.with_saved_selection().web_session(cwd, false).await
     }
     async fn create_for_fork(&self, cwd: PathBuf) -> Result<bruh_web::SessionAgent> {
-        self.web_session(cwd, true).await
+        self.with_saved_selection().web_session(cwd, true).await
     }
     async fn create_for_resume(
         &self,
@@ -1288,7 +1332,8 @@ impl bruh_web::Factory for CliFactory {
         cwd: PathBuf,
         options: &bruh_proto::pb::ConversationOptions,
     ) -> Result<bruh_web::SessionAgent> {
-        self.for_native(options)?
+        self.with_saved_selection()
+            .for_native(options)?
             .native_session(cwd, options.profile.as_known())
             .await
     }
@@ -1323,7 +1368,7 @@ impl bruh_web::Factory for CliFactory {
         Some(Arc::new(host))
     }
     fn provider(&self, id: Option<&bruh_core::provider::ProviderId>) -> Result<Arc<dyn Provider>> {
-        let default = self.provider.id();
+        let default = self.with_saved_selection().provider.id();
         let id = id.unwrap_or(&default);
         self.providers
             .get(id)
@@ -1331,6 +1376,9 @@ impl bruh_web::Factory for CliFactory {
     }
     fn provider_login(&self) -> Option<Arc<dyn bruh_core::provider::ProviderLogin>> {
         self.provider_login.clone()
+    }
+    fn setup(&self) -> Option<Arc<dyn bruh_web::ProviderSetup>> {
+        Some(self.setup.clone()?)
     }
 
     fn providers(&self) -> Vec<bruh_web::ProviderChoice> {

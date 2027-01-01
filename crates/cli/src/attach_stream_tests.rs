@@ -139,6 +139,8 @@ impl BruhService for Controlled {
         list_execution_calls(ListExecutionCallsRequest) -> ListExecutionCallsResponse,
         list_providers(ListProvidersRequest) -> ListProvidersResponse,
         submit_provider_login(SubmitProviderLoginRequest) -> SubmitProviderLoginResponse,
+        get_provider_setup(GetProviderSetupRequest) -> GetProviderSetupResponse,
+        save_provider_setup(SaveProviderSetupRequest) -> SaveProviderSetupResponse,
         get_model_info(GetModelInfoRequest) -> GetModelInfoResponse,
         get_provider_quota(GetProviderQuotaRequest) -> GetProviderQuotaResponse,
         list_conversations(ListConversationsRequest) -> ListConversationsResponse,

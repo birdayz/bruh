@@ -32,6 +32,12 @@ service BruhService {
   rpc StartProviderLogin(StartProviderLoginRequest) returns (stream StartProviderLoginResponse);
   // Optional, once per attempt: the final redirect URL or authorization code.
   rpc SubmitProviderLogin(SubmitProviderLoginRequest) returns (SubmitProviderLoginResponse);
+  // What first-run setup can set up, in the order to offer it. Looks for local
+  // servers (docs/specs/setup.md).
+  rpc GetProviderSetup(GetProviderSetupRequest) returns (GetProviderSetupResponse);
+  // Check one provider, then save it and make new conversations use it.
+  // Cancelling before the save writes nothing.
+  rpc SaveProviderSetup(SaveProviderSetupRequest) returns (SaveProviderSetupResponse);
   // A provider's models, and a model's context window and effort levels.
   rpc GetModelInfo(GetModelInfoRequest) returns (GetModelInfoResponse);
   // Human-demand subscription metadata; independent of conversations and models.
@@ -176,6 +182,8 @@ message ListProvidersRequest {}
 
 message ListProvidersResponse {
   repeated Provider providers = 1;
+  // What a conversation that names no provider runs on.
+  ProviderIdentity default_provider = 2;
 }
 
 // A configured instance, identified by both its provider type and instance name.
@@ -221,6 +229,86 @@ message SubmitProviderLoginRequest {
 }
 
 message SubmitProviderLoginResponse {}
+
+message GetProviderSetupRequest {}
+
+message GetProviderSetupResponse {
+  repeated SetupProvider providers = 1;
+  // Where a key and an address are saved, for people to read.
+  string credentials_path = 2;
+  string config_path = 3;
+}
+
+message SetupProvider {
+  ProviderIdentity id = 1;
+  string label = 2;
+  string summary = 3;
+  // Drawn above this entry when it differs from the one before.
+  string heading = 4;
+  // Works now: saving it needs no input.
+  bool ready = 5;
+  // What makes it ready: "key in GEMINI_API_KEY", "running, 3 models".
+  string found = 6;
+  // Why it is not, in the provider's words.
+  string problem = 7;
+  bool takes_key = 8;
+  // Where a person makes a key.
+  string key_url = 9;
+  // What is used when no key is entered; empty for nothing.
+  string key_found = 10;
+  // A server's address in use; absent for a provider that takes none.
+  optional string address = 11;
+  bool interactive_login = 12;
+  optional string login_notice = 13;
+}
+
+message SaveProviderSetupRequest {
+  ProviderIdentity provider = 1;
+  // A secret: never log a request that holds one. Absent keeps the stored
+  // key, empty removes it.
+  optional string key = 2;
+  // For a server; absent keeps the one in use. A new address without a key
+  // has none: a stored key is not sent to another server.
+  optional string address = 3;
+  // The provider's default when empty.
+  string model = 4;
+  // Make it the saved selection and the host's default.
+  bool select = 5;
+  // Save although the provider's models could not be listed.
+  bool unchecked = 6;
+}
+
+message SaveProviderSetupResponse {
+  oneof result {
+    SetupSaved saved = 1;
+    SetupProblem problem = 2;
+    // Nothing is saved: ask which, then send the request again with it.
+    SetupModels choose_model = 3;
+  }
+}
+
+message SetupSaved {
+  string model = 1;
+}
+
+// Nothing is saved.
+message SetupProblem {
+  string message = 1;
+}
+
+message SetupModels {
+  repeated string models = 1;
+}
+
+// Detail of CreateConversation's FAILED_PRECONDITION when the provider the
+// conversation would run on is not ready.
+message ProviderNotReady {
+  ProviderIdentity provider = 1;
+  string reason = 2;
+  // Someone named it: a flag, the saved selection or the journal. Otherwise it
+  // is only the built-in default.
+  bool chosen = 3;
+}
 
 message UnavailableModel {
   string name = 1;

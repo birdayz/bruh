@@ -25,6 +25,8 @@ mod mcp_tests;
 mod metadata_tests;
 #[path = "rpc_provider_login_tests.rs"]
 mod provider_login;
+#[path = "rpc_provider_setup_tests.rs"]
+mod provider_setup;
 #[path = "rpc_validation_tests.rs"]
 mod validation_tests;
 
@@ -38,6 +40,8 @@ struct Fixture {
     agents_enabled: AtomicBool,
     mcp: Mutex<Option<Arc<dyn crate::McpServers>>>,
     login: Mutex<Option<Arc<dyn bruh_core::provider::ProviderLogin>>>,
+    setup: Mutex<Option<Arc<dyn crate::ProviderSetup>>>,
+    not_ready: AtomicBool,
 }
 
 struct ChildFactory;
@@ -254,6 +258,13 @@ impl crate::Factory for Fixture {
                 bruh_agents::Limits::default(),
             )
         });
+        if self.not_ready.load(Ordering::SeqCst) {
+            anyhow::bail!(crate::ProviderNotReady {
+                provider: ProviderId::default_instance("mock"),
+                reason: "mock: no key".into(),
+                chosen: true,
+            });
+        }
         let mut agent = Agent::new(self.provider(None)?, tools, ToolCtx { cwd });
         agent.set_providers(providers);
         agent = agent.with_plugin("probe", |host| {
@@ -369,6 +380,10 @@ impl crate::Factory for Fixture {
         self.login.lock().unwrap().clone()
     }
 
+    fn setup(&self) -> Option<Arc<dyn crate::ProviderSetup>> {
+        self.setup.lock().unwrap().clone()
+    }
+
     fn mcp(&self) -> Option<Arc<dyn crate::McpServers>> {
         self.mcp.lock().unwrap().clone()
     }
@@ -388,6 +403,8 @@ fn fixture() -> (tempfile::TempDir, Arc<Server>, Arc<Fixture>) {
         agents_enabled: AtomicBool::new(false),
         mcp: Mutex::new(None),
         login: Mutex::new(None),
+        setup: Mutex::new(None),
+        not_ready: AtomicBool::new(false),
         held: Arc::new(Held {
             started: Semaphore::new(0),
             release: Semaphore::new(0),
