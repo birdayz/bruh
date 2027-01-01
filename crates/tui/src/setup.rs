@@ -205,15 +205,14 @@ impl Setup {
             row.id.as_option().map(link::provider_id).as_ref() == wanted.as_ref()
                 && wanted.is_some()
         });
-        if first
-            && found.is_none()
-            && let Some(id) = &self.start
+        if found.is_none()
+            && let Some(id) = wanted
         {
-            // Never let Enter substitute the first ready account for a missing
-            // --provider, even if it disappeared since the daemon started.
+            // A recheck can lose its instance to a config reload. Never let
+            // Enter substitute the first ready account for the missing one.
             self.offer.providers.clear();
             self.problem = Some(format!(
-                "Unknown provider {id}. Omit --provider to choose one."
+                "Unknown provider {id}. Reopen setup to choose another."
             ));
             return;
         }

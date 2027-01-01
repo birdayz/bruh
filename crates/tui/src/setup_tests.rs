@@ -350,6 +350,24 @@ async fn a_server_move_waiting_for_restart_offers_only_a_recheck() {
 }
 
 #[tokio::test]
+async fn a_recheck_cannot_accept_another_ready_account_if_its_provider_disappears() {
+    let mut before = host(Vec::new());
+    let row = &mut Arc::get_mut(&mut before).unwrap().offer.providers[4];
+    row.address = None;
+    row.takes_key = false;
+    let mut setup = open(&before, Some("server")).await;
+    assert!(drawn(&mut setup, 80, 24).contains("check again"));
+    let mut after = host(Vec::new());
+    Arc::get_mut(&mut after).unwrap().offer.providers.remove(4);
+    setup.host = after.clone();
+    press(&mut setup, KeyCode::Enter);
+    assert_eq!(advance(&mut setup).await, Step::Stay);
+    press(&mut setup, KeyCode::Enter);
+    assert!(drawn(&mut setup, 80, 24).contains("Unknown provider server/default"));
+    assert!(setup.work.is_none() && after.saves.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
 async fn requirements_need_confirmation_then_retry_and_continue_automatically() {
     let mut host = host(vec![saved("m")]);
     Arc::get_mut(&mut host)
