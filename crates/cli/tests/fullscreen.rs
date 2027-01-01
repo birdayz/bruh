@@ -109,7 +109,11 @@ fn fullscreen_reports_copy_and_finishes_it_before_quit_or_browser_handoff() {
     let dir = Session::directory();
     std::fs::create_dir_all(&dir).unwrap();
     let helper = dir.join("wl-copy");
-    std::fs::write(&helper, "#!/bin/sh\nsleep 0.15\ncat > \"$HOME/copied\"\n").unwrap();
+    std::fs::write(
+        &helper,
+        "#!/bin/sh\nsleep 0.15\ncat > \"$HOME/copied\"\ntest ! -f \"$HOME/fail\"\n",
+    )
+    .unwrap();
     std::fs::set_permissions(&helper, std::fs::Permissions::from_mode(0o700)).unwrap();
     let path = format!("PATH={}:/usr/bin:/bin", dir.display());
     let start = |remote| {
@@ -151,10 +155,19 @@ fn fullscreen_reports_copy_and_finishes_it_before_quit_or_browser_handoff() {
     pty.wait_for_exit(WAIT);
     verify();
 
+    // Require the frontend, not just the helper, to complete before the
+    // browser takes over: a failed helper must trigger the OSC 52 fallback.
+    std::fs::write(dir.join("fail"), "").unwrap();
     let mut pty = start(false);
     pty.send(b"\tgy\x0e");
     pty.until_volatile_within(WAIT, |vt| vt.screen().contains("Esc/Ctrl-N"));
     verify();
+    let output = pty.written();
+    let request = output
+        .find("\x1b]52;c;cXVlc3Rpb24")
+        .expect("OSC 52 question");
+    let probe = output.find("\x1b_Gi=31").expect("graphics query");
+    assert!(request < probe);
     drop(pty);
 
     let mut pty = start(true);
