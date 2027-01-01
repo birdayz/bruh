@@ -290,6 +290,7 @@ struct Handles {
     commands: std::sync::Arc<dyn link::CommandSource>,
     tasks: std::sync::Arc<dyn link::TaskView>,
     providers: Option<std::sync::Arc<dyn link::Providers>>,
+    setup: Option<std::sync::Arc<dyn link::Setup>>,
     sessions: Option<std::sync::Arc<dyn link::Sessions>>,
     browser_profile: Option<std::sync::Arc<dyn bruh_tui::BrowserProfile>>,
     agents: Option<link::Agents>,
@@ -407,6 +408,13 @@ impl Handles {
             Panel::Secrets => match self.secrets.clone().and_then(o::Secrets::open) {
                 Some(secrets) => Box::new(secrets),
                 None => return app.message = Some("no password manager is configured".into()),
+            },
+            Panel::Setup => match (self.setup.clone(), self.providers.clone()) {
+                (Some(host), Some(providers)) => Box::new(
+                    bruh_tui::setup::Setup::open(host, providers, None)
+                        .selecting(self.inbox.clone()),
+                ),
+                _ => return app.message = Some("this host sets up no providers".into()),
             },
             Panel::Help => Box::new(o::Help::open(commands::help(&app.beside.commands))),
         };
@@ -613,6 +621,7 @@ async fn run(
         app.title = shown.name.filter(|name| !name.is_empty());
         app.title_revision = shown.revision;
     }
+    app.message = opts.greeting.take();
     app.load(&items, human_turns);
     app.replace_panel(panel.borrow_and_update().clone());
     drop(items);
@@ -625,6 +634,7 @@ async fn run(
         commands: start_commands,
         tasks: start_tasks,
         providers: opts.providers.clone(),
+        setup: opts.setup.clone(),
         sessions: opts.sessions.clone(),
         browser_profile: opts.browser_profile.take(),
         agents: opts.agents.clone(),

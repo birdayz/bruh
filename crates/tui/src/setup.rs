@@ -1,0 +1,718 @@
+//! First-run provider setup (docs/specs/setup.md) as an overlay: the host's
+//! list, and what the chosen provider needs. Both terminals draw it, in a
+//! conversation or, with [`crate::set_up`], before there is one. The host decides
+//! what is ready, what to ask for and whether a check passed.
+
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use anyhow::Result;
+use bruh_core::provider::ProviderId;
+use bruh_proto::pb;
+use crossterm::event::{Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
+use futures_util::future::BoxFuture;
+use pb::__buffa::oneof::save_provider_setup_response::Result as Saved;
+use ratatui::Frame;
+use ratatui::layout::Rect;
+use ratatui::style::Style;
+use ratatui::text::{Line, Span};
+use ratatui::widgets::{Paragraph, Wrap};
+
+use crate::input::Input;
+use crate::overlays::{CHANGED, Overlay, SignIn, Step, select_action};
+use crate::{link, panel, view};
+
+/// What a save changed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Done {
+    pub provider: ProviderId,
+    pub model: String,
+    /// The host's default for new conversations is now this provider.
+    pub selected: bool,
+    /// What to say where the conversation opens.
+    pub line: String,
+}
+
+pub struct Setup {
+    host: Arc<dyn link::Setup>,
+    providers: Arc<dyn link::Providers>,
+    /// The provider a conversation needs: it opens first, and setting it up
+    /// leaves the selection alone.
+    start: Option<ProviderId>,
+    offer: pb::GetProviderSetupResponse,
+    cursor: usize,
+    view: View,
+    work: Option<Work>,
+    /// Why the last call came to nothing.
+    problem: Option<String>,
+    asks: bool,
+    done: Option<Done>,
+    /// The conversation the result is selected in, as it was when this opened.
+    conversation: Option<(Arc<dyn link::Queue>, u64)>,
+}
+
+enum View {
+    List,
+    Connect(Form),
+    SignIn(Box<SignIn>),
+    Models(Models),
+}
+
+/// What a person enters for one provider.
+#[derive(Default)]
+struct Form {
+    key: Input,
+    address: Input,
+    on_address: bool,
+}
+
+struct Models {
+    form: Form,
+    all: Vec<String>,
+    filter: Input,
+    cursor: usize,
+}
+
+impl Models {
+    fn shown(&self) -> Vec<&String> {
+        let filter = self.filter.text().to_lowercase();
+        let found = |model: &&String| model.to_lowercase().contains(&filter);
+        self.all.iter().filter(found).collect()
+    }
+}
+
+enum Work {
+    List(BoxFuture<'static, Result<pb::GetProviderSetupResponse>>),
+    Save(
+        Instant,
+        BoxFuture<'static, Result<pb::SaveProviderSetupResponse>>,
+    ),
+}
+
+impl Setup {
+    pub fn open(
+        host: Arc<dyn link::Setup>,
+        providers: Arc<dyn link::Providers>,
+        start: Option<ProviderId>,
+    ) -> Self {
+        Self {
+            work: Some(Work::List(host.list())),
+            host,
+            providers,
+            start,
+            offer: Default::default(),
+            cursor: 0,
+            view: View::List,
+            problem: None,
+            asks: false,
+            done: None,
+            conversation: None,
+        }
+    }
+
+    /// Select what it saves in the conversation of `inbox`.
+    pub fn selecting(mut self, inbox: Arc<dyn link::Queue>) -> Self {
+        let generation = inbox.snapshot().generation;
+        self.conversation = Some((inbox, generation));
+        self
+    }
+
+    /// What the terminal read.
+    pub(crate) fn event(&mut self, event: Event) -> Step {
+        match event {
+            Event::Key(key) if key.kind == KeyEventKind::Press => self.key(key),
+            Event::Paste(text) => {
+                self.paste(&text);
+                Step::Stay
+            }
+            _ => Step::Stay,
+        }
+    }
+
+    /// The frontend could not take [`Step::Copy`].
+    pub fn not_copied(&mut self) {
+        if let View::SignIn(sign_in) = &mut self.view {
+            sign_in.not_copied();
+        }
+    }
+
+    /// What it saved, once it is over; `None` when the human left.
+    pub fn done(self) -> Option<Done> {
+        self.done
+    }
+
+    fn row(&self) -> Option<&pb::SetupProvider> {
+        self.offer.providers.get(self.cursor)
+    }
+
+    fn id(&self) -> Option<ProviderId> {
+        self.row()?.id.as_option().map(link::provider_id)
+    }
+
+    fn form(&self) -> Form {
+        let mut form = Form::default();
+        if let Some(address) = self.row().and_then(|row| row.address.as_ref()) {
+            form.address.insert_str(address);
+            form.on_address = true;
+        }
+        form
+    }
+
+    fn listed(&mut self, offer: pb::GetProviderSetupResponse) {
+        let wanted = self.id().or_else(|| self.start.clone());
+        let first = self.offer.providers.is_empty();
+        self.offer = offer;
+        let found = self.offer.providers.iter().position(|row| {
+            row.id.as_option().map(link::provider_id).as_ref() == wanted.as_ref()
+                && wanted.is_some()
+        });
+        self.cursor = found.unwrap_or(0);
+        // A conversation needs this one: what it lacks comes first.
+        if first && found.is_some() {
+            self.choose();
+        }
+    }
+
+    /// Enter on the list: use what works, ask for the rest.
+    fn choose(&mut self) {
+        self.problem = None;
+        let Some(row) = self.row() else { return };
+        if row.ready {
+            self.save(false);
+        } else if row.takes_key || row.address.is_some() {
+            self.view = View::Connect(self.form());
+        } else if row.interactive_login {
+            let Some(id) = self.id() else { return };
+            let sign_in = SignIn::open(self.providers.clone(), id);
+            self.view = View::SignIn(Box::new(sign_in));
+        } else {
+            self.view = View::Connect(Form::default());
+        }
+    }
+
+    fn save(&mut self, unchecked: bool) {
+        let Some(row) = self.row() else { return };
+        let (form, model) = match &self.view {
+            View::Connect(form) => (Some(form), String::new()),
+            View::Models(models) => match models.shown().get(models.cursor) {
+                Some(model) => (Some(&models.form), (*model).clone()),
+                None => return,
+            },
+            _ => (None, String::new()),
+        };
+        let key = form.map(|form| form.key.text().trim()).unwrap_or_default();
+        let address = form
+            .map(|form| form.address.text().trim())
+            .filter(|address| row.address.as_deref().is_some_and(|used| used != *address));
+        let request = pb::SaveProviderSetupRequest {
+            provider: row.id.clone(),
+            // Left empty, the key in use stays, unless it is another address's.
+            key: (!key.is_empty() || address.is_some()).then(|| key.to_string()),
+            address: address.map(String::from),
+            model,
+            select: self.selects(),
+            unchecked,
+            ..Default::default()
+        };
+        self.problem = None;
+        self.work = Some(Work::Save(Instant::now(), self.host.save(request)));
+    }
+
+    fn selects(&self) -> bool {
+        self.start.is_none() || self.id() != self.start
+    }
+
+    fn failed(&mut self, problem: String) {
+        self.problem = Some(problem);
+        // Where it can be corrected.
+        if matches!(self.view, View::List | View::SignIn(_)) {
+            self.view = View::Connect(self.form());
+        }
+    }
+
+    fn saved(&mut self, result: Result<pb::SaveProviderSetupResponse>) -> Step {
+        match result.map(|response| response.result) {
+            Ok(Some(Saved::Saved(saved))) => {
+                let (Some(row), Some(provider)) = (self.row(), self.id()) else {
+                    return Step::Close;
+                };
+                let stored = match &self.view {
+                    View::Connect(form) | View::Models(Models { form, .. })
+                        if !form.key.is_empty() =>
+                    {
+                        format!(" · key in {}", self.offer.credentials_path)
+                    }
+                    _ => String::new(),
+                };
+                let line = format!(
+                    "{} · {}{stored} · Ctrl-P changes the model",
+                    row.label, saved.model
+                );
+                if let Some((inbox, generation)) = &self.conversation {
+                    let action = select_action(&provider, saved.model.clone(), None);
+                    if inbox.push_action_for(*generation, action).is_none() {
+                        return Step::Said(CHANGED.into());
+                    }
+                }
+                self.done = Some(Done {
+                    provider,
+                    model: saved.model,
+                    selected: self.selects(),
+                    line: line.clone(),
+                });
+                return Step::Said(line);
+            }
+            Ok(Some(Saved::ChooseModel(models))) => {
+                let form = match std::mem::replace(&mut self.view, View::List) {
+                    View::Connect(form) => form,
+                    _ => self.form(),
+                };
+                self.view = View::Models(Models {
+                    form,
+                    all: models.models,
+                    filter: Input::new(),
+                    cursor: 0,
+                });
+            }
+            Ok(Some(Saved::Problem(problem))) => self.failed(problem.message),
+            Ok(None) => self.failed("the host did not say what became of it".into()),
+            Err(error) => self.failed(format!("{error:#}")),
+        }
+        Step::Stay
+    }
+
+    fn signed_in(&mut self, step: Step) -> Step {
+        let Step::Said(_) = step else { return step };
+        let View::SignIn(sign_in) = std::mem::replace(&mut self.view, View::List) else {
+            return Step::Stay;
+        };
+        match sign_in.outcome() {
+            Some(Ok(())) => self.save(false),
+            Some(Err(error)) => self.problem = Some(format!("{error:#}")),
+            None => {}
+        }
+        self.asks = true;
+        Step::Stay
+    }
+
+    fn list_key(&mut self, key: KeyEvent) -> Step {
+        let last = self.offer.providers.len().saturating_sub(1);
+        match key.code {
+            KeyCode::Esc => return Step::Close,
+            KeyCode::Up | KeyCode::Char('k') => self.cursor = self.cursor.saturating_sub(1),
+            KeyCode::Down | KeyCode::Char('j') => self.cursor = (self.cursor + 1).min(last),
+            KeyCode::Home => self.cursor = 0,
+            KeyCode::End => self.cursor = last,
+            KeyCode::Enter => self.choose(),
+            // What works can still get another key or address.
+            KeyCode::Char('e') if self.editable() => {
+                self.problem = None;
+                self.view = View::Connect(self.form());
+            }
+            _ => {}
+        }
+        Step::Stay
+    }
+
+    fn editable(&self) -> bool {
+        self.row()
+            .is_some_and(|row| row.takes_key || row.address.is_some())
+    }
+
+    fn connect_key(&mut self, key: KeyEvent) -> Step {
+        let control = key.modifiers.contains(KeyModifiers::CONTROL);
+        let (asked, both, ready) = self.row().map_or((false, false, false), |row| {
+            let address = row.address.is_some();
+            (
+                row.takes_key || address,
+                row.takes_key && address,
+                row.ready,
+            )
+        });
+        let View::Connect(form) = &mut self.view else {
+            return Step::Stay;
+        };
+        match key.code {
+            KeyCode::Esc => {
+                self.problem = None;
+                self.view = View::List;
+                return Step::Stay;
+            }
+            KeyCode::Char('s') if control && self.problem.is_some() && asked => {
+                self.save(true);
+                return Step::Stay;
+            }
+            KeyCode::Tab | KeyCode::BackTab | KeyCode::Up | KeyCode::Down if both => {
+                form.on_address = !form.on_address;
+                return Step::Stay;
+            }
+            KeyCode::Enter if !asked => {
+                // Nothing to enter: whether it works by now.
+                self.view = View::List;
+                self.work = Some(Work::List(self.host.list()));
+                return Step::Stay;
+            }
+            KeyCode::Enter if ready || form.on_address || both || !form.key.is_empty() => {
+                self.save(false);
+                return Step::Stay;
+            }
+            _ => {}
+        }
+        if asked {
+            let field = if form.on_address {
+                &mut form.address
+            } else {
+                &mut form.key
+            };
+            edit(field, key);
+        }
+        Step::Stay
+    }
+
+    fn models_key(&mut self, key: KeyEvent) -> Step {
+        let View::Models(models) = &mut self.view else {
+            return Step::Stay;
+        };
+        let last = models.shown().len().saturating_sub(1);
+        match key.code {
+            KeyCode::Esc => {
+                let form = std::mem::take(&mut models.form);
+                self.view = View::Connect(form);
+            }
+            KeyCode::Up => models.cursor = models.cursor.saturating_sub(1),
+            KeyCode::Down => models.cursor = (models.cursor + 1).min(last),
+            KeyCode::Enter => self.save(false),
+            _ => {
+                edit(&mut models.filter, key);
+                models.cursor = 0;
+            }
+        }
+        Step::Stay
+    }
+
+    /// The line below what was asked: what is going on, or what went wrong.
+    fn status(&self) -> Vec<Line<'static>> {
+        match (&self.work, &self.problem) {
+            (Some(Work::List(_)), _) => {
+                vec![Line::styled("Looking for providers…", panel::muted())]
+            }
+            (Some(Work::Save(since, _)), _) => {
+                let label = self.row().map(|row| row.label.clone()).unwrap_or_default();
+                let seconds = match since.elapsed().as_secs() {
+                    0 => String::new(),
+                    seconds => format!(" {seconds}s"),
+                };
+                vec![Line::styled(
+                    format!("Checking {label}…{seconds}"),
+                    panel::muted(),
+                )]
+            }
+            (None, Some(problem)) => problem
+                .lines()
+                .enumerate()
+                .map(|(i, line)| {
+                    let mark = if i == 0 { "✗ " } else { "  " };
+                    Line::styled(format!("{mark}{line}"), Style::default().fg(view::ERROR))
+                })
+                .collect(),
+            (None, None) => Vec::new(),
+        }
+    }
+
+    /// The list, and which of its lines the cursor is on.
+    fn rows(&self, width: usize) -> (Vec<Line<'static>>, usize) {
+        let mut lines = Vec::new();
+        let mut at = 0;
+        let mut heading = "";
+        let names = self
+            .offer
+            .providers
+            .iter()
+            .map(|row| row.label.chars().count());
+        let column = names.max().unwrap_or(0).min(width / 2);
+        for (i, row) in self.offer.providers.iter().enumerate() {
+            if row.heading != heading {
+                heading = &row.heading;
+                if i > 0 {
+                    lines.push(Line::raw(""));
+                }
+                lines.push(Line::styled(heading.to_string(), panel::title()));
+            }
+            let what = if row.found.is_empty() {
+                &row.summary
+            } else {
+                &row.found
+            };
+            let chosen = i == self.cursor;
+            if chosen {
+                at = lines.len();
+            }
+            let mark = if chosen { "› " } else { "  " };
+            let name = format!("{mark}{:<column$}  ", row.label);
+            let mut line = Line::from(vec![
+                Span::raw(name),
+                Span::styled(what.clone(), panel::muted()),
+            ]);
+            if chosen {
+                line = line.style(panel::selected());
+            }
+            lines.push(line);
+        }
+        (lines, at)
+    }
+
+    fn connect(&self, form: &Form) -> Vec<Line<'static>> {
+        let Some(row) = self.row() else {
+            return Vec::new();
+        };
+        let mut lines = Vec::new();
+        let field = |name: &str, value: String, here: bool| {
+            let mark = if here { "> " } else { "  " };
+            let style = if here { panel::title() } else { panel::muted() };
+            let cursor = if here { "▏" } else { "" };
+            Line::from(vec![
+                Span::styled(format!("{name:<9}{mark}"), style),
+                Span::raw(format!("{value}{cursor}")),
+            ])
+        };
+        let note = |text: String| Line::styled(format!("{:11}{text}", ""), panel::muted());
+        if row.address.is_some() {
+            lines.push(field(
+                "Address",
+                form.address.text().into(),
+                form.on_address,
+            ));
+            lines.push(note(format!("Saved in {}", self.offer.config_path)));
+            lines.push(Line::raw(""));
+        }
+        if row.takes_key {
+            let masked = "•".repeat(form.key.text().chars().count());
+            lines.push(field("API key", masked, !form.on_address));
+            if !row.key_found.is_empty() {
+                lines.push(note(format!("Empty uses the {}", row.key_found)));
+            } else if row.address.is_some() {
+                lines.push(note("Only if the server wants one".into()));
+            }
+            if !row.key_url.is_empty() {
+                lines.push(note(format!("Create one: {}", row.key_url)));
+            }
+            lines.push(note(format!("Stored in {}", self.offer.credentials_path)));
+        }
+        if !row.takes_key && row.address.is_none() && self.problem.is_none() {
+            lines.extend(row.problem.lines().map(|line| Line::raw(line.to_string())));
+        }
+        lines
+    }
+}
+
+fn edit(field: &mut Input, key: KeyEvent) {
+    let control = key.modifiers.contains(KeyModifiers::CONTROL);
+    match key.code {
+        KeyCode::Char('u') if control => field.kill_to_start(),
+        KeyCode::Char(c) if !control => field.insert(c),
+        KeyCode::Backspace => field.backspace(),
+        KeyCode::Delete => field.delete(),
+        KeyCode::Left => field.left(),
+        KeyCode::Right => field.right(),
+        KeyCode::Home => field.home(),
+        KeyCode::End => field.end(),
+        _ => {}
+    }
+}
+
+/// `lines` in `area`, scrolled so that line `at` shows.
+fn scrolled(frame: &mut Frame, area: Rect, lines: Vec<Line<'static>>, at: usize) {
+    let height = area.height as usize;
+    let top = (at + 2)
+        .saturating_sub(height)
+        .min(lines.len().saturating_sub(height));
+    frame.render_widget(Paragraph::new(lines).scroll((top as u16, 0)), area);
+}
+
+impl Overlay for Setup {
+    fn name(&self) -> &'static str {
+        "setup"
+    }
+
+    fn size(&self) -> (u16, Option<u16>) {
+        match &self.view {
+            View::SignIn(sign_in) => sign_in.size(),
+            _ => (84, Some(self.rows(84).0.len().max(12) as u16 + 8)),
+        }
+    }
+
+    fn draw(&mut self, frame: &mut Frame) {
+        if let View::SignIn(sign_in) = &mut self.view {
+            return sign_in.draw(frame);
+        }
+        let label = self.row().map(|row| row.label.clone()).unwrap_or_default();
+        let busy = matches!(self.work, Some(Work::Save(..)));
+        let hints = match &self.view {
+            _ if busy => vec![("Esc", "cancel")],
+            View::List | View::SignIn(_) => {
+                let mut hints = vec![("↑↓", "choose"), ("Enter", "use")];
+                if self.row().is_some_and(|row| row.ready) && self.editable() {
+                    hints.push(("e", "change"));
+                }
+                let leave = if self.conversation.is_some() {
+                    "close"
+                } else {
+                    "quit"
+                };
+                hints.push(("Esc", leave));
+                hints
+            }
+            View::Models(_) => vec![("type", "filter"), ("Enter", "use"), ("Esc", "back")],
+            View::Connect(_) if !self.editable() => {
+                vec![("Enter", "check again"), ("Esc", "back")]
+            }
+            View::Connect(_) => {
+                let mut hints = vec![("Enter", "check and start")];
+                if self
+                    .row()
+                    .is_some_and(|row| row.takes_key && row.address.is_some())
+                {
+                    hints.push(("Tab", "next field"));
+                }
+                if self.problem.is_some() {
+                    hints.push(("Ctrl-S", "save anyway"));
+                }
+                hints.push(("Esc", "back"));
+                hints
+            }
+        };
+        let (title, subtitle) = match &self.view {
+            View::List | View::SignIn(_) => ("Set up a provider".to_string(), ""),
+            View::Connect(_) => (label, "Set up a provider"),
+            View::Models(_) => (label, "Choose a model"),
+        };
+        let area = panel::shell(frame, title, subtitle, panel::hints(&hints));
+        let status = self.status();
+        // The status wraps; it is short, or worth the room.
+        let width = area.width.max(1) as usize;
+        let wrapped = |line: &Line| line.width().div_ceil(width).max(1);
+        let rows = status.iter().map(wrapped).sum::<usize>() as u16;
+        let below = (rows + u16::from(rows > 0)).min(area.height);
+        let top = Rect::new(area.x, area.y, area.width, area.height - below);
+        match &self.view {
+            View::List => {
+                let (lines, at) = self.rows(width);
+                scrolled(frame, top, lines, at);
+            }
+            View::Connect(form) => {
+                let lines = self.connect(form);
+                frame.render_widget(Paragraph::new(lines).wrap(Wrap { trim: false }), top);
+            }
+            View::Models(models) => {
+                let mut lines = vec![
+                    Line::raw(format!("> {}▏", models.filter.text())),
+                    Line::raw(""),
+                ];
+                for (i, model) in models.shown().into_iter().enumerate() {
+                    let chosen = i == models.cursor;
+                    let line = format!("{}{model}", if chosen { "› " } else { "  " });
+                    lines.push(if chosen {
+                        Line::styled(line, panel::selected())
+                    } else {
+                        Line::raw(line)
+                    });
+                }
+                scrolled(frame, top, lines, models.cursor + 2);
+            }
+            View::SignIn(_) => {}
+        }
+        let bottom = Rect::new(
+            area.x,
+            area.bottom() - rows.min(below),
+            area.width,
+            rows.min(below),
+        );
+        frame.render_widget(Paragraph::new(status).wrap(Wrap { trim: false }), bottom);
+    }
+
+    fn key(&mut self, key: KeyEvent) -> Step {
+        if let View::SignIn(sign_in) = &mut self.view {
+            let step = sign_in.key(key);
+            return self.signed_in(step);
+        }
+        let control = key.modifiers.contains(KeyModifiers::CONTROL);
+        if control && key.code == KeyCode::Char('c') {
+            return Step::Close;
+        }
+        if matches!(self.work, Some(Work::Save(..))) {
+            // Dropping the call cancels it; nothing is saved before its end.
+            if key.code == KeyCode::Esc {
+                self.work = None;
+            }
+            return Step::Stay;
+        }
+        match self.view {
+            View::List => self.list_key(key),
+            View::Connect(_) => self.connect_key(key),
+            View::Models(_) => self.models_key(key),
+            View::SignIn(_) => Step::Stay,
+        }
+    }
+
+    fn paste(&mut self, text: &str) {
+        let busy = self.work.is_some();
+        match &mut self.view {
+            View::SignIn(sign_in) => sign_in.paste(text),
+            View::Connect(form) if !busy => {
+                let field = if form.on_address {
+                    &mut form.address
+                } else {
+                    &mut form.key
+                };
+                // A key copied with its line end.
+                field.insert_str(text.trim());
+            }
+            _ => {}
+        }
+    }
+
+    fn asks(&mut self) -> bool {
+        let nested = match &mut self.view {
+            View::SignIn(sign_in) => sign_in.asks(),
+            _ => false,
+        };
+        std::mem::take(&mut self.asks) || nested
+    }
+
+    fn must_answer(&self) -> bool {
+        !matches!(self.view, View::List)
+    }
+
+    fn changed(&mut self) -> BoxFuture<'_, Step> {
+        Box::pin(async move {
+            if let View::SignIn(sign_in) = &mut self.view {
+                let step = sign_in.changed().await;
+                return self.signed_in(step);
+            }
+            match &mut self.work {
+                None => std::future::pending().await,
+                Some(Work::List(list)) => {
+                    let listed = list.await;
+                    self.work = None;
+                    match listed {
+                        Ok(offer) => self.listed(offer),
+                        Err(error) => self.problem = Some(format!("{error:#}")),
+                    }
+                    Step::Stay
+                }
+                Some(Work::Save(_, save)) => tokio::select! {
+                    saved = save => {
+                        self.work = None;
+                        self.saved(saved)
+                    }
+                    // The seconds it has taken.
+                    () = tokio::time::sleep(Duration::from_secs(1)) => Step::Stay,
+                },
+            }
+        })
+    }
+}
+
+#[cfg(test)]
+#[path = "setup_tests.rs"]
+mod tests;

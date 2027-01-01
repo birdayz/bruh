@@ -54,7 +54,7 @@ fn a_run_that_cannot_ask_says_how_to_choose_a_provider() {
         assert_eq!(
             lines[2..5],
             [
-                "Set a key and choose its provider:",
+                "Run `bruh` in a terminal to set up a provider, or set a key and choose it:",
                 "  GEMINI_API_KEY (set)   --provider gemini/default",
                 "  ANTHROPIC_API_KEY   --provider anthropic/default",
             ],

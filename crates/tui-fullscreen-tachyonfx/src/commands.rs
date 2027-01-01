@@ -13,6 +13,7 @@ pub enum Panel {
     Outputs,
     Diagnostics,
     Secrets,
+    Setup,
     Help,
 }
 
@@ -63,6 +64,7 @@ pub fn parse(line: &str) -> Command {
         "outputs" if bare => Command::Open(Panel::Outputs),
         "diagnostics" if bare => Command::Open(Panel::Diagnostics),
         "secrets" if bare => Command::Open(Panel::Secrets),
+        "setup" if bare => Command::Open(Panel::Setup),
         "tasks" if bare => Command::Open(Panel::Tasks),
         "agents" if bare => Command::Open(Panel::Agents),
         "agent" if !bare => Command::View(args.to_string()),

@@ -153,6 +153,16 @@ pub trait Providers: Send + Sync {
     ) -> BoxFuture<'static, Result<pb::SubmitProviderLoginResponse>>;
 }
 
+/// First-run provider setup (`GetProviderSetup`, `SaveProviderSetup`).
+pub trait Setup: Send + Sync {
+    fn list(&self) -> BoxFuture<'static, Result<pb::GetProviderSetupResponse>>;
+    /// Dropping it before the host saved leaves everything as it was.
+    fn save(
+        &self,
+        request: pb::SaveProviderSetupRequest,
+    ) -> BoxFuture<'static, Result<pb::SaveProviderSetupResponse>>;
+}
+
 /// The provider `id` names, as the terminal passes providers around.
 pub fn provider_id(id: &pb::ProviderIdentity) -> ProviderId {
     ProviderId::new(&id.r#type, &id.name)

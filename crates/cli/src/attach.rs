@@ -228,11 +228,57 @@ fn create_request(opts: &Opts) -> Result<pb::CreateConversationRequest> {
     Ok(create)
 }
 
+/// Why the host opened no conversation: its provider is not ready, and setup
+/// (docs/specs/setup.md) was left without changing that.
+#[derive(Debug)]
+pub(crate) struct NotReady(pb::ProviderNotReady);
+
+impl NotReady {
+    fn of(error: &ConnectError) -> Option<Self> {
+        use base64::Engine as _;
+        let typed = |detail: &&bruh_proto::client::ErrorDetail| {
+            detail.type_url.ends_with("bruh.web.v1.ProviderNotReady")
+        };
+        let value = error.details.iter().find(typed)?.value.as_deref()?;
+        let value = base64::engine::general_purpose::STANDARD_NO_PAD
+            .decode(value.trim_end_matches('='))
+            .ok()?;
+        Some(Self(buffa::Message::decode_from_slice(&value).ok()?))
+    }
+}
+
+impl std::fmt::Display for NotReady {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0.reason)
+    }
+}
+
+impl std::error::Error for NotReady {}
+
+/// Provider setup before there is a conversation; `None` when it was left.
+async fn first_setup(
+    client: &BruhServiceClient<Transport>,
+    not_ready: &NotReady,
+    exit: Option<watch::Receiver<Option<bruh_tui::ExitRequest>>>,
+) -> Result<Option<bruh_tui::setup::Done>> {
+    // The calls of a conversation's link, with none behind it.
+    let (news, _) = mpsc::unbounded_channel();
+    let (recoveries, _) = mpsc::unbounded_channel();
+    let link = Link::new(client.clone(), String::new(), State::default(), news, recoveries)
+        .with_providers(list_providers(client).await?);
+    let link = Arc::new(link);
+    let chosen = Some(&not_ready.0).filter(|not_ready| not_ready.chosen);
+    let start = chosen.and_then(|not_ready| not_ready.provider.as_option());
+    let start = start.map(bruh_tui::link::provider_id);
+    bruh_tui::set_up(bruh_tui::setup::Setup::open(link.clone(), link, start), exit).await
+}
+
 async fn run_on(
     opts: &Opts,
     channel: Channel,
     host: Host<'_>,
 ) -> Result<Option<bruh_tui::FinalSession>> {
+    let mut opts = opts.clone();
     // The terminal chooses its own renderer and colours, on either host.
     let config = bruh_config::load(&bruh_config::default_path())?;
     // Both hosts now have signal handlers. Paint before opening the conversation;
@@ -240,9 +286,12 @@ async fn run_on(
     let fullscreen = opts.renderer.unwrap_or(config.tui.renderer)
         == bruh_config::TuiRenderer::Fullscreen
         && std::env::var("TERM").as_deref() != Ok("dumb");
-    let screen = fullscreen
-        .then(|| bruh_tui_fullscreen_tachyonfx::early_frame(crate::fullscreen_colours(&config)))
-        .transpose()?;
+    let early_frame = || {
+        fullscreen
+            .then(|| bruh_tui_fullscreen_tachyonfx::early_frame(crate::fullscreen_colours(&config)))
+            .transpose()
+    };
+    let mut screen = early_frame()?;
     bruh_tui::prewarm_highlighting();
     let client = channel.client();
     let account = client
@@ -258,21 +307,21 @@ async fn run_on(
         })?
         .into_owned();
 
-    let create = create_request(opts)?;
     let scrollback_policy = crate::configuration::scrollback(&config.tui);
     let whole = scrollback_policy.items == 0;
     // The provider list does not depend on the conversation: fetch it while
     // the daemon builds and opens that.
-    let open = async {
+    let open = async |create| {
         let id = client
             .create_conversation(create)
             .await
-            .map_err(|error| match &host {
-                Host::Daemon(_) => {
+            .map_err(|error| match (NotReady::of(&error), &host) {
+                (Some(not_ready), _) => not_ready.into(),
+                (None, Host::Daemon(_)) => {
                     anyhow::anyhow!("the daemon could not open the conversation: {error}")
                 }
                 // The host is this process: its own words, unprefixed.
-                Host::Embedded(_) => anyhow::anyhow!(
+                (None, Host::Embedded(_)) => anyhow::anyhow!(
                     "{}",
                     error
                         .message
@@ -294,7 +343,34 @@ async fn run_on(
         };
         anyhow::Ok((id, stream, snapshot))
     };
-    let ((id, stream, snapshot), provider_list) = tokio::try_join!(open, list_providers(&client))?;
+    let mut greeting = None;
+    let ((id, stream, snapshot), provider_list) = loop {
+        let create = create_request(&opts)?;
+        let error = match tokio::try_join!(open(create), list_providers(&client)) {
+            Ok(opened) => break opened,
+            Err(error) => error,
+        };
+        let not_ready = error.downcast::<NotReady>()?;
+        let exit = match &host {
+            Host::Daemon(_) => None,
+            Host::Embedded(embedded) => Some(embedded.exit.clone()),
+        };
+        // Setup has a screen of its own.
+        drop(screen.take());
+        let Some(done) = first_setup(&client, &not_ready, exit).await? else {
+            return Err(not_ready.into());
+        };
+        if done.selected {
+            opts.provider = done.provider;
+            opts.provider_explicit = true;
+            opts.model = Some(done.model);
+            opts.model_explicit = true;
+            opts.effort = None;
+            opts.effort_explicit = false;
+        }
+        greeting = Some(done.line);
+        screen = early_frame()?;
+    };
 
     let (_palette_tx, palette) = watch::channel(crate::palette(&config.palette));
     let (_scrollback_tx, scrollback) = watch::channel(scrollback_policy);
@@ -337,10 +413,11 @@ async fn run_on(
         stream,
         snapshot,
         Reopen {
-            options: Some(conversation_options(opts)),
+            options: Some(conversation_options(&opts)),
         },
     )?;
     let mut options = startup.options(&view, &config);
+    options.greeting = greeting;
     let View {
         start,
         root,
@@ -571,6 +648,8 @@ impl Startup {
         let link = &view.link;
         bruh_tui::Options {
             providers: Some(link.clone()),
+            setup: Some(link.clone()),
+            greeting: None,
             sessions: Some(link.clone()),
             save_selection: self.save_selection.clone(),
             show_reasoning: self.think,
@@ -3628,6 +3707,32 @@ impl bruh_tui::link::Providers for Link {
                     bruh_core::fmt::duration(limit)
                 ),
             }
+        })
+    }
+}
+
+impl bruh_tui::link::Setup for Link {
+    fn list(&self) -> BoxFuture<'static, Result<pb::GetProviderSetupResponse>> {
+        let client = self.client.clone();
+        self.later(async move {
+            client
+                .get_provider_setup(pb::GetProviderSetupRequest::default())
+                .await
+                .map(|response| response.into_owned())
+        })
+    }
+
+    fn save(
+        &self,
+        request: pb::SaveProviderSetupRequest,
+    ) -> BoxFuture<'static, Result<pb::SaveProviderSetupResponse>> {
+        let client = self.client.clone();
+        // The host gives the provider 30 seconds and says so itself.
+        attempt(2 * self.timing.attempt, async move {
+            client
+                .save_provider_setup(request)
+                .await
+                .map(|response| response.into_owned())
         })
     }
 }

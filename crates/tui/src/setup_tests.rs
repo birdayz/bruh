@@ -1,0 +1,288 @@
+use super::*;
+use crate::tests::{LocalProviders, fake};
+use ratatui::Terminal;
+use ratatui::backend::TestBackend;
+use std::collections::VecDeque;
+use std::sync::Mutex;
+
+const KEY: &str = "sk-sentinel";
+
+/// Answers saves from a script and records what it was sent.
+#[derive(Default)]
+struct Host {
+    offer: pb::GetProviderSetupResponse,
+    answers: Mutex<VecDeque<Saved>>,
+    saves: Mutex<Vec<pb::SaveProviderSetupRequest>>,
+}
+
+impl link::Setup for Host {
+    fn list(&self) -> BoxFuture<'static, Result<pb::GetProviderSetupResponse>> {
+        let offer = self.offer.clone();
+        Box::pin(async move { Ok(offer) })
+    }
+    fn save(
+        &self,
+        request: pb::SaveProviderSetupRequest,
+    ) -> BoxFuture<'static, Result<pb::SaveProviderSetupResponse>> {
+        self.saves.lock().unwrap().push(request);
+        let answer = self.answers.lock().unwrap().pop_front();
+        Box::pin(async move {
+            let Some(answer) = answer else {
+                return std::future::pending().await;
+            };
+            Ok(pb::SaveProviderSetupResponse {
+                result: Some(answer),
+                ..Default::default()
+            })
+        })
+    }
+}
+
+fn row(kind: &str, label: &str, heading: &str, summary: &str) -> pb::SetupProvider {
+    pb::SetupProvider {
+        id: identity(kind).into(),
+        label: label.into(),
+        heading: heading.into(),
+        summary: summary.into(),
+        problem: format!("{kind}: not set up"),
+        ..Default::default()
+    }
+}
+
+fn identity(kind: &str) -> pb::ProviderIdentity {
+    pb::ProviderIdentity {
+        r#type: kind.into(),
+        name: "default".into(),
+        ..Default::default()
+    }
+}
+
+fn host(answers: Vec<Saved>) -> Arc<Host> {
+    let keyed = |kind: &str, label: &str, heading: &str, summary: &str| pb::SetupProvider {
+        takes_key: true,
+        key_url: format!("https://{kind}.example/keys"),
+        ..row(kind, label, heading, summary)
+    };
+    let found = pb::SetupProvider {
+        ready: true,
+        found: "key in GEMINI_API_KEY".into(),
+        ..keyed("gemini", "Gemini API", "Works on this machine", "")
+    };
+    let server = pb::SetupProvider {
+        address: Some("http://127.0.0.1:11434/v1".into()),
+        ..keyed(
+            "server",
+            "Any OpenAI-compatible server",
+            "Local or custom server",
+            "Ollama, vLLM, a gateway",
+        )
+    };
+    let providers = vec![
+        found,
+        keyed(
+            "kimi",
+            "Kimi Code",
+            "Coding subscription",
+            "Kimi membership",
+        ),
+        keyed("anthropic", "Anthropic API", "API key", "Paid by use"),
+        keyed("deepseek", "DeepSeek API", "API key", "Paid by use"),
+        server,
+        row("plugin", "plugin", "Other", ""),
+    ];
+    Arc::new(Host {
+        offer: pb::GetProviderSetupResponse {
+            providers,
+            credentials_path: "~/.bruh/credentials.json".into(),
+            config_path: "~/.bruh/config.yaml".into(),
+            ..Default::default()
+        },
+        answers: Mutex::new(answers.into()),
+        ..Default::default()
+    })
+}
+
+async fn open(host: &Arc<Host>, start: Option<&str>) -> Setup {
+    let providers = Arc::new(LocalProviders(bruh_core::provider::Providers::new()));
+    let start = start.map(ProviderId::default_instance);
+    let mut setup = Setup::open(host.clone(), providers, start);
+    assert_eq!(setup.changed().await, Step::Stay);
+    setup
+}
+
+fn drawn(setup: &mut Setup, width: u16, height: u16) -> String {
+    let mut term = Terminal::new(TestBackend::new(width, height)).unwrap();
+    term.draw(|frame| setup.draw(frame)).unwrap();
+    let buffer = term.backend().buffer();
+    let line = |y| {
+        let cells = (0..width).map(|x| buffer[(x, y)].symbol());
+        cells.collect::<String>().trim_end().to_string()
+    };
+    (0..height).map(line).collect::<Vec<_>>().join("\n")
+}
+
+fn press(setup: &mut Setup, code: KeyCode) -> Step {
+    setup.key(KeyEvent::new(code, KeyModifiers::NONE))
+}
+
+fn control(setup: &mut Setup, c: char) -> Step {
+    setup.key(KeyEvent::new(KeyCode::Char(c), KeyModifiers::CONTROL))
+}
+
+fn saved(model: &str) -> Saved {
+    Saved::Saved(Box::new(pb::SetupSaved {
+        model: model.into(),
+        ..Default::default()
+    }))
+}
+
+fn problem(message: &str) -> Saved {
+    Saved::Problem(Box::new(pb::SetupProblem {
+        message: message.into(),
+        ..Default::default()
+    }))
+}
+
+#[tokio::test]
+async fn one_screen_groups_providers_and_one_enter_takes_what_was_found() {
+    let host = host(vec![saved("gemini-flash")]);
+    let mut setup = open(&host, None).await;
+    let shown = drawn(&mut setup, 80, 24);
+    let places: Vec<_> = [
+        "Works on this machine",
+        "› Gemini API",
+        "key in GEMINI_API_KEY",
+        "Coding subscription",
+        "Kimi Code",
+        "API key\n",
+        "Anthropic API",
+        "DeepSeek API",
+        "Local or custom server",
+        "Any OpenAI-compatible server",
+        "Other",
+        "Enter use",
+    ]
+    .iter()
+    .map(|text| {
+        shown
+            .find(text)
+            .unwrap_or_else(|| panic!("{text}:\n{shown}"))
+    })
+    .collect();
+    assert!(places.is_sorted(), "{shown}");
+    // Short and narrow: the row under the cursor stays in view.
+    for _ in 0..9 {
+        press(&mut setup, KeyCode::Down);
+    }
+    let shown = drawn(&mut setup, 40, 12);
+    assert!(shown.contains("› plugin"), "{shown}");
+    press(&mut setup, KeyCode::Home);
+
+    let inbox = Arc::new(fake::Queue::new());
+    let mut setup = setup.selecting(inbox.clone());
+    press(&mut setup, KeyCode::Enter);
+    let line = "Gemini API · gemini-flash · Ctrl-P changes the model";
+    assert_eq!(setup.changed().await, Step::Said(line.into()));
+    assert_eq!(inbox.inbox.lock().unwrap().actions.len(), 1);
+    let done = setup.done().unwrap();
+    assert_eq!(done.provider, ProviderId::default_instance("gemini"));
+    assert!(done.selected);
+    let saves = host.saves.lock().unwrap();
+    assert!(saves[0].select && saves[0].key.is_none() && saves[0].address.is_none());
+}
+
+#[tokio::test]
+async fn a_key_is_masked_kept_after_a_refusal_and_can_be_saved_anyway() {
+    let host = host(vec![problem("401: this key\nwas revoked"), saved("m")]);
+    // A conversation asked for this one: no list first, and no new default.
+    let mut setup = open(&host, Some("deepseek")).await;
+    let shown = drawn(&mut setup, 80, 24);
+    assert!(shown.contains("DeepSeek API"), "{shown}");
+    assert!(shown.contains("https://deepseek.example/keys"), "{shown}");
+    assert!(
+        shown.contains("Stored in ~/.bruh/credentials.json"),
+        "{shown}"
+    );
+    assert!(!shown.contains("save anyway"), "{shown}");
+    press(&mut setup, KeyCode::Enter);
+    assert!(setup.work.is_none(), "nothing to check yet");
+    setup.paste(&format!("{KEY}\n"));
+    press(&mut setup, KeyCode::Enter);
+    assert!(drawn(&mut setup, 80, 24).contains("Checking DeepSeek API"));
+    assert_eq!(setup.changed().await, Step::Stay);
+    for (width, height) in [(80, 24), (40, 16)] {
+        let shown = drawn(&mut setup, width, height);
+        assert!(shown.contains("✗ 401: this key"), "{shown}");
+        assert!(shown.contains("was revoked"), "{shown}");
+        assert!(shown.contains(&"•".repeat(KEY.len())), "{shown}");
+        assert!(!shown.contains(KEY), "{shown}");
+    }
+    assert!(drawn(&mut setup, 80, 24).contains("Ctrl-S save anyway"));
+    control(&mut setup, 's');
+    let Step::Said(line) = setup.changed().await else {
+        panic!("not saved");
+    };
+    assert!(line.contains("key in ~/.bruh/credentials.json"), "{line}");
+    assert!(!setup.done().unwrap().selected);
+    let saves = host.saves.lock().unwrap();
+    assert_eq!(saves.len(), 2);
+    for (save, unchecked) in saves.iter().zip([false, true]) {
+        assert_eq!(save.key.as_deref(), Some(KEY));
+        assert_eq!((save.unchecked, save.select), (unchecked, false));
+    }
+}
+
+#[tokio::test]
+async fn a_server_gets_an_address_and_only_its_own_key() {
+    let choice = Saved::ChooseModel(Box::new(pb::SetupModels {
+        models: vec!["llama".into(), "qwen-small".into(), "qwen-big".into()],
+        ..Default::default()
+    }));
+    let host = host(vec![choice, saved("qwen-big")]);
+    let mut setup = open(&host, Some("server")).await;
+    let shown = drawn(&mut setup, 80, 24);
+    assert!(shown.contains("http://127.0.0.1:11434/v1"), "{shown}");
+    assert!(shown.contains("Saved in ~/.bruh/config.yaml"), "{shown}");
+    control(&mut setup, 'u');
+    setup.paste("https://new.example/v1");
+    press(&mut setup, KeyCode::Enter);
+    assert_eq!(setup.changed().await, Step::Stay);
+    for c in "qwen".chars() {
+        press(&mut setup, KeyCode::Char(c));
+    }
+    press(&mut setup, KeyCode::Down);
+    let shown = drawn(&mut setup, 80, 24);
+    assert!(
+        shown.contains("› qwen-big") && !shown.contains("llama"),
+        "{shown}"
+    );
+    press(&mut setup, KeyCode::Enter);
+    assert!(matches!(setup.changed().await, Step::Said(_)));
+    let saves = host.saves.lock().unwrap();
+    for save in saves.iter() {
+        assert_eq!(save.address.as_deref(), Some("https://new.example/v1"));
+        assert_eq!(save.key.as_deref(), Some(""), "no key, said out loud");
+    }
+    assert_eq!(
+        (saves[0].model.as_str(), saves[1].model.as_str()),
+        ("", "qwen-big")
+    );
+}
+
+#[tokio::test]
+async fn leaving_drops_the_call_and_saves_nothing() {
+    let host = host(Vec::new());
+    let mut setup = open(&host, Some("anthropic")).await;
+    setup.paste(KEY);
+    press(&mut setup, KeyCode::Enter);
+    // What is typed while it checks is no change to what is checked.
+    press(&mut setup, KeyCode::Char('x'));
+    assert_eq!(press(&mut setup, KeyCode::Esc), Step::Stay);
+    let shown = drawn(&mut setup, 80, 24);
+    assert!(!shown.contains("Checking"), "{shown}");
+    assert!(shown.contains(&"•".repeat(KEY.len())), "{shown}");
+    assert_eq!(press(&mut setup, KeyCode::Esc), Step::Stay);
+    assert!(drawn(&mut setup, 80, 24).contains("› Anthropic API"));
+    assert_eq!(press(&mut setup, KeyCode::Esc), Step::Close);
+    assert!(setup.done().is_none());
+}

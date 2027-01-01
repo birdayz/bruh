@@ -181,7 +181,9 @@ impl ProviderKinds {
             rows.extend(ids.into_iter().map(|id| (!set, variable, id)));
         }
         rows.sort_by_key(|(unset, ..)| *unset);
-        let mut help = String::from("Set a key and choose its provider:");
+        let mut help = String::from(
+            "Run `bruh` in a terminal to set up a provider, or set a key and choose it:",
+        );
         for (unset, variable, id) in rows {
             let set = if unset { "" } else { " (set)" };
             help.push_str(&format!("\n  {variable}{set}   --provider {id}"));

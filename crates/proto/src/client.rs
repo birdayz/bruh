@@ -7,7 +7,7 @@ use crate::pb;
 use anyhow::{Context as _, Result, ensure};
 use connectrpc::Protocol;
 use connectrpc::client::{ClientConfig, Http2Connection, SharedHttp2Connection};
-pub use connectrpc::{ConnectError, ErrorCode};
+pub use connectrpc::{ConnectError, ErrorCode, ErrorDetail};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 use tokio::net::UnixStream;

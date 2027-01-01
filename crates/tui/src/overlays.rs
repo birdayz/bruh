@@ -85,7 +85,7 @@ fn ctrl(key: &KeyEvent, c: char) -> bool {
     key.modifiers.contains(KeyModifiers::CONTROL) && key.code == KeyCode::Char(c)
 }
 
-fn select_action(provider: &ProviderId, model: String, effort: Option<String>) -> pb::ActionSpec {
+pub(crate) fn select_action(provider: &ProviderId, model: String, effort: Option<String>) -> pb::ActionSpec {
     link::action(ActionKind::Select(Box::new(pb::ActionSelect {
         provider: pb::ProviderIdentity {
             r#type: provider.kind.clone(),
@@ -99,7 +99,7 @@ fn select_action(provider: &ProviderId, model: String, effort: Option<String>) -
     })))
 }
 
-const CHANGED: &str = "session changed while the panel was open; reopen it to select";
+pub(crate) const CHANGED: &str = "session changed while the panel was open; reopen it to select";
 
 // ------------------------------------------------------------------ Ctrl-P
 

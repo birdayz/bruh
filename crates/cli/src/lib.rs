@@ -693,7 +693,24 @@ fn ensure_ready(
 ) -> Result<()> {
     provider
         .ready()
-        .map_err(|error| anyhow::anyhow!("{error:#}\n\n{}", process.providers.key_help(config)))
+        .map_err(|error| with_key_help(process, config, error))
+}
+
+fn with_key_help(
+    process: &ProcessPlugins,
+    config: &bruh_config::Config,
+    error: anyhow::Error,
+) -> anyhow::Error {
+    anyhow::anyhow!("{error:#}\n\n{}", process.providers.key_help(config))
+}
+
+/// The same for a terminal whose human left setup.
+fn with_setup_help(process: &ProcessPlugins, error: anyhow::Error) -> anyhow::Error {
+    if !error.is::<attach::NotReady>() {
+        return error;
+    }
+    let config = bruh_config::load(&bruh_config::default_path()).unwrap_or_default();
+    with_key_help(process, &config, error)
 }
 
 /// Construct each startup instance from the settings owned by its provider.
@@ -1541,7 +1558,9 @@ async fn app(extensions: Extensions) -> Result<()> {
         // A signal, a hangup included, detaches: the daemon owns the work.
         let mut signals = lifecycle::Signals::install()?;
         return tokio::select! {
-            result = attach::run(&opts, &socket) => result,
+            result = attach::run(&opts, &socket) => {
+                result.map_err(|error| with_setup_help(&process, error))
+            }
             signal = signals.recv() => {
                 lifecycle::record(signal);
                 Ok(())
@@ -1646,7 +1665,8 @@ async fn app(extensions: Extensions) -> Result<()> {
                 daemon_socket,
             },
         )
-        .await;
+        .await
+        .map_err(|error| with_setup_help(&process, error));
     }
     let continue_resume = !opts.no_session
         && opts.resume.as_ref().is_some_and(|resume| {

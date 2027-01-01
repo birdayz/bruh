@@ -70,25 +70,6 @@ pub(crate) async fn run(opts: Opts, process: &Arc<ProcessPlugins>, start: Start)
             tokio::task::spawn_blocking(move || storage.open(&root)).await??
         }
     };
-    // The picker can recover an expired sign-in; anything else fails now. A
-    // resumed journal runs on its own provider unless one was named, as in
-    // process, so that is the one that has to be ready.
-    let resumed = match &opts.resume {
-        Some(path) if !opts.provider_explicit => {
-            store.metadata(path).ok().map(|info| info.meta.provider)
-        }
-        _ => None,
-    };
-    let (ready_id, ready) = match resumed.and_then(|id| providers.get(&id).map(|p| (id, p))) {
-        Some((id, provider)) => (id, provider),
-        None => (opts.provider.clone(), provider.clone()),
-    };
-    if !provider_login
-        .as_ref()
-        .is_some_and(|login| login.supports(&ready_id))
-    {
-        crate::ensure_ready(process, &config, &*ready)?;
-    }
     let cwd = std::env::current_dir()?;
     let mut options = bruh_web::Options::new(
         // Never bound: the host serves only the in-memory channel below.

@@ -50,6 +50,7 @@ mod scripts;
 mod secrets;
 pub mod selection;
 mod sessions;
+pub mod setup;
 mod skills;
 mod sys;
 mod tasks;
@@ -1045,7 +1046,10 @@ struct TerminalProviderPanel {
 
 impl TerminalProviderPanel {
     fn open(screen: &mut dyn Screen) -> Result<Self> {
-        let alt = AltScreen::enter(screen)?;
+        Self::on(AltScreen::enter(screen)?)
+    }
+
+    fn on(alt: AltScreen) -> Result<Self> {
         let term = Terminal::with_options(
             CrosstermBackend::new(std::io::stdout()),
             TerminalOptions {
@@ -1122,6 +1126,10 @@ pub struct Options {
     /// The host's providers: Ctrl-P's picker, the status bar's model metadata
     /// and sign-in. `None` offers none.
     pub providers: Option<Arc<dyn link::Providers>>,
+    /// Provider setup, for `:setup`. `None` when the host cannot.
+    pub setup: Option<Arc<dyn link::Setup>>,
+    /// What to say once the conversation is open.
+    pub greeting: Option<String>,
     /// The host's saved conversations, for Ctrl-S, `:sessions` and `:name`.
     /// `None` when it keeps none.
     pub sessions: Option<Arc<dyn link::Sessions>>,
@@ -1503,7 +1511,7 @@ impl Ui {
             turn_failed: None,
             conversation: view::Conversation::default(),
             picker: None,
-            message: None,
+            message: opts.greeting.clone(),
             progress: None,
             switch_ui: None,
             command_completion: None,
@@ -1975,6 +1983,7 @@ impl Ui {
                 Action::Pwd | Action::Cd(_) => self.directory_message(&action),
                 Action::Pick
                 | Action::Sessions
+                | Action::Setup
                 | Action::Mcps
                 | Action::Secrets
                 | Action::Skills
@@ -2677,6 +2686,44 @@ async fn sign_in(
     Ok(sign_in.outcome())
 }
 
+/// Set up a provider before there is a conversation, on a screen of its own.
+/// `None` when the human left it, or `exit` asked the terminal to end.
+pub async fn set_up(
+    mut setup: setup::Setup,
+    mut exit: Option<tokio::sync::watch::Receiver<Option<ExitRequest>>>,
+) -> Result<Option<setup::Done>> {
+    use overlays::{Overlay as _, Step};
+    enable_raw_mode()?;
+    let _raw = RawGuard;
+    let _bracketed = Bracketed::enable()?;
+    crossterm::execute!(std::io::stdout(), EnterAlternateScreen)?;
+    let mut panel = TerminalProviderPanel::on(AltScreen)?;
+    let mut keys = Keys::start();
+    loop {
+        panel.draw(|frame| setup.draw(frame))?;
+        if setup.asks() && !keys.drain() {
+            return Ok(None);
+        }
+        let step = tokio::select! {
+            step = setup.changed() => step,
+            _ = next_exit(&mut exit) => return Ok(None),
+            event = keys.read_event() => match event {
+                Some(Ok(event)) => setup.event(event),
+                Some(Err(_)) | None => return Ok(None),
+            },
+        };
+        match step {
+            Step::Stay => {}
+            Step::Copy(url) => {
+                if panel.copy_url(&url).is_err() {
+                    setup.not_copied();
+                }
+            }
+            _ => return Ok(setup.done()),
+        }
+    }
+}
+
 /// What the picker offers for provider `name`, as `entry` (its listing, when
 /// the host has it) and the host's catalog say.
 async fn load_catalog(
@@ -2746,6 +2793,7 @@ pub(crate) const COLON_COMMANDS: &[&str] = &[
     "redraw",
     "secrets",
     "sessions",
+    "setup",
     "skills",
     "diagnostics",
     "outputs",
@@ -2774,6 +2822,8 @@ enum Action {
     Pick,
     /// Open the session resume picker.
     Sessions,
+    /// Set up a provider and select it.
+    Setup,
     Fork,
     Name(Option<String>),
     /// Let the current model name the session; queued like compaction.
@@ -3557,6 +3607,58 @@ impl Ui {
         self.refit_with_keys(screen, keys).await
     }
 
+    async fn show_setup(&mut self, screen: &mut dyn Screen, keys: &mut Keys) -> Result<()> {
+        self.show_setup_with(screen, keys, TerminalProviderPanel::open)
+            .await
+    }
+
+    async fn show_setup_with<P: ProviderPanel>(
+        &mut self,
+        screen: &mut dyn Screen,
+        keys: &mut Keys,
+        open: impl FnOnce(&mut dyn Screen) -> Result<P>,
+    ) -> Result<()> {
+        use overlays::{Overlay as _, Step};
+        let (Some(host), Some(providers)) = (self.opts.setup.clone(), self.opts.providers.clone())
+        else {
+            self.message = Some("this host sets up no providers".into());
+            return Ok(());
+        };
+        let mut setup = setup::Setup::open(host, providers, None).selecting(self.inbox.clone());
+        {
+            let width = screen.width().max(1);
+            let mut panel = open(screen)?;
+            loop {
+                panel.draw(|frame| setup.draw(frame))?;
+                if setup.asks() && !keys.drain() {
+                    break;
+                }
+                let step = tokio::select! {
+                    step = setup.changed() => step,
+                    wake = self.panel_wake(keys, width) => match wake? {
+                        PanelWake::Terminal(Some(Ok(event))) => setup.event(event),
+                        PanelWake::Terminal(Some(Err(_)) | None) => break,
+                        PanelWake::Turn => continue,
+                    },
+                };
+                match step {
+                    Step::Stay => {}
+                    Step::Copy(url) => {
+                        if panel.copy_url(&url).is_err() {
+                            setup.not_copied();
+                        }
+                    }
+                    Step::Said(line) => {
+                        self.message = Some(line);
+                        break;
+                    }
+                    _ => break,
+                }
+            }
+        }
+        self.refit_with_keys(screen, keys).await
+    }
+
     async fn show_secret_requests(
         &mut self,
         screen: &mut dyn Screen,
@@ -4177,6 +4279,7 @@ impl Ui {
         match action {
             Action::Pick => self.pick(screen, keys).await,
             Action::Sessions => self.pick_session(screen, keys).await,
+            Action::Setup => self.show_setup(screen, keys).await,
             Action::Mcps => self.show_mcps(screen, keys).await,
             Action::Secrets => self.show_secrets(screen, keys).await,
             Action::Agents => self.show_agents(screen, keys).await,
@@ -4205,6 +4308,7 @@ impl Ui {
             ("mcp" | "mcps", None | Some("")) => Action::Mcps,
             ("secrets", None | Some("")) => Action::Secrets,
             ("sessions", None | Some("")) => Action::Sessions,
+            ("setup", None | Some("")) => Action::Setup,
             ("fork", None | Some("")) => Action::Fork,
             ("skills", None | Some("")) => Action::Skills,
             ("effort", None | Some("")) => Action::Effort(None),
@@ -6300,6 +6404,8 @@ mod tests {
                 browser_profile: None,
                 browser: None,
                 providers: None,
+                setup: None,
+                greeting: None,
                 sessions: None,
                 save_selection: None,
                 show_reasoning,
