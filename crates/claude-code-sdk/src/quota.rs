@@ -54,6 +54,22 @@ struct Source {
 }
 
 impl crate::ClaudeCodeSdk {
+    /// Ask the installed CLI, not a credential file. Never fetch plan usage
+    /// or expose the account details to setup.
+    pub(crate) async fn check_login(&self) -> anyhow::Result<()> {
+        let source = Source {
+            launcher: self.launcher(),
+            claude: self.claude.clone(),
+        };
+        match source.identity().await {
+            Ok(_) => Ok(()),
+            Err(error) if error.kind == QuotaErrorKind::AuthenticationRequired => {
+                anyhow::bail!("Claude Code is signed out")
+            }
+            Err(_) => anyhow::bail!("Could not check Claude Code sign-in"),
+        }
+    }
+
     pub(crate) async fn plan_quota(&self, refresh: QuotaRefresh) -> QuotaReport {
         let source = Source {
             launcher: self.launcher(),
@@ -154,7 +170,7 @@ impl Source {
 }
 
 /// The bridge's resolution: an absolute `BRUH_CLAUDE_PATH`, else PATH.
-fn installed_claude() -> Option<PathBuf> {
+pub(crate) fn installed_claude() -> Option<PathBuf> {
     match std::env::var_os("BRUH_CLAUDE_PATH") {
         Some(path) => Some(PathBuf::from(path)).filter(|path| path.is_absolute()),
         None => Some(PathBuf::from("claude")),

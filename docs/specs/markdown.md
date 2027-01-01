@@ -762,7 +762,9 @@ locally and loaded only when needed, with no CDN or render-time network requests
 
 ## Diagnostics
 
-Ctrl-W or `:diagnostics` opens a read-only, alternate-screen diagnostics panel.
+Ctrl-W or `:diagnostics` opens a read-only, alternate-screen diagnostics panel
+(full screen: a card, and Ctrl-W only in an empty composer, where it has no word
+to delete; what follows holds for both).
 Runtime notices, retry failures, request repairs, turn/action errors and frontend
 configuration/save diagnostics go here, not into chat scrollback. Core notices
 retain their source and are informational; retries and repairs are warnings,

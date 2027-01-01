@@ -108,6 +108,8 @@ pub enum Selected {
     Done,
     /// What to say on the line under the status bar.
     Said(String),
+    /// A rejected switch; keep the full reason in diagnostics.
+    Failed(String),
 }
 
 /// The host's model providers, in the protocol's terms: what Ctrl-P's picker

@@ -1,4 +1,7 @@
-//! The system calls that differ between Linux and macOS.
+//! The system calls shared by Linux and macOS and those that differ.
+
+mod unix;
+pub(crate) use unix::executable;
 
 #[cfg(target_os = "linux")]
 mod linux;

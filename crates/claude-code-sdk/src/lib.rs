@@ -31,6 +31,8 @@ use tokio::task::JoinHandle;
 use native::{Checkpoint, Fingerprint, Record};
 use process::Actor;
 
+pub use installation::{Requirement, requirements};
+
 pub const NAME: &str = "claude-code-sdk";
 
 /// Per-instance native CLI configuration. An explicit directory selects the
@@ -829,7 +831,7 @@ impl Provider for ClaudeCodeSdk {
     }
 
     fn ready(&self) -> Result<()> {
-        installation::bridge_path().map(|_| ())
+        installation::ready()
     }
 
     async fn quota(&self, refresh: QuotaRefresh) -> QuotaReport {

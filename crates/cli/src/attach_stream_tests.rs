@@ -344,7 +344,7 @@ impl BruhService for Controlled {
         _: RequestContext,
         _: ServiceRequest<'_, pb::SwitchSessionRequest>,
     ) -> ServiceResult<pb::SwitchSessionResponse> {
-        Err(ConnectError::unimplemented("switch_session"))
+        Err(ConnectError::unimplemented("switch_session\nnot available"))
     }
     async fn list_browser_profiles(
         &self,

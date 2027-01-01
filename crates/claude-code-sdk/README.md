@@ -43,8 +43,24 @@ PATH entries retain the launching process's directory, not the private actor's. 
 Code's own updater supplies newer executables without a bruh rebuild or provider
 setup; bruh never invokes an updater or changes that installation. Existing
 changed installations are refused, not overwritten. A source checkout is not
-needed by an installed bruh binary. Readiness checks local installation, not
-account entitlement. No production bruh installation is implied by setup.
+needed by an installed bruh binary. Rerun setup after a bruh update that
+changes the embedded bridge.
+
+### Setup checks
+
+`ready()` checks Linux, the local bridge installation, and whether `node` and
+`claude` are executable. It never starts a program or checks an account.
+
+When the user chooses the provider, `requirements(settings, false)` returns
+one line per prerequisite. On Linux it checks Claude Code and Node versions,
+looks for npm if the pinned bridge is missing, checks the bridge, and asks
+`claude auth status --json` about the selected login. It uses the same account
+and route as the quota check below. It returns no account details. Signing in
+is still up to the user. On other platforms it stops at the Linux requirement.
+
+Only after the user confirms the download may the caller pass `true`. If the
+bridge is the first missing requirement, that runs the same pinned install as
+the CLI setup command above. Neither call prints or makes an inference request.
 
 ## Per-instance settings
 
