@@ -156,6 +156,10 @@ pub trait Providers: Send + Sync {
 /// First-run provider setup (`GetProviderSetup`, `SaveProviderSetup`).
 pub trait Setup: Send + Sync {
     fn list(&self) -> BoxFuture<'static, Result<pb::GetProviderSetupResponse>>;
+    fn prepare(
+        &self,
+        request: pb::PrepareProviderSetupRequest,
+    ) -> BoxStream<'static, Result<pb::PrepareProviderSetupResponse>>;
     /// Dropping it before the host saved leaves everything as it was.
     fn save(
         &self,

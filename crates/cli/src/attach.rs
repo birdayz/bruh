@@ -350,6 +350,9 @@ async fn run_on(
             Ok(opened) => break opened,
             Err(error) => error,
         };
+        if greeting.is_some() {
+            return Err(error);
+        }
         let not_ready = error.downcast::<NotReady>()?;
         let exit = match &host {
             Host::Daemon(_) => None,
@@ -3720,6 +3723,29 @@ impl bruh_tui::link::Setup for Link {
                 .await
                 .map(|response| response.into_owned())
         })
+    }
+
+    fn prepare(
+        &self,
+        request: pb::PrepareProviderSetupRequest,
+    ) -> BoxStream<'static, Result<pb::PrepareProviderSetupResponse>> {
+        use futures_util::StreamExt as _;
+        let client = self.client.clone();
+        let opened = self.later(async move { client.prepare_provider_setup(request).await });
+        futures_util::stream::once(opened)
+            .flat_map(|opened| match opened {
+                Ok(stream) => futures_util::stream::unfold(Some(stream), |stream| async move {
+                    let mut stream = stream?;
+                    match stream.message().await {
+                        Ok(Some(frame)) => Some((Ok(frame.to_owned_message()), Some(stream))),
+                        Ok(None) => None,
+                        Err(error) => Some((Err(rpc_err(error)), None)),
+                    }
+                })
+                .boxed(),
+                Err(error) => futures_util::stream::once(async move { Err(error) }).boxed(),
+            })
+            .boxed()
     }
 
     fn save(

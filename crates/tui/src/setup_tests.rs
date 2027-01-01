@@ -13,12 +13,38 @@ struct Host {
     offer: pb::GetProviderSetupResponse,
     answers: Mutex<VecDeque<Saved>>,
     saves: Mutex<Vec<pb::SaveProviderSetupRequest>>,
+    preparations: Mutex<Vec<bool>>,
 }
 
 impl link::Setup for Host {
     fn list(&self) -> BoxFuture<'static, Result<pb::GetProviderSetupResponse>> {
         let offer = self.offer.clone();
         Box::pin(async move { Ok(offer) })
+    }
+    fn prepare(
+        &self,
+        request: pb::PrepareProviderSetupRequest,
+    ) -> BoxStream<'static, Result<pb::PrepareProviderSetupResponse>> {
+        let mut calls = self.preparations.lock().unwrap();
+        calls.push(request.install);
+        let line = pb::SetupRequirement {
+            text: "Local tool".into(),
+            action: "Download from npm".into(),
+            installable: true,
+            met: calls.len() == 3,
+            error: if calls.len() == 2 {
+                "Download failed".into()
+            } else {
+                String::new()
+            },
+            ..Default::default()
+        };
+        Box::pin(futures_util::stream::iter([Ok(
+            pb::PrepareProviderSetupResponse {
+                requirements: vec![line],
+                ..Default::default()
+            },
+        )]))
     }
     fn save(
         &self,
@@ -66,7 +92,7 @@ fn host(answers: Vec<Saved>) -> Arc<Host> {
     let found = pb::SetupProvider {
         ready: true,
         found: "key in GEMINI_API_KEY".into(),
-        ..keyed("gemini", "Gemini API", "Works on this machine", "")
+        ..keyed("gemini", "Gemini API", "Ready", "")
     };
     let server = pb::SetupProvider {
         address: Some("http://127.0.0.1:11434/v1".into()),
@@ -149,7 +175,7 @@ async fn one_screen_groups_providers_and_one_enter_takes_what_was_found() {
     let mut setup = open(&host, None).await;
     let shown = drawn(&mut setup, 80, 24);
     let places: Vec<_> = [
-        "Works on this machine",
+        "Ready",
         "› Gemini API",
         "key in GEMINI_API_KEY",
         "Coding subscription",
@@ -267,6 +293,31 @@ async fn a_server_gets_an_address_and_only_its_own_key() {
         (saves[0].model.as_str(), saves[1].model.as_str()),
         ("", "qwen-big")
     );
+}
+
+#[tokio::test]
+async fn requirements_need_confirmation_then_retry_and_continue_automatically() {
+    let mut host = host(vec![saved("m")]);
+    Arc::get_mut(&mut host)
+        .unwrap()
+        .offer
+        .providers
+        .last_mut()
+        .unwrap()
+        .requirements = true;
+    let mut setup = open(&host, Some("plugin")).await;
+    assert_eq!(setup.changed().await, Step::Stay);
+    assert!(drawn(&mut setup, 80, 24).contains("Download from npm"));
+    assert_eq!(*host.preparations.lock().unwrap(), [false]);
+    assert!(setup.asks());
+    press(&mut setup, KeyCode::Enter);
+    assert_eq!(setup.changed().await, Step::Stay);
+    assert!(drawn(&mut setup, 40, 16).contains("Download failed"));
+    assert!(setup.asks());
+    press(&mut setup, KeyCode::Enter);
+    assert_eq!(setup.changed().await, Step::Stay);
+    assert!(matches!(setup.changed().await, Step::Said(_)));
+    assert_eq!(*host.preparations.lock().unwrap(), [false, true, true]);
 }
 
 #[tokio::test]

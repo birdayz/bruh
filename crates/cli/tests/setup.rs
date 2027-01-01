@@ -90,10 +90,14 @@ fn a_new_user_enters_a_key_and_gets_an_answer_in_both_terminals() {
         let mut pty = start(home.path(), &env, args);
         shows(&mut pty, "Set up a provider");
         shows(&mut pty, "Coding subscription");
-        while !pty.vt.screen().contains("› DeepSeek") {
+        for _ in 0..15 {
+            if pty.vt.screen().contains("› DeepSeek") {
+                break;
+            }
             pty.send(key::DOWN);
             pty.pump_for(Duration::from_millis(50));
         }
+        shows(&mut pty, "› DeepSeek");
         pty.send(key::ENTER);
         shows(&mut pty, "Stored in ~/.bruh/credentials.json");
         pty.send(&key::paste(BAD));
@@ -151,9 +155,9 @@ fn one_enter_starts_on_a_local_server_and_setup_opens_again() {
     shows(&mut pty, "Hello from the fixture.");
     pty.type_text(":setup");
     pty.send(key::ENTER);
-    shows(&mut pty, "Works on this machine");
+    shows(&mut pty, "Ready");
     pty.send(key::ESC);
-    pty.until_volatile_within(WAIT, |vt| !vt.screen().contains("Works on this machine"));
+    pty.until_volatile_within(WAIT, |vt| !vt.screen().contains("Ready"));
     pty.send(key::CTRL_D);
     assert!(pty.wait_for_exit(WAIT).success());
 }

@@ -364,6 +364,10 @@ impl SignIn {
         }
     }
 
+    pub(crate) fn finished(&self) -> bool {
+        self.outcome.is_some()
+    }
+
     /// How it ended; `None` when the human cancelled.
     pub fn outcome(self) -> Option<anyhow::Result<()>> {
         self.outcome

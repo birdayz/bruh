@@ -6,8 +6,8 @@ owns the flow; the inline terminal, the full-screen terminal and the browser onl
 draw it.
 
 Status: the host's side is **implemented**: the list, the check, what is written
-and the [protocol](#protocol), including requirements. The frontends
-are **intended**, except where a sentence says it describes what
+and the [protocol](#protocol), including requirements. The terminals are
+**implemented** and the browser is **intended**, except where a sentence says it describes what
 exists today. [Later](#later) is not part of the first version.
 
 ## When it opens
@@ -273,8 +273,7 @@ Tailscale, the key field warns that the key crosses the network unencrypted.
 
 ## Without a terminal
 
-**implemented**, except that the message does not offer `bruh` in a terminal yet
-and the servers do not say that none is set up.
+**implemented**.
 
 One-shot and `--plain` runs, `bruh review`, and anything whose standard input or
 output is not a terminal never prompt. They fail as today, before any request,

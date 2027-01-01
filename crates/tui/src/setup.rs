@@ -11,6 +11,7 @@ use bruh_core::provider::ProviderId;
 use bruh_proto::pb;
 use crossterm::event::{Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 use futures_util::future::BoxFuture;
+use futures_util::{StreamExt, stream::BoxStream};
 use pb::__buffa::oneof::save_provider_setup_response::Result as Saved;
 use ratatui::Frame;
 use ratatui::layout::Rect;
@@ -55,6 +56,7 @@ enum View {
     List,
     Connect(Form),
     SignIn(Box<SignIn>),
+    Requirements(Vec<pb::SetupRequirement>),
     Models(Models),
 }
 
@@ -82,6 +84,11 @@ impl Models {
 }
 
 enum Work {
+    Prepare {
+        stream: BoxStream<'static, Result<pb::PrepareProviderSetupResponse>>,
+        progress: String,
+        since: Instant,
+    },
     List(BoxFuture<'static, Result<pb::GetProviderSetupResponse>>),
     Save(
         Instant,
@@ -177,7 +184,10 @@ impl Setup {
     fn choose(&mut self) {
         self.problem = None;
         let Some(row) = self.row() else { return };
-        if row.ready {
+        if row.requirements {
+            self.view = View::Requirements(Vec::new());
+            self.prepare(false);
+        } else if row.ready {
             self.save(false);
         } else if row.takes_key || row.address.is_some() {
             self.view = View::Connect(self.form());
@@ -187,6 +197,38 @@ impl Setup {
             self.view = View::SignIn(Box::new(sign_in));
         } else {
             self.view = View::Connect(Form::default());
+        }
+    }
+
+    fn prepare(&mut self, install: bool) {
+        let Some(row) = self.row() else { return };
+        let stream = self.host.prepare(pb::PrepareProviderSetupRequest {
+            provider: row.id.clone(),
+            install,
+            ..Default::default()
+        });
+        self.problem = None;
+        self.work = Some(Work::Prepare {
+            stream,
+            progress: "Checking requirements…".into(),
+            since: Instant::now(),
+        });
+    }
+
+    fn prepared(&mut self, result: Option<Result<pb::PrepareProviderSetupResponse>>) {
+        self.work = None;
+        self.asks = true;
+        match result {
+            Some(Ok(response)) if !response.requirements.is_empty() => {
+                if response.requirements.iter().all(|line| line.met) {
+                    self.view = View::List;
+                    self.save(false);
+                } else {
+                    self.view = View::Requirements(response.requirements);
+                }
+            }
+            Some(Err(error)) => self.problem = Some(format!("{error:#}")),
+            _ => self.problem = Some("The host returned no checklist".into()),
         }
     }
 
@@ -393,6 +435,15 @@ impl Setup {
     /// The line below what was asked: what is going on, or what went wrong.
     fn status(&self) -> Vec<Line<'static>> {
         match (&self.work, &self.problem) {
+            (
+                Some(Work::Prepare {
+                    progress, since, ..
+                }),
+                _,
+            ) => vec![Line::styled(
+                format!("{progress} {}s", since.elapsed().as_secs()),
+                panel::muted(),
+            )],
             (Some(Work::List(_)), _) => {
                 vec![Line::styled("Looking for providers…", panel::muted())]
             }
@@ -466,29 +517,40 @@ impl Setup {
             return Vec::new();
         };
         let mut lines = Vec::new();
-        let field = |name: &str, value: String, here: bool| {
+        let field = |name: &str, input: &Input, here: bool, masked: bool| {
             let mark = if here { "> " } else { "  " };
             let style = if here { panel::title() } else { panel::muted() };
+            let (left, right) = input.text().split_at(input.cursor());
+            let show = |s: &str| {
+                if masked {
+                    "•".repeat(s.chars().count())
+                } else {
+                    view::display_input(s)
+                }
+            };
             let cursor = if here { "▏" } else { "" };
             Line::from(vec![
                 Span::styled(format!("{name:<9}{mark}"), style),
-                Span::raw(format!("{value}{cursor}")),
+                Span::raw(format!("{}{cursor}{}", show(left), show(right))),
             ])
         };
         let note = |text: String| Line::styled(format!("{:11}{text}", ""), panel::muted());
         if row.address.is_some() {
-            lines.push(field(
-                "Address",
-                form.address.text().into(),
-                form.on_address,
-            ));
+            lines.push(field("Address", &form.address, form.on_address, false));
             lines.push(note(format!("Saved in {}", self.offer.config_path)));
             lines.push(Line::raw(""));
         }
         if row.takes_key {
-            let masked = "•".repeat(form.key.text().chars().count());
-            lines.push(field("API key", masked, !form.on_address));
-            if !row.key_found.is_empty() {
+            lines.push(field("API key", &form.key, !form.on_address, true));
+            if row
+                .address
+                .as_deref()
+                .is_some_and(|used| used != form.address.text().trim())
+            {
+                lines.push(note(
+                    "Empty drops the stored key. An environment key still applies.".into(),
+                ));
+            } else if !row.key_found.is_empty() {
                 lines.push(note(format!("Empty uses the {}", row.key_found)));
             } else if row.address.is_some() {
                 lines.push(note("Only if the server wants one".into()));
@@ -546,7 +608,7 @@ impl Overlay for Setup {
             return sign_in.draw(frame);
         }
         let label = self.row().map(|row| row.label.clone()).unwrap_or_default();
-        let busy = matches!(self.work, Some(Work::Save(..)));
+        let busy = matches!(self.work, Some(Work::Save(..) | Work::Prepare { .. }));
         let hints = match &self.view {
             _ if busy => vec![("Esc", "cancel")],
             View::List | View::SignIn(_) => {
@@ -561,6 +623,16 @@ impl Overlay for Setup {
                 };
                 hints.push(("Esc", leave));
                 hints
+            }
+            View::Requirements(lines) => {
+                let install = lines
+                    .iter()
+                    .find(|line| !line.met)
+                    .is_some_and(|line| line.installable);
+                vec![
+                    ("Enter", if install { "install" } else { "check again" }),
+                    ("Esc", "back"),
+                ]
             }
             View::Models(_) => vec![("type", "filter"), ("Enter", "use"), ("Esc", "back")],
             View::Connect(_) if !self.editable() => {
@@ -584,6 +656,7 @@ impl Overlay for Setup {
         let (title, subtitle) = match &self.view {
             View::List | View::SignIn(_) => ("Set up a provider".to_string(), ""),
             View::Connect(_) => (label, "Set up a provider"),
+            View::Requirements(_) => (label, "Requirements"),
             View::Models(_) => (label, "Choose a model"),
         };
         let area = panel::shell(frame, title, subtitle, panel::hints(&hints));
@@ -598,6 +671,24 @@ impl Overlay for Setup {
             View::List => {
                 let (lines, at) = self.rows(width);
                 scrolled(frame, top, lines, at);
+            }
+            View::Requirements(requirements) => {
+                let mut lines = Vec::new();
+                for item in requirements {
+                    let mark = if item.met { "✓" } else { "✗" };
+                    lines.push(Line::raw(format!("{mark} {}", item.text)));
+                    if !item.met {
+                        if !item.error.is_empty() {
+                            lines.push(Line::styled(
+                                item.error.clone(),
+                                Style::default().fg(view::ERROR),
+                            ));
+                        }
+                        lines.push(Line::styled(item.action.clone(), panel::title()));
+                        break;
+                    }
+                }
+                frame.render_widget(Paragraph::new(lines).wrap(Wrap { trim: false }), top);
             }
             View::Connect(form) => {
                 let lines = self.connect(form);
@@ -639,16 +730,33 @@ impl Overlay for Setup {
         if control && key.code == KeyCode::Char('c') {
             return Step::Close;
         }
-        if matches!(self.work, Some(Work::Save(..))) {
+        if matches!(self.work, Some(Work::Save(..) | Work::Prepare { .. })) {
             // Dropping the call cancels it; nothing is saved before its end.
             if key.code == KeyCode::Esc {
                 self.work = None;
             }
             return Step::Stay;
         }
-        match self.view {
+        match &self.view {
             View::List => self.list_key(key),
             View::Connect(_) => self.connect_key(key),
+            View::Requirements(lines) => {
+                match key.code {
+                    KeyCode::Esc => {
+                        self.view = View::List;
+                        self.problem = None;
+                    }
+                    KeyCode::Enter => {
+                        let install = lines
+                            .iter()
+                            .find(|line| !line.met)
+                            .is_some_and(|line| line.installable);
+                        self.prepare(install);
+                    }
+                    _ => {}
+                }
+                Step::Stay
+            }
             View::Models(_) => self.models_key(key),
             View::SignIn(_) => Step::Stay,
         }
@@ -687,6 +795,9 @@ impl Overlay for Setup {
         Box::pin(async move {
             if let View::SignIn(sign_in) = &mut self.view {
                 let step = sign_in.changed().await;
+                if sign_in.finished() {
+                    return self.signed_in(Step::Said(String::new()));
+                }
                 return self.signed_in(step);
             }
             match &mut self.work {
@@ -697,6 +808,22 @@ impl Overlay for Setup {
                     match listed {
                         Ok(offer) => self.listed(offer),
                         Err(error) => self.problem = Some(format!("{error:#}")),
+                    }
+                    Step::Stay
+                }
+                Some(Work::Prepare {
+                    stream, progress, ..
+                }) => {
+                    let next = tokio::select! {
+                        result = stream.next() => result,
+                        () = tokio::time::sleep(Duration::from_secs(1)) => return Step::Stay,
+                    };
+                    if let Some(Ok(update)) = &next
+                        && !update.progress.is_empty()
+                    {
+                        *progress = update.progress.clone();
+                    } else {
+                        self.prepared(next);
                     }
                     Step::Stay
                 }
