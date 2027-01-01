@@ -565,6 +565,65 @@ async fn task_handle_reconstructs_real_bash_work_across_scripts() {
 }
 
 #[tokio::test]
+async fn a_script_polling_ready_ends_when_another_script_collects_the_result() {
+    let dir = tempfile::tempdir().unwrap();
+    let cwd = dir.path().canonicalize().unwrap();
+    let registry = tools::builtin();
+    let script = Arc::new(TypeScriptTool::default());
+    registry
+        .register(script.clone(), script.definition())
+        .unwrap();
+    let launch = r#"
+        const job = await bash.start('while [ ! -f release ]; do sleep 0.02; done; printf hi');
+        await write('job-id', job.id);
+        return 'launched';
+    "#;
+    // The result is collected between this script's first and second look.
+    let poll = r#"
+        const job = tasks.get(await read.text('job-id'));
+        let status = await job.status();
+        if (status.ready) throw new Error('expected pending Bash job');
+        await write('polled', 'yes');
+        while (!fs.existsSync('taken')) await sleep(20);
+        while (!status.ready) {
+            status = await job.status();
+            await sleep(20);
+        }
+        return [status.state, status.ready, status.collected, (await job.result()).stdout].join();
+    "#;
+    let collect = r#"
+        while (!fs.existsSync('polled')) await sleep(20);
+        await write('release', 'go');
+        await tasks.get(await read.text('job-id')).result();
+        await write('taken', 'yes');
+        const poller = (await tasks.list()).find(t => t.tool === 'script');
+        return await poller.collect({waitMs: 5000});
+    "#;
+    let args = |source, background| {
+        json!({"source":source,"background":background,"timeout_ms":15000}).to_string()
+    };
+    let spec: Script = serde_json::from_value(json!({"steps":[
+        {"calls":[{"id":"launch", "name":"script", "args":args(launch, false)}]},
+        {"calls":[{"id":"poll", "name":"script", "args":args(poll, true)}]},
+        {"calls":[{"id":"collect", "name":"script", "args":args(collect, false)}]},
+        {"text":"done"}
+    ]}))
+    .unwrap();
+    let mut agent = Agent::new(Arc::new(Mock::new(spec)), registry, ToolCtx { cwd });
+    let (tx, _rx) = bruh_core::event::channel();
+    agent
+        .run("Poll a task that another script collects.", &tx)
+        .await
+        .unwrap();
+    agent.tasks().shutdown(bruh_core::process::GRACE).await;
+    let collected = agent.items().iter().find_map(|item| match item {
+        Item::ToolResult { id, output, .. } if id == "collect" => Some(output.as_str()),
+        _ => None,
+    });
+    assert_eq!(collected, Some("finished,true,true,hi"));
+}
+
+#[tokio::test]
 async fn background_script_reports_only_its_single_live_awaited_shell() {
     let dir = tempfile::tempdir().unwrap();
     let cwd = dir.path().canonicalize().unwrap();

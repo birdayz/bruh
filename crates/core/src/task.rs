@@ -152,7 +152,7 @@ impl Task {
             "id": self.public_id,
             "tool": self.tool,
             "state": self.state.to_string(),
-            "ready": self.result.is_some(),
+            "ready": finished,
             "collected": finished && self.state != State::Cancelled && self.result.is_none(),
             "elapsed_ms": elapsed_ms,
             "args": args,
@@ -2619,6 +2619,57 @@ mod tests {
         assert_eq!((listed[1].state, listed[1].ready), (State::Finished, false));
         drop(tasks);
         assert!(activity.listing().is_empty());
+    }
+
+    #[tokio::test]
+    async fn status_stays_ready_once_a_task_has_ended() {
+        let tasks = Tasks::new();
+        let flags = |id| {
+            let status = tasks.inspect(id).unwrap();
+            (
+                status["state"].as_str().unwrap().to_owned(),
+                status["ready"].as_bool().unwrap(),
+                status["collected"].as_bool().unwrap(),
+            )
+        };
+        let finished = tasks.spawn("bash", "{}", async { Done::ok("built") });
+        let failed = tasks.spawn("bash", "{}", async { Done::err("broken") });
+        let cancelled = tasks.spawn("bash", "{}", std::future::pending());
+        let lost = tasks.restore_lost(
+            &crate::durable::OpenTask {
+                task: crate::durable::StartedTask {
+                    id: format!("{}:9", uuid::Uuid::new_v4()),
+                    tool: "bash".into(),
+                    args: "{}".into(),
+                    call: None,
+                    nested_job: None,
+                    journal: String::new(),
+                },
+                notified: false,
+            },
+            crate::process::Journal::default(),
+        );
+        state_is(&tasks, finished, State::Finished).await;
+        state_is(&tasks, failed, State::Failed).await;
+        state_is(&tasks, cancelled, State::Running).await;
+        assert_eq!(flags(cancelled), ("running".into(), false, false));
+        tasks.cancel(cancelled);
+        let mut wrong = Vec::new();
+        for (id, state, has_result) in [
+            (finished, "finished", true),
+            (failed, "failed", true),
+            (lost, "failed", true),
+            (cancelled, "cancelled", false),
+        ] {
+            for collected in [false, has_result] {
+                let (seen, expected) = (flags(id), (state.to_owned(), true, collected));
+                if seen != expected {
+                    wrong.push(format!("{seen:?}, not {expected:?}"));
+                }
+                tasks.wait_result(id).await;
+            }
+        }
+        assert!(wrong.is_empty(), "{wrong:#?}");
     }
 
     #[tokio::test]

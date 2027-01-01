@@ -539,7 +539,9 @@ ergonomic script-native bindings (also installed as non-shadowing globals):
 - **`tasks`**: script-native background task management backed by structured
   `TasksTool` values. `tasks.list()` returns `TaskHandle[]`; `tasks.status(idOrHandle)`
   inspects `{id, tool, state, ready, collected, elapsed_ms, args}` without
-  consuming the result. `tasks.collect(idOrHandle, {now?, waitMs?})` (alias
+  consuming the result. `ready` is true once the task has ended, whether it
+  finished, failed or was cancelled, and stays true after its result was
+  collected; `collected` says whether it was. `tasks.collect(idOrHandle, {now?, waitMs?})` (alias
   `tasks.wait`, also on handles) waits for and returns the original tool's value
   or throws its failure. If it is not ready by `waitMs`, or immediately with
   `now: true`, it returns `{id, state, ready: false}` without changing the task
