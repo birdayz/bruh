@@ -11,6 +11,18 @@ use serde_json::json;
 
 const WAIT: Duration = Duration::from_secs(60);
 
+#[test]
+fn dumb_terminal_stays_inline_even_when_fullscreen_is_requested() {
+    let mut pty = Session::new(&says("ok"))
+        .term("dumb")
+        .config("tui:\n  renderer: fullscreen\n")
+        .start_fullscreen_unready();
+    pty.until_within(WAIT, |vt| vt.prompt().is_some());
+    assert!(!pty.written().contains("\x1b[?1049h"));
+    pty.send(key::CTRL_D);
+    assert!(pty.wait_for_exit(WAIT).success());
+}
+
 /// A conversation whose script asks for the vault once `ask-now` exists.
 fn asks_to_unlock() -> Session {
     let source = r#"

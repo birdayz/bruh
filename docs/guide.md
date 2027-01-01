@@ -105,8 +105,10 @@ cargo build --release
 ### Full-screen terminal
 
 Run `bruh --fullscreen` for a scrollable transcript in the alternate screen.
-The usual inline terminal remains the default. The flag also works with
-`--attach` and `--resume`; it does not change one-shot or plain output.
+Inline is the default. To use full screen every time, set `tui.renderer` to
+`fullscreen` in `~/.bruh/config.yaml`. Run `bruh --inline` to switch back for
+one session. Both flags work with `--attach` and `--resume`; neither changes
+one-shot or plain output. With `TERM=dumb` bruh always stays inline.
 
 Press **Ctrl-G** or type `:panel` to show the session's live progress beside
 the conversation. Scroll it with Alt-↑/↓ or the wheel over the panel. In a
@@ -376,14 +378,16 @@ even while a response is streaming.
 
 ```yaml
 tui:
+  renderer: inline              # inline (default) | fullscreen
   scrollback-items: 30          # 0 rewrites everything
   resize-scrollback: preserve   # default: rebuild; keeps earlier terminal history
-  theme: auto                   # --fullscreen only: auto | dark | light
-  colors: auto                  # --fullscreen only: auto | truecolor | 256 | 16 | none
+  theme: auto                   # full screen only: auto | dark | light
+  colors: auto                  # full screen only: auto | truecolor | 256 | 16 | none
 ```
 
 `preserve` only refits the live prompt; older transcript rows retain their original
-wrapping. Both settings reload live, and Ctrl-L remains available in either mode.
+wrapping. The terminal reads these settings at startup. Ctrl-L remains available
+in either mode.
 
 ## Code review
 
