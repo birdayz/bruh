@@ -197,6 +197,6 @@ it("can choose a model after sign-in without signing in twice", async () => {
 it("warns where others could read a key along the way", () => {
   const at = (url: string) => unencrypted(new URL(url) as unknown as Location);
   for (const url of ["http://192.168.1.5:7777", "http://box:7777", "http://100.20.0.1", "http://127.example.com", "http://100.65.example.com"]) expect(at(url)).toBe(true);
-  for (const url of ["https://box", "http://localhost:1", "http://127.0.0.1:1", "http://[::1]:1", "http://100.64.0.10:7777", "http://box.tail.ts.net"])
+  for (const url of ["https://box", "http://localhost:1", "http://127.0.0.1:1", "http://[::1]:1", "http://100.64.0.10:7777", "http://box.example.ts.net"])
     expect(at(url)).toBe(false);
 });
