@@ -282,10 +282,10 @@ const overlayOpen = () =>
 const composing = (e: KeyboardEvent) => e.isComposing || e.keyCode === 229;
 
 /** Only a fresh host can turn an unchosen refusal into setup (no error to show). */
-async function creationError(error: unknown, signal?: AbortSignal): Promise<string | undefined> {
+async function creationError(error: unknown, allowAutomatic: boolean, signal?: AbortSignal): Promise<string | undefined> {
   const detail = providerNotReady(error);
   if (!detail) return errorMessage(error);
-  if (!detail.chosen) {
+  if (allowAutomatic && !detail.chosen) {
     try {
       if ((await client.listProviders({}, { signal })).firstRun === true) return undefined;
     } catch { /* Keep the original refusal when the host cannot confirm first run. */ }
@@ -412,6 +412,8 @@ export default function App() {
   // When cwd is present, retry creation in that same directory after setup.
   const [setup, setSetup] = useState<{ cwd?: string } | null>(null);
   const [setupRevision, setSetupRevision] = useState(0);
+  // After a creation attempt, its own check supersedes Home’s first-run snapshot.
+  const [offerInlineSetup, setOfferInlineSetup] = useState(true);
   const [setupNotice, setSetupNotice] = useState<{ id: string; summary: string }>();
   const openSetup = useCallback(() => setSetup({}), []);
   useEffect(() => { if (auth !== "in") setSetup(null); }, [auth]);
@@ -853,7 +855,8 @@ export default function App() {
               rememberCreated(id);
             } catch (error) {
               if (signal.aborted) return;
-              failure = await creationError(error, signal);
+              setOfferInlineSetup(false);
+              failure = await creationError(error, true, signal);
               if (failure === undefined && !signal.aborted) setSetup({ cwd });
             }
             if (signal.aborted) return;
@@ -984,6 +987,7 @@ export default function App() {
   /** A new conversation in `cwd`; by default in the picked project. */
   const newChat = useCallback(async (cwd = picked.current ?? "", afterSetup?: string) => {
     if (uploadBusy.current) return;
+    setOfferInlineSetup(false);
     setCreating(true);
     try {
       const { id } = await client.createConversation({ cwd });
@@ -991,7 +995,7 @@ export default function App() {
       if (afterSetup) setSetupNotice({ id, summary: afterSetup });
       openChat(id);
     } catch (e) {
-      const failure = afterSetup ? errorMessage(e) : await creationError(e);
+      const failure = await creationError(e, afterSetup === undefined);
       if (authRef.current !== "in") return;
       if (failure === undefined) setSetup({ cwd });
       else notify(failure);
@@ -1001,6 +1005,7 @@ export default function App() {
   }, [openChat, notify]);
   function setupSaved(summary: string, cwd?: string) {
     setSetup(null);
+    setOfferInlineSetup(false);
     setSetupRevision((n) => n + 1);
     if (cwd !== undefined) void newChat(cwd, summary);
   }
@@ -2054,7 +2059,7 @@ export default function App() {
               onOpen={openChat}
               onSetUp={openSetup}
               setupRevision={setupRevision}
-              noConversations={hasList && !chats.length && !setup && !creating}
+              noConversations={hasList && !chats.length && !setup && offerInlineSetup}
               onFirstSetup={(summary) => setupSaved(summary, picked.current ?? "")}
               error={state.error}
               onDismissError={dismissError}

@@ -81,7 +81,7 @@ function Providers({ onSetUp, setupRevision, onFirstRun }: SetupProps) {
   const row = (p: Provider) => {
     const id: ProviderId = { type: p.id?.type ?? "", name: p.id?.name ?? "" };
     return p.available ? (
-      <ProviderRow key={providerKey(id)} id={id} provider={p} refresh={refresh} />
+      <ProviderRow key={`${setupRevision}:${providerKey(id)}`} id={id} provider={p} refresh={refresh} />
     ) : (
       <UnavailableRow key={providerKey(id)} id={id} provider={p}
         onSignIn={() => setProviderRevision((n) => n + 1)} />

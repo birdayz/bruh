@@ -115,7 +115,7 @@ export function HomePage({
               />
             </section>
           )}
-          <HomeStatus mcp={mcp} mcpSettings={mcpSettings} onSetUp={firstStart ? undefined : onSetUp}
+          <HomeStatus mcp={mcp} mcpSettings={mcpSettings} onSetUp={onSetUp}
             setupRevision={setupRevision} onFirstRun={setFirstRun} />
           <ProjectSchedules onOpen={onOpen} />
         </section>

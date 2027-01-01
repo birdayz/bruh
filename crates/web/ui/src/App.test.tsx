@@ -823,14 +823,14 @@ it("replaces projects only on first run and accepts a detected server only on co
   expect(container.textContent).toContain("Detected · m1");
 });
 
-it("reopens setup from Providers and saves without creating a conversation", async () => {
+it.each([false, true])("deliberate setup saves without creating a conversation (first run: %s)", async (firstRun) => {
   offerSetup();
   vi.mocked(client.listProviders).mockResolvedValue(create(ListProvidersResponseSchema, {
-    defaultProvider: { type: "missing", name: "default" }, firstRun: false,
+    defaultProvider: { type: "missing", name: "default" }, firstRun,
   }));
   await act(async () => root.render(<App />));
   await settle();
-  expect(container.textContent).toContain("Your projects");
+  expect(!!container.querySelector(".setup-first")).toBe(firstRun);
   await act(async () => button("Set up").click());
   const choose = document.querySelector<HTMLButtonElement>('[role="dialog"] .setup-provider')!;
   expect(document.activeElement).toBe(choose);
@@ -849,6 +849,7 @@ it("reopens setup from Providers and saves without creating a conversation", asy
   expect(JSON.stringify([localStorage, sessionStorage])).not.toContain("sentinel-key");
   expect(document.querySelector('[role="dialog"]')).toBeNull();
   expect(client.listProviders).toHaveBeenCalledTimes(2);
+  expect(container.textContent).toContain("Your projects");
   expect(live()).toEqual([]);
 });
 
@@ -912,14 +913,35 @@ it.each(["chosen", "unavailable", "other ready", "old host", "list failed"])(
   },
 );
 
+it.each(["denied", "failed"])("does not reuse Home's first-run permission after a %s recheck", async (result) => {
+  offerSetup();
+  vi.mocked(client.getProviderSetup).mockClear();
+  const list = vi.mocked(client.listProviders).mockResolvedValueOnce(create(ListProvidersResponseSchema, { firstRun: true }));
+  if (result === "denied") list.mockResolvedValueOnce(create(ListProvidersResponseSchema, { firstRun: false }));
+  else list.mockRejectedValueOnce(new Error("offline"));
+  const provider = { type: "missing", name: "default" };
+  vi.mocked(client.createConversation).mockRejectedValueOnce(
+    new ConnectError("No key", Code.FailedPrecondition, undefined, [
+      { desc: ProviderNotReadySchema, value: create(ProviderNotReadySchema, { provider }) },
+    ]),
+  );
+  await renderNew();
+  expect(client.getProviderSetup).toHaveBeenCalledTimes(1);
+  expect(container.textContent).toContain("Your projects");
+  expect(container.textContent).toContain("Providers → Set up");
+  expect(document.querySelector('[role="dialog"]')).toBeNull();
+});
+
 it("does not reopen setup if the first-run retry fails", async () => {
   offerSetup();
   const provider = { type: "missing", name: "default" };
   const failure = new ConnectError("No key", Code.FailedPrecondition, undefined, [
     { desc: ProviderNotReadySchema, value: create(ProviderNotReadySchema, { provider }) },
   ]);
-  vi.mocked(client.listProviders).mockResolvedValueOnce({ providers: [] } as never)
-    .mockResolvedValueOnce(create(ListProvidersResponseSchema, { firstRun: true }));
+  vi.mocked(client.listConversations).mockResolvedValueOnce({ conversations: [
+    { id: "old", title: "Earlier work", model: "m", activity: 2n, revision: 1n, cwd: "/p/start" },
+  ] } as never);
+  vi.mocked(client.listProviders).mockResolvedValue(create(ListProvidersResponseSchema, { firstRun: true }));
   const attempt = vi.mocked(client.createConversation).mockClear().mockRejectedValueOnce(failure).mockRejectedValueOnce(failure);
   await renderNew();
   await act(async () => document.querySelector<HTMLButtonElement>('[role="dialog"] .setup-provider')!.click());
@@ -927,6 +949,8 @@ it("does not reopen setup if the first-run retry fails", async () => {
   expect(attempt.mock.calls).toEqual([[{ cwd: "" }], [{ cwd: "" }]]);
   expect(document.querySelector('[role="dialog"]')).toBeNull();
   expect(document.body.textContent).toContain("No key");
+  expect(document.body.textContent).toContain("Providers → Set up");
+  expect(client.listProviders).toHaveBeenCalledTimes(3); // Home, refusal and post-save refresh.
 });
 
 it("says on the home page why a new conversation could not start, and stays there", async () => {
