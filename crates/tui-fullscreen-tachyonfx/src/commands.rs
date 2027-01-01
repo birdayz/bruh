@@ -11,6 +11,7 @@ pub enum Panel {
     Tasks,
     Agents,
     Outputs,
+    Secrets,
     Help,
 }
 
@@ -54,6 +55,7 @@ pub fn parse(line: &str) -> Command {
         "browser-profile" => Command::BrowserProfile((!bare).then(|| args.to_string())),
         "skills" if bare => Command::Open(Panel::Skills),
         "outputs" if bare => Command::Open(Panel::Outputs),
+        "secrets" if bare => Command::Open(Panel::Secrets),
         "tasks" if bare => Command::Open(Panel::Tasks),
         "agents" if bare => Command::Open(Panel::Agents),
         "models" | "model" if bare => Command::Open(Panel::Models),
@@ -74,7 +76,7 @@ pub fn parse(line: &str) -> Command {
 fn inline_only(name: &str) -> bool {
     matches!(
         name,
-        "root" | "agent" | "secrets" | "delivery" | "diagnostics" | "scripts"
+        "root" | "agent" | "delivery" | "diagnostics" | "scripts"
     )
 }
 
@@ -173,6 +175,7 @@ mod tests {
         assert!(matches!(parse(":live"), Command::Say(s) if s.contains("E492")));
         assert!(completions("liv").is_empty());
         assert!(matches!(parse(":nope"), Command::Say(s) if s.contains("E492")));
-        assert_eq!(completions("se"), vec!["sessions"]);
+        assert_eq!(completions("se"), vec!["secrets", "sessions"]);
+        assert_eq!(parse(":secrets"), Command::Open(Panel::Secrets));
     }
 }

@@ -108,7 +108,11 @@ moves through a panel's rows.
 
 `:` in the composer is the command line, with the inline terminal's commands
 (`:compact`, `:effort [level]`, `:name [text|-]`, `:cd`, `:pwd`, the panels,
-`:q`); Tab completes and the composer's last row lists what fits.
+`:secrets`, `:q`); Tab completes and the composer's last row lists what fits.
+
+A secret approval or vault unlock an agent waits for opens its prompt by
+itself, once no other panel is open. It stays until it is answered; the draft
+is kept.
 
 Ctrl-F or `:fork` saves a new conversation with the current history and
 opens it. The original conversation can keep running. When you return
@@ -163,7 +167,7 @@ On exit the transcript's last 2,000 rows are written to the normal screen
 ## Not here
 
 Provider sign-in from the picker, viewing another agent's conversation,
-secrets, prompt history, `--think` expansion, status palette
+prompt history, `--think` expansion, status palette
 customization, setting the window title,
 `:delivery`, `:diagnostics`, `:scripts`, plugin commands, queued-message
 previews, images, the script call log past what a result itemized

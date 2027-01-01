@@ -110,6 +110,13 @@ async fn next_connection(
     Some(watch.borrow_and_update().clone())
 }
 
+async fn next_change(watch: &mut Option<tokio::sync::watch::Receiver<u64>>) -> Option<()> {
+    match watch {
+        Some(watch) => watch.changed().await.ok(),
+        None => std::future::pending().await,
+    }
+}
+
 async fn next_recovery(
     recoveries: &mut Option<tokio::sync::mpsc::UnboundedReceiver<link::Recovery>>,
 ) -> Option<link::Recovery> {
@@ -247,9 +254,25 @@ struct Handles {
     agents: Option<link::Agents>,
     mcp_runtime: Option<std::sync::Arc<bruh_tui::McpRuntime>>,
     mcp_control: Option<std::sync::Arc<dyn bruh_tui::McpControl>>,
+    secrets: Option<std::sync::Arc<dyn bruh_tui::SecretControl>>,
 }
 
 impl Handles {
+    /// Put pending secret requests to the human, as soon as no panel is open.
+    fn ask_secrets(&self, app: &mut App) {
+        use bruh_tui::overlays as o;
+        if let Some(secrets) = &self.secrets
+            && app.overlay.is_none()
+            && !app.quit.requested
+            && o::any_pending(&secrets.state())
+        {
+            app.open_overlay(Box::new(o::SecretRequests::open(
+                secrets.clone(),
+                o::ARMING,
+            )));
+        }
+    }
+
     fn open(&self, app: &mut App, panel: commands::Panel) {
         use bruh_tui::overlays as o;
         use commands::Panel;
@@ -285,6 +308,10 @@ impl Handles {
                 None => return app.message = Some("agents are unavailable in this session".into()),
             },
             Panel::Outputs => Box::new(o::Outputs::open(app.tool_calls())),
+            Panel::Secrets => match self.secrets.clone().and_then(o::Secrets::open) {
+                Some(secrets) => Box::new(secrets),
+                None => return app.message = Some("no password manager is configured".into()),
+            },
             Panel::Help => Box::new(o::Help::open(commands::help())),
         };
         app.open_overlay(panel);
@@ -493,7 +520,11 @@ async fn run(
         agents: opts.agents.clone(),
         mcp_runtime: opts.mcp_runtime.clone(),
         mcp_control: opts.mcp_control.clone(),
+        secrets: opts.secrets.clone(),
     };
+    let mut secrets_watch = opts.secrets.as_ref().map(|secrets| secrets.subscribe());
+    // A panel that must be answered is open: keys are not the composer's.
+    let mut asking = false;
     let mut recoveries = recoveries;
     let mut connection_watch = connection.as_ref().map(|connection| connection.subscribe());
     let offline = || {
@@ -548,6 +579,19 @@ async fn run(
         }
         if app.exit_ready(offline()) {
             break;
+        }
+        handles.ask_secrets(&mut app);
+        // Keys typed before a request was seen do not answer it, and keys
+        // typed for one that is gone do not land in the composer.
+        let (asks, must_answer) = app.overlay.as_mut().map_or((false, false), |host| {
+            (host.panel.asks(), host.panel.must_answer())
+        });
+        if asks || (std::mem::replace(&mut asking, must_answer) && !must_answer) {
+            paint(&mut terminal, &mut app)?;
+            painted = Instant::now();
+            // A resize among them is taken up by the next frame.
+            keys.drain();
+            app.dirty = true;
         }
         let now = Instant::now();
         if (app.toast_expired() || app.dirty || app.animating()) && now >= painted + FRAME {
@@ -623,6 +667,8 @@ async fn run(
                 };
                 app.diagnostic(message.into());
             }
+            // The next turn of the loop asks.
+            Some(()) = next_change(&mut secrets_watch) => {}
             Ok(()) = panel.changed() => {
                 app.replace_panel(panel.borrow_and_update().clone());
             }

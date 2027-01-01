@@ -196,7 +196,13 @@ bypass `Tool::run`.
   `LockVault`, `SyncVault`, and `RevokeSecretLease` are unary RPCs.
 - **TUI (`crates/tui`):** `SecretControl` seam in `crates/tui/src/link.rs`
   is implemented over `BruhService` (the embedded host or a daemon), rendering non-destructive
-  approval/unlock overlays (preserving chat drafts) and a `:secrets` panel.
+  approval/unlock overlays (preserving chat drafts) and a `:secrets` panel. The
+  full-screen renderer (`crates/tui-fullscreen-tachyonfx`) shows the same prompt
+  and panel as cards over the transcript. In both, a request opens its prompt by
+  itself, once no other panel or the browser view is open. Keys typed before it
+  was seen, and for 400 ms after, do not answer it; keys typed for a request that
+  is gone do not reach the draft. Only an answer closes the prompt: a click
+  beside it does not.
 - **Second factor (intended):** a vault's locked status carries any pending
   second-factor challenge (offered providers); the unlock prompt then asks for a
   code instead of the password, and can request an email code. The same

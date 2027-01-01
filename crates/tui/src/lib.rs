@@ -84,7 +84,10 @@ pub mod kit {
     /// A terminal task update, with the same result fallback as inline.
     pub fn task_completion(update: &pb::TaskUpdate) -> Option<(String, Option<pb::ToolResult>)> {
         let state = crate::tasks::state_kind(update.state.as_known());
-        if matches!(state, pb::TaskStateKind::Queued | pb::TaskStateKind::Running) {
+        if matches!(
+            state,
+            pb::TaskStateKind::Queued | pb::TaskStateKind::Running
+        ) {
             return None;
         }
         let label = format!(
@@ -3650,91 +3653,32 @@ impl Ui {
         keys: &mut Keys,
         open: impl FnOnce(&mut dyn Screen) -> Result<P>,
     ) -> Result<()> {
-        let Some(control) = self
-            .opts
-            .secrets
-            .clone()
-            .filter(|control| control.enabled())
-        else {
+        use overlays::Overlay as _;
+        let Some(mut panel) = self.opts.secrets.clone().and_then(secrets::Manager::open) else {
             self.message = Some("no password manager is configured".into());
             return Ok(());
         };
         {
             let width = screen.width().max(1);
             let mut term = open(screen)?;
-            let mut panel = secrets::Panel::default();
-            let mut changes = control.subscribe();
-            let mut pending: Option<tokio::task::JoinHandle<Result<()>>> = None;
             loop {
-                let state = control.state();
-                panel.sync(&state);
-                term.draw(|frame| panel.draw(frame, &state))?;
+                term.draw(|frame| panel.draw(frame))?;
                 let event = tokio::select! {
                     wake = self.panel_wake(keys, width) => match wake? {
                         PanelWake::Terminal(event) => event,
                         PanelWake::Turn => continue,
                     },
-                    _ = changes.changed() => continue,
-                    result = async { pending.as_mut().unwrap().await }, if pending.is_some() => {
-                        pending = None;
-                        let outcome = match result {
-                            Ok(res) => res,
-                            Err(_) => Err(anyhow::anyhow!("secret action stopped")),
-                        };
-                        panel.action_finished(&outcome);
-                        continue;
-                    }
-                    _ = tokio::time::sleep(Duration::from_secs(1)), if !state.active_leases.is_empty() => continue,
+                    _ = panel.changed() => continue,
                 };
-                let ev = match event {
-                    Some(Ok(ev)) => ev,
-                    Some(Err(_)) | None => break,
-                };
-                match ev {
-                    TermEvent::Paste(text) => panel.paste(&text),
-                    TermEvent::Key(key) if key.kind == KeyEventKind::Press => {
-                        match panel.key(key, &state) {
-                            secrets::PanelOutcome::Stay => {}
-                            secrets::PanelOutcome::Close => break,
-                            secrets::PanelOutcome::Unlock { vault, password } => {
-                                if pending.is_none() {
-                                    panel.busy = true;
-                                    panel.notice = Some((format!("Unlocking {vault}…"), false));
-                                    pending = Some(tokio::spawn(control.unlock(&vault, password)));
-                                }
-                            }
-                            secrets::PanelOutcome::Lock(vault) => {
-                                if pending.is_none() {
-                                    panel.busy = true;
-                                    panel.notice = Some((format!("Locking {vault}…"), false));
-                                    pending = Some(tokio::spawn(control.lock(&vault)));
-                                }
-                            }
-                            secrets::PanelOutcome::Sync(vault) => {
-                                if pending.is_none() {
-                                    panel.busy = true;
-                                    panel.notice = Some((format!("Syncing {vault}…"), false));
-                                    pending = Some(tokio::spawn(control.sync(&vault)));
-                                }
-                            }
-                            secrets::PanelOutcome::Revoke(lease_id) => {
-                                if pending.is_none() {
-                                    panel.busy = true;
-                                    panel.notice = Some((
-                                        if lease_id.is_some() {
-                                            "Revoking lease…".into()
-                                        } else {
-                                            "Revoking all leases…".into()
-                                        },
-                                        false,
-                                    ));
-                                    pending =
-                                        Some(tokio::spawn(control.revoke(lease_id.as_deref())));
-                                }
-                            }
+                match event {
+                    Some(Ok(TermEvent::Paste(text))) => panel.paste(&text),
+                    Some(Ok(TermEvent::Key(key))) if key.kind == KeyEventKind::Press => {
+                        if panel.key(key) == overlays::Step::Close {
+                            break;
                         }
                     }
-                    _ => {}
+                    Some(Ok(_)) => {}
+                    Some(Err(_)) | None => break,
                 }
             }
         }
@@ -3746,13 +3690,8 @@ impl Ui {
         screen: &mut dyn Screen,
         keys: &mut Keys,
     ) -> Result<bool> {
-        self.show_secret_requests_with(
-            screen,
-            keys,
-            TerminalProviderPanel::open,
-            Duration::from_millis(400),
-        )
-        .await
+        self.show_secret_requests_with(screen, keys, TerminalProviderPanel::open, secrets::ARMING)
+            .await
     }
 
     async fn show_secret_requests_with<P: ProviderPanel>(
@@ -3762,6 +3701,7 @@ impl Ui {
         open: impl FnOnce(&mut dyn Screen) -> Result<P>,
         arming_delay: Duration,
     ) -> Result<bool> {
+        use overlays::Overlay as _;
         let Some(control) = self.opts.secrets.clone() else {
             return Ok(true);
         };
@@ -3775,112 +3715,37 @@ impl Ui {
             if !keys.drain() {
                 alive = false;
             } else {
-                let mut prompt = secrets::RequestPrompt::default();
-                let mut changes = control.subscribe();
-                let mut pending: Option<tokio::task::JoinHandle<Result<()>>> = None;
-                let mut pending_id: Option<String> = None;
-                let mut self_resolved_id: Option<String> = None;
-                let mut armed_at: Option<tokio::time::Instant> = None;
-                loop {
-                    let state = control.state();
-                    let changed = prompt.sync_requests(
-                        &state.pending_requests,
-                        pending_id.as_deref(),
-                        self_resolved_id.as_deref(),
-                    );
-                    if !prompt.is_withdrawn() && !secrets::any_pending(&state) && pending.is_none()
-                    {
-                        break;
-                    }
-                    if changed {
-                        self_resolved_id = None;
-                        armed_at = (!arming_delay.is_zero())
-                            .then(|| tokio::time::Instant::now() + arming_delay);
-                        prompt.armed = armed_at.is_none();
-                    }
-                    prompt.default_ttl_secs = state.default_ttl_secs;
-                    panel.draw(|frame| prompt.draw(frame, &state.pending_requests))?;
-                    if changed && !keys.drain() {
+                let mut requests = secrets::Requests::open(control, arming_delay);
+                let mut step = requests.sync();
+                while step != overlays::Step::Close {
+                    panel.draw(|frame| requests.draw(frame))?;
+                    if requests.asks() && !keys.drain() {
                         alive = false;
                         break;
                     }
                     let event = tokio::select! {
                         wake = self.panel_wake(keys, width) => match wake? {
                             PanelWake::Terminal(event) => event,
-                            PanelWake::Turn => continue,
+                            PanelWake::Turn => {
+                                step = requests.sync();
+                                continue;
+                            }
                         },
-                        _ = async { tokio::time::sleep_until(armed_at.unwrap()).await }, if armed_at.is_some() => {
-                            armed_at = None;
-                            prompt.armed = true;
-                            continue;
-                        }
-                        changed = changes.changed() => {
-                            if changed.is_err()
-                                && !prompt.is_withdrawn()
-                                && !secrets::any_pending(&control.state())
-                                && pending.is_none()
-                            {
-                                break;
-                            }
-                            continue;
-                        }
-                        result = async { pending.as_mut().unwrap().await }, if pending.is_some() => {
-                            pending = None;
-                            let completed_id = pending_id.take();
-                            prompt.busy = false;
-                            match result {
-                                Ok(Ok(())) => {
-                                    prompt.error = None;
-                                    self_resolved_id = completed_id;
-                                }
-                                Ok(Err(error)) => prompt.error = Some(format!("{error:#}")),
-                                Err(_) => prompt.error = Some("secret action interrupted".into()),
-                            }
+                        changed = requests.changed() => {
+                            step = changed;
                             continue;
                         }
                     };
-                    let ev = match event {
-                        Some(Ok(ev)) => ev,
+                    match event {
+                        Some(Ok(TermEvent::Paste(text))) => requests.paste(&text),
+                        Some(Ok(TermEvent::Key(key))) if key.kind == KeyEventKind::Press => {
+                            step = requests.key(key);
+                        }
+                        Some(Ok(_)) => {}
                         Some(Err(_)) | None => {
                             alive = false;
                             break;
                         }
-                    };
-                    match ev {
-                        TermEvent::Paste(text) => prompt.paste(&text, &state.pending_requests),
-                        TermEvent::Key(key) if key.kind == KeyEventKind::Press => {
-                            match prompt.key(key, &state.pending_requests) {
-                                secrets::PromptOutcome::Stay => {}
-                                secrets::PromptOutcome::DismissWithdrawn => {
-                                    prompt.clear_withdrawn();
-                                    self_resolved_id = None;
-                                    if !keys.drain() {
-                                        alive = false;
-                                        break;
-                                    }
-                                }
-                                secrets::PromptOutcome::Resolve(decision) => {
-                                    if pending.is_none() {
-                                        prompt.busy = true;
-                                        pending_id = Some(decision.request_id.clone());
-                                        pending = Some(tokio::spawn(control.resolve(decision)));
-                                    }
-                                }
-                                secrets::PromptOutcome::Unlock {
-                                    request_id,
-                                    vault,
-                                    password,
-                                } => {
-                                    if pending.is_none() {
-                                        prompt.busy = true;
-                                        pending_id = Some(request_id);
-                                        pending =
-                                            Some(tokio::spawn(control.unlock(&vault, password)));
-                                    }
-                                }
-                            }
-                        }
-                        _ => {}
                     }
                 }
                 if alive && !keys.drain() {

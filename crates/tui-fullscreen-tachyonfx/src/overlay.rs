@@ -87,14 +87,15 @@ impl Host {
         self.panel.key(key)
     }
 
-    /// The wheel moves through the panel's rows; a click outside closes it.
+    /// The wheel moves through the panel's rows; a click outside closes it,
+    /// unless it waits for an answer.
     pub fn mouse(&mut self, mouse: MouseEvent) -> Step {
         let inside = self.rect.contains((mouse.column, mouse.row).into());
         let key = |code| KeyEvent::new(code, KeyModifiers::NONE);
         match mouse.kind {
             MouseEventKind::ScrollUp if inside => self.panel.key(key(KeyCode::Up)),
             MouseEventKind::ScrollDown if inside => self.panel.key(key(KeyCode::Down)),
-            MouseEventKind::Down(_) if !inside => Step::Close,
+            MouseEventKind::Down(_) if !inside && !self.panel.must_answer() => Step::Close,
             _ => Step::Stay,
         }
     }
