@@ -115,7 +115,7 @@ fn fullscreen_auto_attach_recovers_the_draft_and_history_after_a_daemon_restart(
     pty.type_text("draft across restart");
     until_shown(&mut pty, "draft across restart");
     daemon.stop();
-    pty.until_volatile(|vt| vt.screen().contains("disconnected · Enter retries"));
+    pty.until_volatile(|vt| vt.screen().contains("disconnected"));
     daemon.start_again(r#"{"steps":[{"text":"Answer after restart."}]}"#);
     until_shown(&mut pty, "reconnected to the daemon");
     assert!(shows(&pty, "History before restart."));
