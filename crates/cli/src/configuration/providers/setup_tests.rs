@@ -497,7 +497,7 @@ async fn a_server_key_is_bound_to_the_confirmed_address_across_restarts() {
 async fn a_failed_move_never_pairs_either_server_with_the_wrong_key() {
     let config =
         "version: 1\nproviders:\n  den:\n    default:\n      url: https://old.example/v1\n";
-    let keys = r#"{"version": 1, "keys": {"den/default": "old"}}"#;
+    let keys = r#"{"version": 1, "keys": {"den/default": "old-sentinel"}}"#;
     let new = "https://new.example/v1";
     let moving = || SetupRequest {
         address: Some(new.into()),
