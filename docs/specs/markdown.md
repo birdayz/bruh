@@ -766,7 +766,11 @@ In transcript focus (Tab), `/` starts a search. In the composer `/` is ordinary
 text; `:find TEXT` runs the same search. Enter selects the first occurrence in
 loaded, copyable text as displayed (expand a tool first to search its details).
 Search is literal and case-sensitive. A match can cross a soft wrap, not a
-logical line break. `n` and `N` in transcript focus select the next and previous
+logical line break. Both ends must be selectable cells; a space hidden by
+wrapping can be inside a match but cannot be its first or last character.
+Refreshing the transcript preserves a query being edited. With no transcript,
+Find reports a miss and leaves the composer active.
+`n` and `N` in transcript focus select the next and previous
 matches, wrapping at either end. Esc leaves search without editing the draft or
 interrupting the running turn.
 

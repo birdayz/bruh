@@ -22,7 +22,26 @@ impl Search {
 }
 
 impl App {
+    // A refresh or a panel can interrupt a query between typing and Enter.
+    // Never redirect that Enter to the draft underneath.
+    pub(super) fn restore_input(&mut self) {
+        if self.search.as_ref().is_some_and(|s| s.editing) {
+            self.focus = Focus::Transcript;
+        } else {
+            if self.search.take().is_some() {
+                self.selection = None;
+            }
+            self.focus = Focus::Composer;
+        }
+    }
+
     pub(super) fn find(&mut self, query: String) -> Action {
+        if self.blocks.is_empty() {
+            self.focus = Focus::Composer;
+            self.search = None;
+            self.say("no match");
+            return Action::None;
+        }
         let editing = query.is_empty();
         self.search = Some(Search {
             query,
@@ -30,7 +49,7 @@ impl App {
             hit: None,
         });
         self.focus = Focus::Transcript;
-        self.selection = None;
+        self.cancel_drag();
         if !editing {
             self.repeat_find(false);
         }
@@ -38,6 +57,9 @@ impl App {
     }
 
     pub(super) fn search_event(&mut self, event: &Event) -> bool {
+        if self.quit.prompt || self.dictation.is_some() {
+            return false;
+        }
         let Some(search) = self.search.as_mut() else {
             return false;
         };
@@ -51,11 +73,12 @@ impl App {
             _ if !search.editing => return false,
             Event::Key(key) if key.kind != KeyEventKind::Release => match key.code {
                 KeyCode::Enter => {
-                    if search.query.is_empty() {
+                    let query = std::mem::take(&mut search.query);
+                    if query.is_empty() {
                         self.search = None;
+                        self.focus = Focus::Composer;
                     } else {
-                        search.editing = false;
-                        self.repeat_find(false);
+                        self.find(query);
                     }
                 }
                 KeyCode::Backspace => {
@@ -113,31 +136,30 @@ impl App {
                                 (line, byte) > (l, b)
                             }
                         })
+                })
+                .filter_map(|(line, byte)| {
+                    // A wrap can hide a separating space. Don't widen such
+                    // a match to the neighbouring letters or cut a grapheme.
+                    let cell = |offset, end| {
+                        let pos = screen_cell(layout, block, line as u32, offset, end)?;
+                        let (_, a, b) = layout.piece(pos.row, pos.col, pos.col + 1)?;
+                        (offset == if end { b } else { a }).then_some(pos)
+                    };
+                    Some((
+                        (block, line, byte),
+                        cell(byte, false)?,
+                        cell(byte + search.query.len(), true)?,
+                    ))
                 });
-            let hit = if backwards { hits.last() } else { hits.next() };
-            if let Some((line, byte)) = hit {
-                let text = &layout.logical[line];
-                let edge = |offset| SelectionEdge::Text {
-                    block,
-                    logical: line as u32,
-                    byte: offset,
-                    text: text.clone(),
-                };
-                found = Some((
-                    (block, line, byte),
-                    edge(byte),
-                    edge(byte + search.query.len()),
-                ));
+            found = if backwards { hits.last() } else { hits.next() };
+            if found.is_some() {
                 break;
             }
             if !cached {
                 self.blocks[block].invalidate();
             }
         }
-        if let Some((hit, start, end)) = found
-            && let Some(anchor) = self.screen_pos(start, false)
-            && let Some(head) = self.screen_pos(end, true)
-        {
+        if let Some((hit, anchor, head)) = found {
             search.hit = Some(hit);
             self.focused = Some(anchor.block);
             self.selection = Some(Selection { anchor, head });
@@ -145,6 +167,8 @@ impl App {
             self.pending_scroll = 0;
             self.say("n/N next/previous · Esc close");
         } else {
+            self.selection = None;
+            search.hit = None;
             self.say("no match · Esc close");
         }
         self.search = Some(search);
