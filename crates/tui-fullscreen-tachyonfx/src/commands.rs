@@ -74,9 +74,9 @@ pub fn parse(line: &str) -> Command {
         "q" | "quit" | "exit" => Command::Quit,
         "redraw" if bare => Command::Redraw,
         "" => Command::Say(String::new()),
-        name if inline_only(name) => Command::Say(format!(
-            ":{name} is not in the full-screen renderer yet (use --inline instead)"
-        )),
+        name if inline_only(name) => {
+            Command::Say(format!(":{name} is only available in the inline terminal"))
+        }
         _ => Command::Say(format!("E492: Not an editor command: {command}")),
     }
 }

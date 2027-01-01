@@ -76,6 +76,10 @@ impl App {
             return;
         };
         let Some(entry) = agents.entry(&view.name) else {
+            // Enter during dictation promised to send to this child, not root.
+            if let Some(dictation) = &mut self.dictation {
+                dictation.send = false;
+            }
             self.blocks = view.root;
             self.reset_view();
             self.say(&format!("{} is gone; back to root", view.name));
@@ -92,11 +96,15 @@ impl App {
         }
         let items = cached.as_ref().map_or(&[][..], |c| c.items.as_slice());
         let (mut blocks, _, _) = self.build(items, 0, running, Some(&entry));
-        if view
-            .cached
-            .as_ref()
-            .is_some_and(|c| items.starts_with(&c.items))
+        if let Some(previous) = &view.cached
+            && items.starts_with(&previous.items)
         {
+            let appended = &items[previous.items.len()..];
+            if appended.iter().any(is_human) {
+                self.follow_tail();
+            } else if !appended.is_empty() && matches!(self.scroll, Scroll::At(..)) {
+                self.unseen = true;
+            }
             // A newly settled item need not disturb a selection or an expanded tool.
             for (old, new) in self.blocks.iter().zip(&mut blocks) {
                 new.expanded = old.expanded;

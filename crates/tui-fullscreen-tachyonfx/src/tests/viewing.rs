@@ -90,6 +90,8 @@ fn view_and_message_a_child_while_the_root_keeps_streaming() {
         shown.contains("root working · Esc returns") && !shown.contains("interrupt"),
         "{shown}"
     );
+    app.answered("plugin reply\nsecond line");
+    assert_eq!(app.message.as_deref(), Some("in :root · plugin reply"));
     app.composer.paste("more please");
     let Action::Submit(text) = app.event(key(KeyCode::Enter)) else {
         panic!()
@@ -99,8 +101,15 @@ fn view_and_message_a_child_while_the_root_keeps_streaming() {
         *table.told.lock().unwrap(),
         [("worker".into(), "more please".into())]
     );
+    app.scroll = Scroll::At(0, 0);
     *table.items.lock().unwrap() = Some(AgentTranscript {
         revision: 4,
+        items: vec![assistant("child reply"), assistant("new reply")],
+    });
+    app.refresh_view(&agents);
+    assert!(app.unseen);
+    *table.items.lock().unwrap() = Some(AgentTranscript {
+        revision: 5,
         items: vec![assistant("replaced history")],
     });
     app.refresh_view(&agents);
@@ -133,8 +142,23 @@ fn view_and_message_a_child_while_the_root_keeps_streaming() {
     *table.items.lock().unwrap() = None;
     app.tell_viewed(Some(&agents), "unsent");
     assert_eq!(app.composer.text(), "unsent");
+    app.composer.clear();
+    let (session, _far) = bruh_speech::Dictation::channel();
+    app.dictation = Some(bruh_tui::dictation::Dictating::with(
+        session,
+        None,
+        &app.composer,
+    ));
+    app.event(key(KeyCode::Enter));
+    assert!(app.dictation.as_ref().unwrap().send);
     app.refresh_view(&agents);
     assert!(app.viewed().is_none());
+    let final_words = bruh_speech::Event::Done("only for worker".into());
+    assert_eq!(
+        app.dictation_news(Some(bruh_tui::dictation::News::Speech(final_words))),
+        Action::None
+    );
+    assert_eq!(app.composer.text(), "only for worker");
     app.news(
         News::Root(Change::Entry(Box::new(assistant("settled answer")))),
         Default::default,

@@ -130,7 +130,7 @@ A secret approval or vault unlock an agent waits for opens its prompt by
 itself, once no other panel is open. It stays until it is answered; the draft
 is kept.
 
-Ctrl-F or `:fork` saves a new conversation with the current history and
+Ctrl-F or `:fork` saves a new conversation with the root’s history and
 opens it. The original conversation can keep running. When you return
 to it with Ctrl-S, its unsent draft is restored.
 
@@ -152,7 +152,7 @@ Every row earns its place: the transcript, one blank row, the composer card
 (a padding row, the text, and a last row that only says something while
 dictating: the clock and its keys; while the daemon is not reached: the wait
 for the next attempt; while a turn runs: a pulse, its time, the running tool,
-Esc interrupt; or while typing a `:` command: what fits), and the status bar.
+Esc interrupt at the root; or while typing a `:` command: what fits), and the status bar.
 Above the composer, as inline: a row for each of up to three agents at work,
 then up to three messages and settings that wait for the running turn. The
 status bar names every agent with its state, or counts them, and counts
@@ -183,7 +183,7 @@ Dropping it restores the terminal even if startup fails.
 | Shift + drag | the terminal's own selection |
 | Alt-M | mouse reporting off (native selection and scrolling; ↑/↓ scroll instead of recalling) and on |
 | Ctrl-L, `:redraw` | paint the whole screen again |
-| Esc | clear the selection, stop the turn |
+| Esc | clear the selection, return from a child, or stop the root turn |
 | Ctrl-C / Ctrl-D | clear the composer or quit / quit when it is empty |
 
 On exit the transcript's last 2,000 rows are written to the normal screen

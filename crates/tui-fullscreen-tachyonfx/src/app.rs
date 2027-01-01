@@ -1303,6 +1303,8 @@ impl App {
             });
             if self.viewing.is_none() {
                 self.follow_tail();
+            } else {
+                self.say(&format!("in :root · {text}"));
             }
         }
         self.dirty = true;

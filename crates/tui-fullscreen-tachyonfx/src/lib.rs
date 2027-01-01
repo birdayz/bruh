@@ -762,6 +762,9 @@ async fn run(
             Some(state) = next_connection(&mut connection_watch) => {
                 // Also wakes a quit that was waiting for a turn end.
                 app.connection_changed(state);
+                if app.connection.is_connected() && let Some(agents) = &handles.agents {
+                    app.refresh_view(agents);
+                }
             }
             Some(()) = next_change(&mut agents_watch) => {
                 if !offline() && let Some(agents) = &handles.agents {
