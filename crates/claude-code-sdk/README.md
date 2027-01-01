@@ -51,9 +51,10 @@ changes the embedded bridge.
 `ready()` checks Linux, the local bridge installation, and whether `node` and
 `claude` are executable. It never starts a program or checks an account.
 
-The setup wizard lists **Claude Code SDK** under **Coding subscription**
-(or **Ready** when the local checks above pass). Choosing it runs the
-checklist, including the login check, even for an installed bridge.
+The host lists **Claude Code SDK** under **Coding subscription** (or **Ready**
+when the local checks above pass). Clients implementing provider setup ask
+for its checklist on selection, including the login check even for an
+installed bridge.
 `requirements(settings, false)` returns
 one line per prerequisite. On Linux it checks Claude Code and Node versions,
 looks for npm if the pinned bridge is missing, checks the bridge, and asks
