@@ -110,7 +110,7 @@ fn diagnostics(handles: &Handles, app: &mut crate::app::App) -> String {
     app.event(super::key(KeyCode::Left));
     assert!(app.message.is_none());
     handles.open(app, commands::Panel::Diagnostics);
-    let mut terminal = ratatui::Terminal::new(ratatui::backend::TestBackend::new(110, 30)).unwrap();
+    let mut terminal = ratatui::Terminal::new(ratatui::backend::TestBackend::new(110, 44)).unwrap();
     let shown = super::draw(app, &mut terminal);
     app.event(super::key(KeyCode::Esc));
     shown
