@@ -1621,14 +1621,14 @@ pub fn load(path: &Path) -> Result<Config> {
 }
 
 pub fn save_selection(path: &Path, selection: Selection) -> Result<()> {
-    save_selection_after(path, selection, || Ok(()))
+    save_selection_after(path, selection, |_| Ok(()))
 }
 
-/// `before` runs once the file is known to be valid, before it is replaced.
+/// `before` is given what the file will hold, right before it is replaced.
 fn save_selection_after(
     path: &Path,
     selection: Selection,
-    before: impl FnOnce() -> Result<()>,
+    before: impl FnOnce(&Config) -> Result<()>,
 ) -> Result<()> {
     selection.provider.validate()?;
     let _lock = config_write_lock(path)?;
@@ -1641,14 +1641,13 @@ fn save_selection_after(
     expected.version = 1;
     expected.selection = Some(selection.clone());
 
-    if let Some(patched) = patch_selection_yaml(raw.as_deref().unwrap_or(""), &selection)
-        && verify_patched_config(path, &patched, &expected)
-    {
-        before()?;
-        return write_private(path, patched.as_bytes());
-    }
-    before()?;
-    save_config(path, &expected)
+    let text = match patch_selection_yaml(raw.as_deref().unwrap_or(""), &selection) {
+        Some(patched) if verify_patched_config(path, &patched, &expected) => patched,
+        _ => serde_yaml::to_string(&expected)?,
+    };
+    let staged = stage_private(path, text.as_bytes())?;
+    before(&expected)?;
+    staged.replace()
 }
 
 /// Save what first-run setup decided (docs/specs/setup.md): `selection`, and a
@@ -1665,7 +1664,10 @@ pub fn save_provider_setup(
 ) -> Result<()> {
     let Some((setting, value)) = address else {
         return match selection {
-            Some(selection) => save_selection_after(path, selection, before),
+            Some(selection) => save_selection_after(path, selection, |expected| {
+                validate_for_write(path, expected)?;
+                before()
+            }),
             None => before(),
         };
     };
@@ -1704,8 +1706,9 @@ pub fn save_provider_setup(
             )
         })?;
     validate_for_write(path, &expected)?;
+    let staged = stage_private(path, patched.as_bytes())?;
     before()?;
-    write_private(path, patched.as_bytes())
+    staged.replace()
 }
 
 pub fn save_mcp_enabled(path: &Path, id: &str, enabled: bool) -> Result<()> {
@@ -2851,7 +2854,8 @@ fn nested_yaml(keys: &[&str], value: &str, indent: usize, eol: &str) -> String {
 }
 
 /// `text` with the scalar at the path `keys` set to `value` (already YAML),
-/// adding what is missing of the path and touching no other line. `None` where
+/// adding what is missing of the path and touching no other line. Unlike
+/// [`patch_yaml_scalar`] it goes deeper and adds at a mapping's end. `None` where
 /// a mapping on the path is written inline or the old value is no plain scalar.
 fn patch_nested_yaml(text: &str, keys: &[&str], value: &str) -> Option<String> {
     let eol = detect_eol(text);
@@ -2921,6 +2925,23 @@ fn save_config(path: &Path, config: &Config) -> Result<()> {
 
 /// Atomically replace `path` (following symlinks to their target) with an owner-only file.
 pub(crate) fn write_private(path: &Path, bytes: &[u8]) -> Result<()> {
+    stage_private(path, bytes)?.replace()
+}
+
+/// A written file beside the one it is to replace.
+struct Staged {
+    file: tempfile::NamedTempFile,
+    target: PathBuf,
+}
+
+impl Staged {
+    fn replace(self) -> Result<()> {
+        self.file.persist(&self.target)?;
+        sync_parent(self.target.parent().unwrap_or_else(|| Path::new(".")))
+    }
+}
+
+fn stage_private(path: &Path, bytes: &[u8]) -> Result<Staged> {
     let target = bruh_core::resolve_write_target(path)
         .with_context(|| format!("resolve {}", path.display()))?;
     let parent = target.parent().unwrap_or_else(|| Path::new("."));
@@ -2934,9 +2955,7 @@ pub(crate) fn write_private(path: &Path, bytes: &[u8]) -> Result<()> {
     }
     file.write_all(bytes)?;
     file.as_file().sync_all()?;
-    file.persist(&target)?;
-    sync_parent(parent)?;
-    Ok(())
+    Ok(Staged { file, target })
 }
 
 #[cfg(unix)]

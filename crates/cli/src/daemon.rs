@@ -253,7 +253,7 @@ pub(crate) struct CliFactory {
     desktop: Arc<tokio::sync::Mutex<Option<bruh_desktop::Desktop>>>,
     /// It builds a saved conversation, on the provider its journal names.
     resumed: bool,
-    /// Provider setup, which also holds the default it saved.
+    /// Provider setup, which also knows whether it saved a default.
     setup: Option<Arc<Setup>>,
     /// Set for an embedded host (RFC 0037): where its terminal shows a
     /// conversation's construction and runtime diagnostics. A daemon logs
@@ -285,8 +285,8 @@ impl CliFactory {
         found.as_ref().map(bruh_desktop::Desktop::fork)
     }
 
-    /// This factory on the selection setup saved, over the one the host started
-    /// with; itself until there is one.
+    /// This factory on config.yaml's selection, over the one the host started
+    /// with; itself until setup saved one.
     fn with_saved_selection(&self) -> Self {
         let mut factory = self.clone();
         if let Some(saved) = self.setup.as_ref().and_then(|setup| setup.selected())

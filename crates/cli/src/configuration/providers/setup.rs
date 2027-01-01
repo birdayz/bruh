@@ -14,7 +14,8 @@ use bruh_web::{SetupRequest, SetupResult};
 use serde_json::Value;
 
 use super::{
-    LiveProviders, Pay, Registration, build_instance, has_instance, instance_ids, variable_set,
+    LiveProviders, Pay, Registration, build_instance, has_instance, instance_ids, put_setting,
+    variable_set,
 };
 
 /// How long a provider may take to list its models.
@@ -268,7 +269,7 @@ impl Setup {
             let in_use = row.address.as_ref().map(|(address, _)| address.as_str());
             if in_use.map(|address| address.trim_end_matches('/')) != Some(new) {
                 check_address(new).map_err(Refused::Problem)?;
-                set(&mut draft, id, server.setting, new)?;
+                put_setting(&mut draft, id, server.setting, new);
                 address = Some((server.setting, new.to_string()));
             }
         }
@@ -323,11 +324,12 @@ impl Setup {
     }
 }
 
-/// Why nothing was saved.
+/// Why it is not saved and in use.
 enum Refused {
-    /// A person can correct it.
+    /// Nothing was saved, and a person can correct it.
     Problem(anyhow::Error),
-    /// The request makes no sense, or the host failed.
+    /// The request makes no sense, or the host failed: after saving, if the
+    /// message says so.
     Error(anyhow::Error),
 }
 
@@ -406,18 +408,6 @@ async fn default_model(
         return Ok(Ok(models.remove(0)));
     }
     Ok(Err(models))
-}
-
-fn set(config: &mut Config, id: &ProviderId, setting: &str, value: &str) -> Result<()> {
-    let instances = config.providers.entry(id.kind.clone()).or_default();
-    let entry = instances.entry(id.name.clone()).or_default();
-    let mut settings = serde_json::to_value(&*entry)?;
-    if settings.is_null() {
-        settings = Value::Object(Default::default());
-    }
-    settings[setting] = value.into();
-    *entry = serde_json::from_value(settings)?;
-    Ok(())
 }
 
 fn check_address(address: &str) -> Result<()> {

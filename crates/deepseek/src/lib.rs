@@ -197,7 +197,13 @@ impl DeepSeek {
             .context("deepseek: model catalog request failed")?;
         let status = response.status();
         if !status.is_success() {
-            let detail = error_detail(response).await;
+            let detail = bruh_core::provider::error_body_message(
+                &error_body(response).await,
+                &[self.api_key.as_deref().unwrap_or_default()],
+            );
+            if status == reqwest::StatusCode::UNAUTHORIZED {
+                return Err(http_failure(status, &detail, None));
+            }
             bail!("deepseek: model catalog returned {status}: {detail}");
         }
         let body: serde_json::Value = response
@@ -433,7 +439,15 @@ fn retry_after(headers: &reqwest::header::HeaderMap) -> Option<Duration> {
         .and_then(parse_retry_after_secs)
 }
 
-async fn error_detail(mut response: reqwest::Response) -> String {
+async fn error_detail(response: reqwest::Response) -> String {
+    String::from_utf8_lossy(&error_body(response).await)
+        .trim()
+        .chars()
+        .take(600)
+        .collect()
+}
+
+async fn error_body(mut response: reqwest::Response) -> Vec<u8> {
     let mut bytes = Vec::new();
     while let Ok(Some(chunk)) = response.chunk().await {
         let remaining = MAX_ERROR_BODY.saturating_sub(bytes.len());
@@ -442,11 +456,7 @@ async fn error_detail(mut response: reqwest::Response) -> String {
         }
         bytes.extend_from_slice(&chunk[..chunk.len().min(remaining)]);
     }
-    String::from_utf8_lossy(&bytes)
-        .trim()
-        .chars()
-        .take(600)
-        .collect()
+    bytes
 }
 
 fn http_failure(

@@ -119,8 +119,9 @@ pub trait McpServers: Send + Sync {
 #[async_trait]
 pub trait ProviderSetup: Send + Sync {
     async fn list(&self) -> proto::bruh::web::v1::GetProviderSetupResponse;
-    /// An error is a request that makes no sense; what a person can correct is
-    /// a `SetupProblem`. Neither holds the key.
+    /// What a person can correct is a `SetupProblem`, and nothing is saved. An
+    /// error is a request that makes no sense or a host that failed, after
+    /// saving if it says so. Neither holds the key.
     async fn save(&self, request: SetupRequest) -> Result<SetupResult>;
 }
 

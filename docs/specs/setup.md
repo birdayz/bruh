@@ -202,7 +202,8 @@ selection. Environment variables are never written or copied.
 The selection is not changed when setup opened because a chosen instance was not
 ready: that instance gets its key and the conversation that asked for it opens.
 
-The save answers once the host's registry has the instance. The host's default for
+The save answers once the host's registry has the instance, or with an error that
+says it is saved and why this host cannot use it. The host's default for
 new conversations follows the saved selection from then on, also over the
 `--provider` it was started with; that flag applies again at its next start.
 Running conversations keep their instance. `:setup` in a conversation also selects

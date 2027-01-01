@@ -78,14 +78,25 @@ async fn a_provider_that_is_not_ready_is_a_typed_refusal() {
     };
     let name = "bruh.web.v1.ProviderNotReady";
     let expected = connectrpc::ErrorDetail::from_message(name, &not_ready);
-    // A new conversation, and one whose journal is named.
-    for journal in [
-        None,
-        Some(dir.path().join("named.jsonl").display().to_string()),
+    // A new conversation, one whose journal is named, a saved one and its copy.
+    let saved = dir.path().join("saved.jsonl");
+    let meta = bruh_core::session::Meta {
+        provider: mock.clone(),
+        model: "mock-1".into(),
+        cwd: dir.path().display().to_string(),
+    };
+    drop(bruh_session_store::create_unlisted(&saved, &meta).unwrap());
+    let path = |name: &str| Some(dir.path().join(name).display().to_string());
+    for (path, journal) in [
+        (None, None),
+        (None, path("named.jsonl")),
+        (path("saved.jsonl"), None),
+        (path("saved.jsonl"), path("copy.jsonl")),
     ] {
         let error = hosted
             .client
             .create_conversation(pb::CreateConversationRequest {
+                path,
                 journal,
                 ..Default::default()
             })

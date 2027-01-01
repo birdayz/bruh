@@ -89,6 +89,16 @@ impl NativePlugin for Kinds {
             let kind = ProviderKind::new(kind, build(kind)).with_setup(key(setup));
             host.register_provider(kind.with_default_instance())?;
         }
+        // Its key is in a variable that is always set.
+        let home = ProviderKind::new("home", |_: &ProviderId, _: Settings| {
+            Ok(Shop {
+                kind: "home",
+                key: Some("sk-bad".into()),
+                address: std::env::var("PATH")?,
+            })
+        });
+        let declared = ProviderSetup::new("Home", "", Pay::Key).key("token", "PATH", "");
+        host.register_provider(home.with_setup(declared).with_default_instance())?;
         host.register_provider(ProviderKind::new("plain", build("plain")).with_default_instance())
     }
 }
@@ -252,6 +262,13 @@ async fn providers_are_listed_by_how_people_pay_and_what_works_comes_first() {
             ("Other", "plain", ""),
         ]
     );
+    let home = list.providers.iter().find(|row| row.label == "Home");
+    assert_eq!(home.unwrap().found, "key in PATH");
+    let problem = fixture.problem(request("home")).await;
+    assert_eq!(
+        problem, "401: sk-bad refused by •••",
+        "nor is the variable's"
+    );
     let shop = list
         .providers
         .iter()
@@ -313,6 +330,16 @@ async fn a_checked_key_is_saved_and_used_at_once_without_a_question() {
         fixture.hub.handle().current().value.selection,
         Some(selected)
     );
+    // One the picker saves later is the default as well.
+    let path = fixture.dir.path().join("config.yaml");
+    let picked = Selection {
+        model: "big".into(),
+        ..fixture.setup.selected().unwrap()
+    };
+    bruh_config::save_selection(&path, picked.clone()).unwrap();
+    fixture.hub.handle().settle().await.unwrap();
+    assert_eq!(fixture.setup.selected(), Some(picked));
+    let files = fixture.files();
     // Replaced, for a conversation that asked for this instance only.
     let again = SetupRequest {
         select: false,
@@ -407,6 +434,13 @@ async fn an_address_is_saved_beside_comments_and_never_gets_the_old_key() {
             .starts_with(&config.replace("http://old.example/v1", new)),
         "{files:?}"
     );
+    // Both at once.
+    let third = "https://third.example/v1";
+    fixture.saved(to(third, Some("third"))).await;
+    let both = serde_json::json!({"url": third, "token": "third"});
+    assert_eq!(fixture.settings("den"), both);
+    assert_eq!(fixture.stored("den").as_deref(), Some("third"));
+    let files = fixture.files();
     for bad in [
         "new.example/v1",
         "ftp://new.example",
@@ -476,9 +510,16 @@ async fn a_caller_who_leaves_during_the_write_leaves_no_old_key_at_the_new_addre
 async fn a_file_that_cannot_be_edited_or_used_is_said() {
     let fixture = Fixture::new("version: 1\n", "", NOWHERE).await;
     let config = fixture.dir.path().join("config.yaml");
-    std::fs::write(&config, "version: 1\nproviders: [\n").unwrap();
-    fixture.problem(with_key("shop", "good")).await;
-    assert_eq!(fixture.stored("shop"), None, "no key without its selection");
+    // Not YAML, and YAML the host refuses.
+    for broken in [
+        "version: 1\nproviders: [\n",
+        "version: 1\nagents: {max_live: 0}\n",
+    ] {
+        std::fs::write(&config, broken).unwrap();
+        fixture.problem(with_key("shop", "good")).await;
+        assert_eq!(fixture.stored("shop"), None, "no key without its selection");
+        assert_eq!(std::fs::read_to_string(&config).unwrap(), broken);
+    }
 
     // Valid YAML, but the host cannot build this other provider from it.
     let broken = "version: 1\nproviders:\n  club:\n    default: {nothing: known}\n";
@@ -509,4 +550,15 @@ async fn a_server_is_listed_by_what_answers_within_a_moment() {
     assert_eq!(found("Den (far)"), "https://far.example/v1");
     assert_eq!(found("Den (locked)"), "running");
     assert_eq!(found("Den (silent)"), "");
+}
+
+#[tokio::test]
+async fn a_provider_that_never_answers_is_given_up() {
+    let fixture = Fixture::new("version: 1\n", "", NOWHERE).await;
+    tokio::time::pause();
+    let save = fixture.setup.save(with_key("shop", "slow"));
+    let SetupResult::Problem(problem) = save.await.unwrap() else {
+        panic!("expected a problem");
+    };
+    assert_eq!(problem.message, "no answer within 30 seconds");
 }

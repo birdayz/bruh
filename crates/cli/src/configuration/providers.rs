@@ -146,26 +146,9 @@ impl ProviderKinds {
             if !has_instance(kind.as_ref(), &config, id) {
                 continue;
             }
-            let entry = config
-                .providers
-                .entry(id.kind.clone())
-                .or_default()
-                .entry(id.name.clone())
-                .or_default();
-            let Ok(mut settings) = serde_json::to_value(&*entry) else {
-                continue;
-            };
-            if settings.is_null() {
-                settings = Value::Object(Map::new());
-            }
-            // Anything but an object is left for the decoder to refuse.
-            if let Value::Object(own) = &mut settings
-                && own.get(setting).is_none_or(Value::is_null)
-            {
-                own.insert(setting.into(), key.into());
-                if let Ok(with_key) = serde_json::from_value(settings) {
-                    *entry = with_key;
-                }
+            let set = self.entry(&config, id).unwrap_or_default();
+            if set[setting].is_null() {
+                put_setting(&mut config, id, setting, key);
             }
         }
         config
@@ -310,6 +293,22 @@ fn instance_ids(kind: &dyn Registration, config: &Config) -> Vec<ProviderId> {
         Some(instances) => instances.keys().map(|name| id(name)).collect(),
         None if kind.has_default() => vec![ProviderId::default_instance(kind.name())],
         None => vec![],
+    }
+}
+
+/// `setting` of the instance `id` as `value`. An entry that is no object is
+/// left for the decoder to refuse.
+fn put_setting(config: &mut Config, id: &ProviderId, setting: &str, value: &str) {
+    let instances = config.providers.entry(id.kind.clone()).or_default();
+    let entry = instances.entry(id.name.clone()).or_default();
+    let mut settings = match serde_json::to_value(&*entry) {
+        Ok(Value::Object(settings)) => settings,
+        Ok(Value::Null) => Map::new(),
+        _ => return,
+    };
+    settings.insert(setting.into(), value.into());
+    if let Ok(with_setting) = serde_json::from_value(Value::Object(settings)) {
+        *entry = with_setting;
     }
 }
 
