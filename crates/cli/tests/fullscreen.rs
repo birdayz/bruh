@@ -1,4 +1,4 @@
-//! The full-screen renderer (`bruh --fullscreen`), end to end on a pty.
+//! The default full-screen renderer, end to end on a pty.
 
 #![cfg(unix)]
 
@@ -10,6 +10,18 @@ use harness::{Session, key, says};
 use serde_json::json;
 
 const WAIT: Duration = Duration::from_secs(60);
+
+#[test]
+fn dumb_terminal_stays_inline_even_when_fullscreen_is_requested() {
+    let mut pty = Session::new(&says("ok"))
+        .term("dumb")
+        .config("tui:\n  renderer: fullscreen\n")
+        .start_fullscreen_unready();
+    pty.until_within(WAIT, |vt| vt.prompt().is_some());
+    assert!(!pty.written().contains("\x1b[?1049h"));
+    pty.send(key::CTRL_D);
+    assert!(pty.wait_for_exit(WAIT).success());
+}
 
 /// A conversation whose script asks for the vault once `ask-now` exists.
 fn asks_to_unlock() -> Session {
@@ -89,6 +101,82 @@ fn fullscreen_keeps_what_is_typed_before_the_first_frame() {
     });
 }
 
+// Use a PATH-local Wayland helper, never the desktop's clipboard.
+#[cfg(target_os = "linux")]
+#[test]
+fn fullscreen_reports_copy_and_finishes_it_before_quit_or_browser_handoff() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = Session::directory();
+    std::fs::create_dir_all(&dir).unwrap();
+    let helper = dir.join("wl-copy");
+    std::fs::write(
+        &helper,
+        "#!/bin/sh\nsleep 0.15\ncat > \"$HOME/copied\"\ntest ! -f \"$HOME/fail\"\n",
+    )
+    .unwrap();
+    std::fs::set_permissions(&helper, std::fs::Permissions::from_mode(0o700)).unwrap();
+    let path = format!("PATH={}:/usr/bin:/bin", dir.display());
+    let start = |remote| {
+        let mut pty = Session::new(&says("answer"))
+            .wrapped(&[
+                "env",
+                "-u",
+                "SSH_TTY",
+                "-u",
+                "SSH_CLIENT",
+                "-u",
+                "SSH_CONNECTION",
+                "WAYLAND_DISPLAY=test",
+                "BRUH_FIREFOX=/bin/false",
+                &path,
+                if remote {
+                    "SSH_TTY=/dev/pts/1"
+                } else {
+                    "DISPLAY=:0"
+                },
+            ])
+            .start_fullscreen();
+        pty.type_text("question");
+        pty.send(key::ENTER);
+        pty.until_volatile_within(WAIT, |vt| vt.screen().contains("1 step"));
+        pty
+    };
+    let copied = dir.join("copied");
+    let verify = || {
+        assert_eq!(std::fs::read_to_string(&copied).unwrap(), "question");
+        std::fs::remove_file(&copied).unwrap();
+    };
+    // Tab g y copies the first block.
+    let mut pty = start(false);
+    pty.send(b"\tgy");
+    pty.until_volatile_within(WAIT, |vt| vt.screen().contains("copied 8 chars"));
+    verify();
+    pty.send(b"y\x04");
+    pty.wait_for_exit(WAIT);
+    verify();
+
+    // Require the frontend, not just the helper, to complete before the
+    // browser takes over: a failed helper must trigger the OSC 52 fallback.
+    std::fs::write(dir.join("fail"), "").unwrap();
+    let mut pty = start(false);
+    pty.send(b"\tgy\x0e");
+    pty.until_volatile_within(WAIT, |vt| vt.screen().contains("Esc/Ctrl-N"));
+    verify();
+    let output = pty.written();
+    let request = output
+        .find("\x1b]52;c;cXVlc3Rpb24")
+        .expect("OSC 52 question");
+    let probe = output.find("\x1b_Gi=31").expect("graphics query");
+    assert!(request < probe);
+    drop(pty);
+
+    let mut pty = start(true);
+    pty.send(b"\tgy");
+    pty.until_volatile_within(WAIT, |vt| vt.screen().contains("copy requested (OSC 52)"));
+    assert!(!pty.vt.screen().contains("copied 8 chars"));
+    assert!(!copied.exists());
+}
+
 #[test]
 fn fullscreen_names_the_window_after_the_session_and_gives_it_back() {
     let mut pty = Session::new(&says("ok")).session().start_fullscreen();
@@ -127,4 +215,103 @@ fn fullscreen_does_not_type_a_late_background_reply() {
     pty.type_text("after");
     pty.until_volatile_within(WAIT, |vt| vt.screen().contains("after"));
     assert!(!pty.vt.screen().contains("11;"));
+}
+
+#[test]
+fn fullscreen_shows_background_tasks_and_what_waits_for_the_turn() {
+    let hold = "while [ ! -e release ]; do sleep 0.02; done";
+    let call = |id: &str, args: serde_json::Value| json!({ "calls": [{ "id": id, "name": "bash", "args": args.to_string() }] });
+    let script = json!({ "steps": [
+        call("c1", json!({ "command": hold, "background": true })),
+        call("c2", json!({ "command": format!("touch held; {hold}") })),
+        { "text": "first answer" },
+        { "text": "second answer" },
+        { "text": "third answer" }
+    ] });
+    let mut pty = Session::new(&script.to_string())
+        .size(120, 30)
+        .start_fullscreen();
+    pty.type_text("go");
+    pty.send(key::ENTER);
+    let held = Session::directory().join("held");
+    pty.until_volatile_within(WAIT, |vt| vt.screen().contains("1 bg") && held.exists());
+    pty.type_text("and then this");
+    pty.send(key::ENTER);
+    pty.until_volatile_within(WAIT, |vt| vt.screen().contains("⇢ and then this"));
+    std::fs::write(Session::directory().join("release"), "").unwrap();
+    pty.until_volatile_within(WAIT, |vt| {
+        vt.screen().contains("first answer")
+            && !vt.screen().contains('⇢')
+            && !vt.screen().contains("1 bg")
+    });
+}
+
+#[test]
+fn fullscreen_shows_an_agent_at_work() {
+    let spawn = json!({ "source": "agents.spawn({name:'helper', task:'hold on'});" });
+    let hold = json!({ "command": "while [ ! -e release ]; do sleep 0.02; done" });
+    let script = json!({ "steps": [
+        { "calls": [{ "id": "c1", "name": "script", "args": spawn.to_string() }] },
+        { "text": "Root parked." },
+        { "text": "Root heard it." },
+        { "agent": "helper", "calls": [{ "id": "h1", "name": "bash", "args": hold.to_string() }] },
+        { "agent": "helper", "text": "Released." }
+    ] });
+    let mut pty = Session::new(&script.to_string())
+        .size(120, 30)
+        .start_fullscreen();
+    pty.type_text("delegate");
+    pty.send(key::ENTER);
+    // Its row above the composer, and its name in the bar below it.
+    pty.until_volatile_within(WAIT, |vt| {
+        let screen = vt.screen();
+        let rows: Vec<&str> = screen.lines().filter(|l| l.contains("helper  ")).collect();
+        screen.contains("Root parked.")
+            && rows.iter().any(|row| row.contains("bash while"))
+            && rows.iter().any(|row| row.contains("idle"))
+    });
+    std::fs::write(Session::directory().join("release"), "").unwrap();
+    pty.until_volatile_within(WAIT, |vt| vt.screen().contains("Root heard it."));
+}
+
+#[test]
+fn fullscreen_sends_to_the_child_selected_in_ctrl_t() {
+    let spawn = json!({ "source": "agents.spawn({name:'helper'});" });
+    let script = json!({ "steps": [
+        { "calls": [{ "id": "c1", "name": "script", "args": spawn.to_string() }] },
+        { "text": "Root parked." },
+        { "agent": "helper", "text": "Child only answer." }
+    ] });
+    let mut pty = Session::new(&script.to_string())
+        .size(120, 30)
+        .start_fullscreen();
+    pty.type_text("delegate");
+    pty.send(key::ENTER);
+    pty.until_volatile_within(WAIT, |vt| vt.screen().contains("Root parked."));
+    pty.send(b"\x14");
+    pty.until_volatile_within(WAIT, |vt| vt.screen().contains("Enter view"));
+    pty.send(key::DOWN);
+    pty.send(key::ENTER);
+    pty.until_volatile_within(WAIT, |vt| vt.screen().contains("⇄ viewing helper"));
+    pty.type_text("private question");
+    pty.send(key::ENTER);
+    pty.until_volatile_within(WAIT, |vt| vt.screen().contains("Child only answer."));
+    pty.type_text(":root");
+    pty.send(key::ENTER);
+    pty.until_volatile_within(WAIT, |vt| vt.screen().contains("Root parked."));
+    assert!(!pty.vt.screen().contains("private question"));
+    pty.type_text(":agent helper");
+    pty.send(key::ENTER);
+    pty.until_volatile_within(WAIT, |vt| {
+        vt.screen().contains("private question") && vt.screen().contains("Child only answer.")
+    });
+}
+
+#[test]
+fn fullscreen_runs_a_plugins_command() {
+    let mut pty = Session::new(&says("ok")).start_fullscreen();
+    pty.type_text(":goal");
+    pty.until_volatile_within(WAIT, |vt| vt.screen().contains(":goal   Tab"));
+    pty.send(key::ENTER);
+    pty.until_volatile_within(WAIT, |vt| vt.screen().contains("No goal"));
 }

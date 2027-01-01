@@ -1977,14 +1977,12 @@ fn agent_call(args: &str, palette: &AgentPalette) -> Option<Vec<Span<'static>>> 
     Some(spans)
 }
 
-/// A message another agent sent, headed by who sent it and whether it waits
-/// for an answer, its body rendered as the Markdown a model writes.
-fn agent_message(
-    text: &str,
+/// The heading, gutter and raw Markdown body of a message another agent sent.
+pub fn agent_parts<'a>(
+    text: &'a str,
     width: usize,
-    palette: &MarkdownPalette,
     agents: &AgentPalette,
-) -> Vec<OutputRow> {
+) -> (Line<'static>, Span<'static>, &'a str) {
     let (from, kind, body) = match crate::agents::header(text) {
         Some(header) => {
             let kind = match header.request {
@@ -1999,17 +1997,14 @@ fn agent_message(
     let width = width.max(1);
     let colour = agents.colour(from);
     let chrome = dim().fg(colour);
-    let mut out = vec![
-        Line::default().into(),
-        OutputRow::from(clip_line(
-            Line::from(vec![
-                Span::styled("── ", chrome),
-                Span::styled(from.to_string(), agents.style(from)),
-                Span::styled(kind, dim()),
-            ]),
-            width,
-        )),
-    ];
+    let header = clip_line(
+        Line::from(vec![
+            Span::styled("── ", chrome),
+            Span::styled(from.to_string(), agents.style(from)),
+            Span::styled(kind, dim()),
+        ]),
+        width,
+    );
     // Keep a readable column on wide terminals; shrink only the decorative
     // gutter on tiny ones. Do not trim the body: indentation is Markdown.
     let gutter = match width {
@@ -2019,7 +2014,18 @@ fn agent_message(
         5 => " │ ",
         _ => "  │ ",
     };
-    let content_width = width.saturating_sub(gutter.width()).min(100);
+    (header, Span::styled(gutter, chrome), body)
+}
+
+fn agent_message(
+    text: &str,
+    width: usize,
+    palette: &MarkdownPalette,
+    agents: &AgentPalette,
+) -> Vec<OutputRow> {
+    let (header, gutter, body) = agent_parts(text, width, agents);
+    let mut out = vec![Line::default().into(), OutputRow::from(header)];
+    let content_width = width.max(1).saturating_sub(gutter.width()).min(100);
     let body = md_lines_with_palette(body, content_width, palette);
     let start = body
         .iter()
@@ -2030,7 +2036,7 @@ fn agent_message(
         })
         .unwrap_or(body.len());
     for line in body.into_iter().skip(start) {
-        out.push(line.prepend_span(Span::styled(gutter, chrome)));
+        out.push(line.prepend_span(gutter.clone()));
     }
     out
 }
@@ -2158,7 +2164,9 @@ pub fn stop_evaluated(
     let source = display_input(source).replace('\n', " ");
     let message = display_input(message);
     let mut rows = vec![Line::default()];
-    for (index, text) in message.lines().enumerate() {
+    let mut lines = message.lines();
+    let first = lines.next().unwrap_or_default();
+    for (index, text) in std::iter::once(first).chain(lines).enumerate() {
         rows.push(Line::from(vec![
             Span::styled(
                 if index == 0 {
@@ -2270,6 +2278,46 @@ fn plugin_state_name(state: pb::PluginStateKind) -> &'static str {
     }
 }
 
+/// What the status bar says of the plugins (`goal working`), empty without
+/// any, and its colour.
+pub fn plugin_label(plugins: &[pb::PluginStatusInfo], phase: Phase) -> (String, Color) {
+    let label = plugins
+        .iter()
+        .map(|status| {
+            let label = display_input(&status.label).replace('\n', " ");
+            let state = plugin_state(status);
+            let state = if state == pb::PluginStateKind::Working && phase == Phase::CheckingStop {
+                "checking"
+            } else {
+                plugin_state_name(state)
+            };
+            format!("{label} {state}")
+        })
+        .collect::<Vec<_>>()
+        .join(" · ");
+    let color = if plugins
+        .iter()
+        .any(|s| plugin_state(s) == pb::PluginStateKind::Failed)
+    {
+        ERROR
+    } else if plugins.iter().any(|s| {
+        matches!(
+            plugin_state(s),
+            pb::PluginStateKind::Paused | pb::PluginStateKind::Blocked
+        )
+    }) {
+        Color::Yellow
+    } else if plugins
+        .iter()
+        .any(|s| plugin_state(s) == pb::PluginStateKind::Working)
+    {
+        Color::Cyan
+    } else {
+        Color::Green
+    };
+    (label, color)
+}
+
 /// Frontend activity alongside the core's phase and token accounting.
 #[derive(Default)]
 pub struct Activity {
@@ -2377,40 +2425,7 @@ pub(crate) fn status_with_context(
         .fg(rgb(palette.status.foreground))
         .bg(bar_bg);
 
-    let plugin_label = plugins
-        .iter()
-        .map(|status| {
-            let label = display_input(&status.label).replace('\n', " ");
-            let state = plugin_state(status);
-            let state = if state == pb::PluginStateKind::Working && phase == Phase::CheckingStop {
-                "checking"
-            } else {
-                plugin_state_name(state)
-            };
-            format!("{label} {state}")
-        })
-        .collect::<Vec<_>>()
-        .join(" · ");
-    let plugin_color = if plugins
-        .iter()
-        .any(|s| plugin_state(s) == pb::PluginStateKind::Failed)
-    {
-        ERROR
-    } else if plugins.iter().any(|s| {
-        matches!(
-            plugin_state(s),
-            pb::PluginStateKind::Paused | pb::PluginStateKind::Blocked
-        )
-    }) {
-        Color::Yellow
-    } else if plugins
-        .iter()
-        .any(|s| plugin_state(s) == pb::PluginStateKind::Working)
-    {
-        Color::Cyan
-    } else {
-        Color::Green
-    };
+    let (plugin_label, plugin_color) = plugin_label(&plugins, phase);
     let plugin_style = bar_style.fg(plugin_color).add_modifier(Modifier::BOLD);
     // At very small widths retain the goal state instead of wrapping the bar.
     if !plugin_label.is_empty() && width < state.width() + plugin_label.width() + 3 {
@@ -4738,6 +4753,8 @@ mod tests {
     #[test]
     fn accepted_check_outcomes_are_distinct_chat_rows_not_dim_asides() {
         use pb::StopOutcomeKind;
+        let empty = stop_evaluated("policy", Some(StopOutcomeKind::Completed), "");
+        assert!(text_of(&empty).contains("✓ policy check:"));
         for outcome in [
             StopOutcomeKind::Completed,
             StopOutcomeKind::Continued,

@@ -30,6 +30,30 @@ pub type OwnedSubmitProviderLoginRequestView = ::buffa::view::OwnedView<
 pub type OwnedSubmitProviderLoginResponseView = ::buffa::view::OwnedView<
     crate::proto::bruh::web::v1::__buffa::view::SubmitProviderLoginResponseView<'static>,
 >;
+///Shorthand for `OwnedView<GetProviderSetupRequestView<'static>>`.
+pub type OwnedGetProviderSetupRequestView = ::buffa::view::OwnedView<
+    crate::proto::bruh::web::v1::__buffa::view::GetProviderSetupRequestView<'static>,
+>;
+///Shorthand for `OwnedView<GetProviderSetupResponseView<'static>>`.
+pub type OwnedGetProviderSetupResponseView = ::buffa::view::OwnedView<
+    crate::proto::bruh::web::v1::__buffa::view::GetProviderSetupResponseView<'static>,
+>;
+///Shorthand for `OwnedView<PrepareProviderSetupRequestView<'static>>`.
+pub type OwnedPrepareProviderSetupRequestView = ::buffa::view::OwnedView<
+    crate::proto::bruh::web::v1::__buffa::view::PrepareProviderSetupRequestView<'static>,
+>;
+///Shorthand for `OwnedView<PrepareProviderSetupResponseView<'static>>`.
+pub type OwnedPrepareProviderSetupResponseView = ::buffa::view::OwnedView<
+    crate::proto::bruh::web::v1::__buffa::view::PrepareProviderSetupResponseView<'static>,
+>;
+///Shorthand for `OwnedView<SaveProviderSetupRequestView<'static>>`.
+pub type OwnedSaveProviderSetupRequestView = ::buffa::view::OwnedView<
+    crate::proto::bruh::web::v1::__buffa::view::SaveProviderSetupRequestView<'static>,
+>;
+///Shorthand for `OwnedView<SaveProviderSetupResponseView<'static>>`.
+pub type OwnedSaveProviderSetupResponseView = ::buffa::view::OwnedView<
+    crate::proto::bruh::web::v1::__buffa::view::SaveProviderSetupResponseView<'static>,
+>;
 ///Shorthand for `OwnedView<GetModelInfoRequestView<'static>>`.
 pub type OwnedGetModelInfoRequestView = ::buffa::view::OwnedView<
     crate::proto::bruh::web::v1::__buffa::view::GetModelInfoRequestView<'static>,
@@ -512,6 +536,108 @@ for crate::proto::bruh::web::v1::__buffa::view::SubmitProviderLoginResponseView<
 impl ::connectrpc::Encodable<crate::proto::bruh::web::v1::SubmitProviderLoginResponse>
 for ::buffa::view::OwnedView<
     crate::proto::bruh::web::v1::__buffa::view::SubmitProviderLoginResponseView<'static>,
+> {
+    fn encode(
+        &self,
+        codec: ::connectrpc::CodecFormat,
+    ) -> ::std::result::Result<::buffa::bytes::Bytes, ::connectrpc::ConnectError> {
+        ::connectrpc::__codegen::encode_view_body(self.reborrow(), codec)
+    }
+    /// An `OwnedView` still holds the buffer it was decoded from, so
+    /// its large fields can be handed to the response body by
+    /// reference count instead of copied. The bare view impl above
+    /// cannot do this: it has borrows but no buffer to name.
+    fn encode_segments(
+        &self,
+        codec: ::connectrpc::CodecFormat,
+    ) -> ::std::result::Result<::connectrpc::EncodedBody, ::connectrpc::ConnectError> {
+        ::connectrpc::__codegen::encode_view_body_segments(
+            self.reborrow(),
+            self.bytes(),
+            codec,
+        )
+    }
+}
+impl ::connectrpc::Encodable<crate::proto::bruh::web::v1::GetProviderSetupResponse>
+for crate::proto::bruh::web::v1::__buffa::view::GetProviderSetupResponseView<'_> {
+    fn encode(
+        &self,
+        codec: ::connectrpc::CodecFormat,
+    ) -> ::std::result::Result<::buffa::bytes::Bytes, ::connectrpc::ConnectError> {
+        ::connectrpc::__codegen::encode_view_body(self, codec)
+    }
+}
+impl ::connectrpc::Encodable<crate::proto::bruh::web::v1::GetProviderSetupResponse>
+for ::buffa::view::OwnedView<
+    crate::proto::bruh::web::v1::__buffa::view::GetProviderSetupResponseView<'static>,
+> {
+    fn encode(
+        &self,
+        codec: ::connectrpc::CodecFormat,
+    ) -> ::std::result::Result<::buffa::bytes::Bytes, ::connectrpc::ConnectError> {
+        ::connectrpc::__codegen::encode_view_body(self.reborrow(), codec)
+    }
+    /// An `OwnedView` still holds the buffer it was decoded from, so
+    /// its large fields can be handed to the response body by
+    /// reference count instead of copied. The bare view impl above
+    /// cannot do this: it has borrows but no buffer to name.
+    fn encode_segments(
+        &self,
+        codec: ::connectrpc::CodecFormat,
+    ) -> ::std::result::Result<::connectrpc::EncodedBody, ::connectrpc::ConnectError> {
+        ::connectrpc::__codegen::encode_view_body_segments(
+            self.reborrow(),
+            self.bytes(),
+            codec,
+        )
+    }
+}
+impl ::connectrpc::Encodable<crate::proto::bruh::web::v1::PrepareProviderSetupResponse>
+for crate::proto::bruh::web::v1::__buffa::view::PrepareProviderSetupResponseView<'_> {
+    fn encode(
+        &self,
+        codec: ::connectrpc::CodecFormat,
+    ) -> ::std::result::Result<::buffa::bytes::Bytes, ::connectrpc::ConnectError> {
+        ::connectrpc::__codegen::encode_view_body(self, codec)
+    }
+}
+impl ::connectrpc::Encodable<crate::proto::bruh::web::v1::PrepareProviderSetupResponse>
+for ::buffa::view::OwnedView<
+    crate::proto::bruh::web::v1::__buffa::view::PrepareProviderSetupResponseView<'static>,
+> {
+    fn encode(
+        &self,
+        codec: ::connectrpc::CodecFormat,
+    ) -> ::std::result::Result<::buffa::bytes::Bytes, ::connectrpc::ConnectError> {
+        ::connectrpc::__codegen::encode_view_body(self.reborrow(), codec)
+    }
+    /// An `OwnedView` still holds the buffer it was decoded from, so
+    /// its large fields can be handed to the response body by
+    /// reference count instead of copied. The bare view impl above
+    /// cannot do this: it has borrows but no buffer to name.
+    fn encode_segments(
+        &self,
+        codec: ::connectrpc::CodecFormat,
+    ) -> ::std::result::Result<::connectrpc::EncodedBody, ::connectrpc::ConnectError> {
+        ::connectrpc::__codegen::encode_view_body_segments(
+            self.reborrow(),
+            self.bytes(),
+            codec,
+        )
+    }
+}
+impl ::connectrpc::Encodable<crate::proto::bruh::web::v1::SaveProviderSetupResponse>
+for crate::proto::bruh::web::v1::__buffa::view::SaveProviderSetupResponseView<'_> {
+    fn encode(
+        &self,
+        codec: ::connectrpc::CodecFormat,
+    ) -> ::std::result::Result<::buffa::bytes::Bytes, ::connectrpc::ConnectError> {
+        ::connectrpc::__codegen::encode_view_body(self, codec)
+    }
+}
+impl ::connectrpc::Encodable<crate::proto::bruh::web::v1::SaveProviderSetupResponse>
+for ::buffa::view::OwnedView<
+    crate::proto::bruh::web::v1::__buffa::view::SaveProviderSetupResponseView<'static>,
 > {
     fn encode(
         &self,
@@ -2104,6 +2230,24 @@ pub const BRUH_SERVICE_SUBMIT_PROVIDER_LOGIN_SPEC: ::connectrpc::Spec = ::connec
         ::connectrpc::StreamType::Unary,
     )
     .with_idempotency_level(::connectrpc::IdempotencyLevel::Unknown);
+/// Static [`Spec`](::connectrpc::Spec) for the `GetProviderSetup` RPC, as seen by the server; the generated client passes it with [`origin`](::connectrpc::Spec::origin) `Client` (compare across sides with [`Spec::same_method`](::connectrpc::Spec::same_method)).
+pub const BRUH_SERVICE_GET_PROVIDER_SETUP_SPEC: ::connectrpc::Spec = ::connectrpc::Spec::server(
+        "/bruh.web.v1.BruhService/GetProviderSetup",
+        ::connectrpc::StreamType::Unary,
+    )
+    .with_idempotency_level(::connectrpc::IdempotencyLevel::Unknown);
+/// Static [`Spec`](::connectrpc::Spec) for the `PrepareProviderSetup` RPC, as seen by the server; the generated client passes it with [`origin`](::connectrpc::Spec::origin) `Client` (compare across sides with [`Spec::same_method`](::connectrpc::Spec::same_method)).
+pub const BRUH_SERVICE_PREPARE_PROVIDER_SETUP_SPEC: ::connectrpc::Spec = ::connectrpc::Spec::server(
+        "/bruh.web.v1.BruhService/PrepareProviderSetup",
+        ::connectrpc::StreamType::ServerStream,
+    )
+    .with_idempotency_level(::connectrpc::IdempotencyLevel::Unknown);
+/// Static [`Spec`](::connectrpc::Spec) for the `SaveProviderSetup` RPC, as seen by the server; the generated client passes it with [`origin`](::connectrpc::Spec::origin) `Client` (compare across sides with [`Spec::same_method`](::connectrpc::Spec::same_method)).
+pub const BRUH_SERVICE_SAVE_PROVIDER_SETUP_SPEC: ::connectrpc::Spec = ::connectrpc::Spec::server(
+        "/bruh.web.v1.BruhService/SaveProviderSetup",
+        ::connectrpc::StreamType::Unary,
+    )
+    .with_idempotency_level(::connectrpc::IdempotencyLevel::Unknown);
 /// Static [`Spec`](::connectrpc::Spec) for the `GetModelInfo` RPC, as seen by the server; the generated client passes it with [`origin`](::connectrpc::Spec::origin) `Client` (compare across sides with [`Spec::same_method`](::connectrpc::Spec::same_method)).
 pub const BRUH_SERVICE_GET_MODEL_INFO_SPEC: ::connectrpc::Spec = ::connectrpc::Spec::server(
         "/bruh.web.v1.BruhService/GetModelInfo",
@@ -2515,6 +2659,77 @@ pub trait BruhService: Send + Sync + 'static {
         Output = ::connectrpc::ServiceResult<
             impl ::connectrpc::Encodable<
                 crate::proto::bruh::web::v1::SubmitProviderLoginResponse,
+            > + Send + use<'a, Self>,
+        >,
+    > + Send;
+    /// What first-run setup can set up, in the order to offer it. Looks for local
+    /// servers (docs/specs/setup.md).
+    ///
+    /// `'a` lets the response body borrow from `&self` (e.g. server-resident state).
+    ///
+    /// `request` is borrowed from the request body and is valid for the
+    /// duration of the call; message fields are read directly on it
+    /// (zero-copy). The response cannot borrow from `request` — use
+    /// `.to_owned_message()` (or copy the specific fields) for anything
+    /// returned, stored, or moved into `tokio::spawn`.
+    fn get_provider_setup<'a>(
+        &'a self,
+        ctx: ::connectrpc::RequestContext,
+        request: ::connectrpc::ServiceRequest<
+            '_,
+            crate::proto::bruh::web::v1::GetProviderSetupRequest,
+        >,
+    ) -> impl ::std::future::Future<
+        Output = ::connectrpc::ServiceResult<
+            impl ::connectrpc::Encodable<
+                crate::proto::bruh::web::v1::GetProviderSetupResponse,
+            > + Send + use<'a, Self>,
+        >,
+    > + Send;
+    /// Check requirements, or install the first missing one. Closing cancels it.
+    ///
+    /// `request` is borrowed from the request body and is valid for the
+    /// duration of the call (until the response stream is returned);
+    /// message fields are read directly on it (zero-copy). Data the
+    /// returned stream needs must be copied out or converted via
+    /// `.to_owned_message()`.
+    fn prepare_provider_setup(
+        &self,
+        ctx: ::connectrpc::RequestContext,
+        request: ::connectrpc::ServiceRequest<
+            '_,
+            crate::proto::bruh::web::v1::PrepareProviderSetupRequest,
+        >,
+    ) -> impl ::std::future::Future<
+        Output = ::connectrpc::ServiceResult<
+            ::connectrpc::ServiceStream<
+                impl ::connectrpc::Encodable<
+                    crate::proto::bruh::web::v1::PrepareProviderSetupResponse,
+                > + Send + use<Self>,
+            >,
+        >,
+    > + Send;
+    /// Check one provider, then save it and make new conversations use it.
+    /// Cancelling before the save writes nothing.
+    ///
+    /// `'a` lets the response body borrow from `&self` (e.g. server-resident state).
+    ///
+    /// `request` is borrowed from the request body and is valid for the
+    /// duration of the call; message fields are read directly on it
+    /// (zero-copy). The response cannot borrow from `request` — use
+    /// `.to_owned_message()` (or copy the specific fields) for anything
+    /// returned, stored, or moved into `tokio::spawn`.
+    fn save_provider_setup<'a>(
+        &'a self,
+        ctx: ::connectrpc::RequestContext,
+        request: ::connectrpc::ServiceRequest<
+            '_,
+            crate::proto::bruh::web::v1::SaveProviderSetupRequest,
+        >,
+    ) -> impl ::std::future::Future<
+        Output = ::connectrpc::ServiceResult<
+            impl ::connectrpc::Encodable<
+                crate::proto::bruh::web::v1::SaveProviderSetupResponse,
             > + Send + use<'a, Self>,
         >,
     > + Send;
@@ -3739,6 +3954,92 @@ impl<S: BruhService> BruhServiceExt for S {
                 },
             )
             .with_spec(BRUH_SERVICE_SUBMIT_PROVIDER_LOGIN_SPEC)
+            .route_view(
+                BRUH_SERVICE_SERVICE_NAME,
+                "GetProviderSetup",
+                {
+                    let svc = ::std::sync::Arc::clone(&self);
+                    ::connectrpc::view_handler_fn(move |
+                        ctx,
+                        req: ::buffa::view::OwnedView<
+                            crate::proto::bruh::web::v1::__buffa::view::GetProviderSetupRequestView<
+                                'static,
+                            >,
+                        >,
+                        format|
+                    {
+                        let svc = ::std::sync::Arc::clone(&svc);
+                        async move {
+                            let sreq = ::connectrpc::ServiceRequest::<
+                                crate::proto::bruh::web::v1::GetProviderSetupRequest,
+                            >::from_parts(req.reborrow(), req.bytes());
+                            svc.get_provider_setup(ctx, sreq)
+                                .await?
+                                .encode::<
+                                    crate::proto::bruh::web::v1::GetProviderSetupResponse,
+                                >(format)
+                        }
+                    })
+                },
+            )
+            .with_spec(BRUH_SERVICE_GET_PROVIDER_SETUP_SPEC)
+            .route_view_server_stream::<
+                _,
+                _,
+                crate::proto::bruh::web::v1::PrepareProviderSetupResponse,
+            >(
+                BRUH_SERVICE_SERVICE_NAME,
+                "PrepareProviderSetup",
+                ::connectrpc::view_streaming_handler_fn({
+                    let svc = ::std::sync::Arc::clone(&self);
+                    move |
+                        ctx,
+                        req: ::buffa::view::OwnedView<
+                            crate::proto::bruh::web::v1::__buffa::view::PrepareProviderSetupRequestView<
+                                'static,
+                            >,
+                        >|
+                    {
+                        let svc = ::std::sync::Arc::clone(&svc);
+                        async move {
+                            let sreq = ::connectrpc::ServiceRequest::<
+                                crate::proto::bruh::web::v1::PrepareProviderSetupRequest,
+                            >::from_parts(req.reborrow(), req.bytes());
+                            svc.prepare_provider_setup(ctx, sreq).await
+                        }
+                    }
+                }),
+            )
+            .with_spec(BRUH_SERVICE_PREPARE_PROVIDER_SETUP_SPEC)
+            .route_view(
+                BRUH_SERVICE_SERVICE_NAME,
+                "SaveProviderSetup",
+                {
+                    let svc = ::std::sync::Arc::clone(&self);
+                    ::connectrpc::view_handler_fn(move |
+                        ctx,
+                        req: ::buffa::view::OwnedView<
+                            crate::proto::bruh::web::v1::__buffa::view::SaveProviderSetupRequestView<
+                                'static,
+                            >,
+                        >,
+                        format|
+                    {
+                        let svc = ::std::sync::Arc::clone(&svc);
+                        async move {
+                            let sreq = ::connectrpc::ServiceRequest::<
+                                crate::proto::bruh::web::v1::SaveProviderSetupRequest,
+                            >::from_parts(req.reborrow(), req.bytes());
+                            svc.save_provider_setup(ctx, sreq)
+                                .await?
+                                .encode::<
+                                    crate::proto::bruh::web::v1::SaveProviderSetupResponse,
+                                >(format)
+                        }
+                    })
+                },
+            )
+            .with_spec(BRUH_SERVICE_SAVE_PROVIDER_SETUP_SPEC)
             .route_view(
                 BRUH_SERVICE_SERVICE_NAME,
                 "GetModelInfo",
@@ -5106,6 +5407,24 @@ impl<T: BruhService> ::connectrpc::Dispatcher for BruhServiceServer<T> {
                         .with_spec(BRUH_SERVICE_SUBMIT_PROVIDER_LOGIN_SPEC),
                 )
             }
+            "GetProviderSetup" => {
+                Some(
+                    ::connectrpc::dispatcher::codegen::MethodDescriptor::unary(false)
+                        .with_spec(BRUH_SERVICE_GET_PROVIDER_SETUP_SPEC),
+                )
+            }
+            "PrepareProviderSetup" => {
+                Some(
+                    ::connectrpc::dispatcher::codegen::MethodDescriptor::server_streaming()
+                        .with_spec(BRUH_SERVICE_PREPARE_PROVIDER_SETUP_SPEC),
+                )
+            }
+            "SaveProviderSetup" => {
+                Some(
+                    ::connectrpc::dispatcher::codegen::MethodDescriptor::unary(false)
+                        .with_spec(BRUH_SERVICE_SAVE_PROVIDER_SETUP_SPEC),
+                )
+            }
             "GetModelInfo" => {
                 Some(
                     ::connectrpc::dispatcher::codegen::MethodDescriptor::unary(false)
@@ -5454,6 +5773,50 @@ impl<T: BruhService> ::connectrpc::Dispatcher for BruhServiceServer<T> {
                         .await?
                         .encode::<
                             crate::proto::bruh::web::v1::SubmitProviderLoginResponse,
+                        >(format)
+                })
+            }
+            "GetProviderSetup" => {
+                let svc = ::std::sync::Arc::clone(&self.inner);
+                Box::pin(async move {
+                    let body = ::connectrpc::dispatcher::codegen::request_proto_bytes::<
+                        crate::proto::bruh::web::v1::GetProviderSetupRequest,
+                    >(request.encoded()?, format)?;
+                    let req: crate::proto::bruh::web::v1::__buffa::view::GetProviderSetupRequestView<
+                        '_,
+                    > = ::connectrpc::dispatcher::codegen::decode_borrowed_request_view(
+                        &body,
+                        ctx.decode_options(),
+                    )?;
+                    let req = ::connectrpc::ServiceRequest::<
+                        crate::proto::bruh::web::v1::GetProviderSetupRequest,
+                    >::from_parts(&req, &body);
+                    svc.get_provider_setup(ctx, req)
+                        .await?
+                        .encode::<
+                            crate::proto::bruh::web::v1::GetProviderSetupResponse,
+                        >(format)
+                })
+            }
+            "SaveProviderSetup" => {
+                let svc = ::std::sync::Arc::clone(&self.inner);
+                Box::pin(async move {
+                    let body = ::connectrpc::dispatcher::codegen::request_proto_bytes::<
+                        crate::proto::bruh::web::v1::SaveProviderSetupRequest,
+                    >(request.encoded()?, format)?;
+                    let req: crate::proto::bruh::web::v1::__buffa::view::SaveProviderSetupRequestView<
+                        '_,
+                    > = ::connectrpc::dispatcher::codegen::decode_borrowed_request_view(
+                        &body,
+                        ctx.decode_options(),
+                    )?;
+                    let req = ::connectrpc::ServiceRequest::<
+                        crate::proto::bruh::web::v1::SaveProviderSetupRequest,
+                    >::from_parts(&req, &body);
+                    svc.save_provider_setup(ctx, req)
+                        .await?
+                        .encode::<
+                            crate::proto::bruh::web::v1::SaveProviderSetupResponse,
                         >(format)
                 })
             }
@@ -6364,6 +6727,32 @@ impl<T: BruhService> ::connectrpc::Dispatcher for BruhServiceServer<T> {
                     )
                 })
             }
+            "PrepareProviderSetup" => {
+                let svc = ::std::sync::Arc::clone(&self.inner);
+                Box::pin(async move {
+                    let body = ::connectrpc::dispatcher::codegen::request_proto_bytes::<
+                        crate::proto::bruh::web::v1::PrepareProviderSetupRequest,
+                    >(request, format)?;
+                    let req: crate::proto::bruh::web::v1::__buffa::view::PrepareProviderSetupRequestView<
+                        '_,
+                    > = ::connectrpc::dispatcher::codegen::decode_borrowed_request_view(
+                        &body,
+                        ctx.decode_options(),
+                    )?;
+                    let req = ::connectrpc::ServiceRequest::<
+                        crate::proto::bruh::web::v1::PrepareProviderSetupRequest,
+                    >::from_parts(&req, &body);
+                    let resp = svc.prepare_provider_setup(ctx, req).await?;
+                    Ok(
+                        resp
+                            .map_body(|s| ::connectrpc::dispatcher::codegen::encode_response_stream::<
+                                crate::proto::bruh::web::v1::PrepareProviderSetupResponse,
+                                _,
+                                _,
+                            >(s, format)),
+                    )
+                })
+            }
             "WatchConversations" => {
                 let svc = ::std::sync::Arc::clone(&self.inner);
                 Box::pin(async move {
@@ -6770,6 +7159,139 @@ where
                 &self.transport,
                 &self.config,
                 BRUH_SERVICE_SUBMIT_PROVIDER_LOGIN_SPEC
+                    .with_origin(::connectrpc::SpecOrigin::Client),
+                request,
+                options,
+            )
+            .await
+    }
+    /// Call the GetProviderSetup RPC. Sends a request to /bruh.web.v1.BruhService/GetProviderSetup.
+    pub async fn get_provider_setup(
+        &self,
+        request: crate::proto::bruh::web::v1::GetProviderSetupRequest,
+    ) -> Result<
+        ::connectrpc::client::UnaryResponse<
+            ::buffa::view::OwnedView<
+                crate::proto::bruh::web::v1::__buffa::view::GetProviderSetupResponseView<
+                    'static,
+                >,
+            >,
+        >,
+        ::connectrpc::ConnectError,
+    > {
+        self.get_provider_setup_with_options(
+                request,
+                ::connectrpc::client::CallOptions::default(),
+            )
+            .await
+    }
+    /// Call the GetProviderSetup RPC with explicit per-call options. Options override [`ClientConfig`](::connectrpc::client::ClientConfig) defaults.
+    pub async fn get_provider_setup_with_options(
+        &self,
+        request: crate::proto::bruh::web::v1::GetProviderSetupRequest,
+        options: ::connectrpc::client::CallOptions,
+    ) -> Result<
+        ::connectrpc::client::UnaryResponse<
+            ::buffa::view::OwnedView<
+                crate::proto::bruh::web::v1::__buffa::view::GetProviderSetupResponseView<
+                    'static,
+                >,
+            >,
+        >,
+        ::connectrpc::ConnectError,
+    > {
+        ::connectrpc::client::call_unary(
+                &self.transport,
+                &self.config,
+                BRUH_SERVICE_GET_PROVIDER_SETUP_SPEC
+                    .with_origin(::connectrpc::SpecOrigin::Client),
+                request,
+                options,
+            )
+            .await
+    }
+    /// Call the PrepareProviderSetup RPC. Sends a request to /bruh.web.v1.BruhService/PrepareProviderSetup.
+    pub async fn prepare_provider_setup(
+        &self,
+        request: crate::proto::bruh::web::v1::PrepareProviderSetupRequest,
+    ) -> Result<
+        ::connectrpc::client::ServerStream<
+            T::ResponseBody,
+            crate::proto::bruh::web::v1::__buffa::view::PrepareProviderSetupResponseView<
+                'static,
+            >,
+        >,
+        ::connectrpc::ConnectError,
+    > {
+        self.prepare_provider_setup_with_options(
+                request,
+                ::connectrpc::client::CallOptions::default(),
+            )
+            .await
+    }
+    /// Call the PrepareProviderSetup RPC with explicit per-call options. Options override [`ClientConfig`](::connectrpc::client::ClientConfig) defaults.
+    pub async fn prepare_provider_setup_with_options(
+        &self,
+        request: crate::proto::bruh::web::v1::PrepareProviderSetupRequest,
+        options: ::connectrpc::client::CallOptions,
+    ) -> Result<
+        ::connectrpc::client::ServerStream<
+            T::ResponseBody,
+            crate::proto::bruh::web::v1::__buffa::view::PrepareProviderSetupResponseView<
+                'static,
+            >,
+        >,
+        ::connectrpc::ConnectError,
+    > {
+        ::connectrpc::client::call_server_stream(
+                &self.transport,
+                &self.config,
+                BRUH_SERVICE_PREPARE_PROVIDER_SETUP_SPEC
+                    .with_origin(::connectrpc::SpecOrigin::Client),
+                request,
+                options,
+            )
+            .await
+    }
+    /// Call the SaveProviderSetup RPC. Sends a request to /bruh.web.v1.BruhService/SaveProviderSetup.
+    pub async fn save_provider_setup(
+        &self,
+        request: crate::proto::bruh::web::v1::SaveProviderSetupRequest,
+    ) -> Result<
+        ::connectrpc::client::UnaryResponse<
+            ::buffa::view::OwnedView<
+                crate::proto::bruh::web::v1::__buffa::view::SaveProviderSetupResponseView<
+                    'static,
+                >,
+            >,
+        >,
+        ::connectrpc::ConnectError,
+    > {
+        self.save_provider_setup_with_options(
+                request,
+                ::connectrpc::client::CallOptions::default(),
+            )
+            .await
+    }
+    /// Call the SaveProviderSetup RPC with explicit per-call options. Options override [`ClientConfig`](::connectrpc::client::ClientConfig) defaults.
+    pub async fn save_provider_setup_with_options(
+        &self,
+        request: crate::proto::bruh::web::v1::SaveProviderSetupRequest,
+        options: ::connectrpc::client::CallOptions,
+    ) -> Result<
+        ::connectrpc::client::UnaryResponse<
+            ::buffa::view::OwnedView<
+                crate::proto::bruh::web::v1::__buffa::view::SaveProviderSetupResponseView<
+                    'static,
+                >,
+            >,
+        >,
+        ::connectrpc::ConnectError,
+    > {
+        ::connectrpc::client::call_unary(
+                &self.transport,
+                &self.config,
+                BRUH_SERVICE_SAVE_PROVIDER_SETUP_SPEC
                     .with_origin(::connectrpc::SpecOrigin::Client),
                 request,
                 options,

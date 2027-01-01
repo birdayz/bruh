@@ -889,22 +889,33 @@ impl ScriptSettings {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields, rename_all = "kebab-case")]
 pub struct Tui {
+    /// Which display to use unless overridden on the command line.
+    #[serde(skip_serializing_if = "is_default")]
+    pub renderer: TuiRenderer,
     pub resize_scrollback: ResizeScrollback,
     /// Newest display entries one rebuild or resume writes to native
     /// scrollback; 0 writes them all.
     #[serde(skip_serializing_if = "Tui::is_default_items")]
     pub scrollback_items: usize,
     /// The full-screen terminal's background; `auto` asks the terminal.
-    #[serde(skip_serializing_if = "is_auto")]
+    #[serde(skip_serializing_if = "is_default")]
     pub theme: TuiTheme,
     /// The colours the full-screen terminal draws with; `auto` reads the
     /// environment.
-    #[serde(skip_serializing_if = "is_auto")]
+    #[serde(skip_serializing_if = "is_default")]
     pub colors: TuiColors,
 }
 
-fn is_auto<T: Default + PartialEq>(value: &T) -> bool {
+fn is_default<T: Default + PartialEq>(value: &T) -> bool {
     *value == T::default()
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum TuiRenderer {
+    Inline,
+    #[default]
+    Fullscreen,
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -966,6 +977,7 @@ impl TryFrom<ColorsShape> for TuiColors {
 impl Default for Tui {
     fn default() -> Self {
         Self {
+            renderer: TuiRenderer::default(),
             resize_scrollback: ResizeScrollback::default(),
             scrollback_items: Self::DEFAULT_ITEMS,
             theme: TuiTheme::default(),
@@ -1679,6 +1691,15 @@ pub fn load(path: &Path) -> Result<Config> {
 }
 
 pub fn save_selection(path: &Path, selection: Selection) -> Result<()> {
+    save_selection_after(path, selection, |_| Ok(()))
+}
+
+/// `before` is given what the file will hold, right before it is replaced.
+fn save_selection_after(
+    path: &Path,
+    selection: Selection,
+    before: impl FnOnce(&Config) -> Result<()>,
+) -> Result<()> {
     selection.provider.validate()?;
     let _lock = config_write_lock(path)?;
     // Read at the write point so unrelated live sections survive a picker action.
@@ -1690,12 +1711,97 @@ pub fn save_selection(path: &Path, selection: Selection) -> Result<()> {
     expected.version = 1;
     expected.selection = Some(selection.clone());
 
-    if let Some(patched) = patch_selection_yaml(raw.as_deref().unwrap_or(""), &selection)
-        && verify_patched_config(path, &patched, &expected)
-    {
-        return write_private(path, patched.as_bytes());
+    let text = match patch_selection_yaml(raw.as_deref().unwrap_or(""), &selection) {
+        Some(patched) if verify_patched_config(path, &patched, &expected) => patched,
+        _ => serde_yaml::to_string(&expected)?,
+    };
+    check_config_size(&text)?;
+    let staged = stage_private(path, text.as_bytes())?;
+    before(&expected)?;
+    staged.replace()
+}
+
+fn check_config_size(text: &str) -> Result<()> {
+    let limit = crate::file::MAX_FILE_BYTES;
+    anyhow::ensure!(
+        text.len() as u64 <= limit,
+        "configuration is larger than {limit} bytes"
+    );
+    Ok(())
+}
+
+/// Save what first-run setup decided (docs/specs/setup.md): `selection`, and a
+/// server's `address` as (setting, value) of `id`. Unlike the other writers it
+/// never rewrites the file for an address: where the setting cannot be added in
+/// place, nothing is written and the error holds the lines to add by hand.
+/// `before` runs once the edit is known to work, before the file is replaced.
+/// When writing an address, `after_address` runs only after the rename and
+/// parent sync. Both callbacks run under the config lock.
+pub fn save_provider_setup(
+    path: &Path,
+    id: &ProviderId,
+    address: Option<(&str, &str)>,
+    selection: Option<Selection>,
+    before: impl FnOnce(&Config) -> Result<()>,
+    after_address: impl FnOnce() -> Result<()>,
+) -> Result<()> {
+    let Some((setting, value)) = address else {
+        return match selection {
+            Some(selection) => save_selection_after(path, selection, |expected| {
+                validate_for_write(path, expected)?;
+                before(expected)
+            }),
+            None => {
+                let _lock = config_write_lock(path)?;
+                let raw = read_config_text(path)?.unwrap_or_default();
+                check_config_size(&raw)?;
+                let current = parse_config_text(path, &raw)?;
+                validate_for_write(path, &current)?;
+                before(&current)
+            }
+        };
+    };
+    id.validate()?;
+    let _lock = config_write_lock(path)?;
+    let raw = read_config_text(path)?.unwrap_or_default();
+    let current = parse_config_text(path, &raw)?;
+    let mut expected = current.clone();
+    expected.version = 1;
+    let entry = expected
+        .providers
+        .entry(id.kind.clone())
+        .or_default()
+        .entry(id.name.clone())
+        .or_default();
+    if entry.is_null() {
+        *entry = serde_yaml::Value::Mapping(Default::default());
     }
-    save_config(path, &expected)
+    if let Some(settings) = entry.as_mapping_mut() {
+        settings.insert(setting.into(), value.into());
+    }
+    let keys = ["providers", &id.kind, &id.name, setting];
+    let scalar = serde_yaml::to_string(value)?;
+    let mut patched = Some(strip_root_entry(&raw, "computers"));
+    if let Some(selection) = selection {
+        patched = patched.and_then(|text| patch_selection_yaml(&text, &selection));
+        expected.selection = Some(selection);
+    }
+    let patched = patched
+        .and_then(|text| patch_nested_yaml(&text, &keys, scalar.trim_end()))
+        .filter(|text| verify_patched_config(path, text, &expected))
+        .with_context(|| {
+            format!(
+                "{} cannot be edited in place; add this to it:\n{}",
+                path.display(),
+                nested_yaml(&keys, scalar.trim_end(), 0, "\n")
+            )
+        })?;
+    validate_for_write(path, &expected)?;
+    check_config_size(&patched)?;
+    let staged = stage_private(path, patched.as_bytes())?;
+    before(&current)?;
+    staged.replace()?;
+    after_address()
 }
 
 pub fn save_mcp_enabled(path: &Path, id: &str, enabled: bool) -> Result<()> {
@@ -2011,11 +2117,15 @@ fn save_sandboxes(
     write_private(&sandboxes_path(config), &bytes)
 }
 
-// Computer/MCP toggles and provider selection share atomic read/modify/write.
-fn config_write_lock(path: &Path) -> Result<std::fs::File> {
-    std::fs::create_dir_all(path.parent().unwrap_or_else(|| Path::new(".")))?;
+pub(crate) fn config_lock_path(path: &Path) -> PathBuf {
     let mut name = path.as_os_str().to_os_string();
     name.push(".lock");
+    PathBuf::from(name)
+}
+
+// Computer/MCP toggles and provider selection share atomic read/modify/write.
+pub(crate) fn config_write_lock(path: &Path) -> Result<std::fs::File> {
+    std::fs::create_dir_all(path.parent().unwrap_or_else(|| Path::new(".")))?;
     let mut options = std::fs::OpenOptions::new();
     options.read(true).write(true).create(true).truncate(false);
     #[cfg(unix)]
@@ -2023,7 +2133,7 @@ fn config_write_lock(path: &Path) -> Result<std::fs::File> {
         use std::os::unix::fs::OpenOptionsExt;
         options.mode(0o600).custom_flags(libc::O_NOFOLLOW);
     }
-    let file = options.open(PathBuf::from(name))?;
+    let file = options.open(config_lock_path(path))?;
     file.lock()?;
     Ok(file)
 }
@@ -2825,12 +2935,126 @@ fn patch_yaml_scalar(text: &str, section: &str, key: &str, value: &str) -> Optio
     ))
 }
 
+/// `a: {b: {c: value}}` in block style, `indent` spaces in.
+fn nested_yaml(keys: &[&str], value: &str, indent: usize, eol: &str) -> String {
+    let mut out = String::new();
+    for (depth, key) in keys.iter().enumerate() {
+        let pad = " ".repeat(indent + 2 * depth);
+        let value = if depth + 1 == keys.len() {
+            format!(" {value}")
+        } else {
+            String::new()
+        };
+        out.push_str(&format!("{pad}{key}:{value}{eol}"));
+    }
+    out
+}
+
+/// `text` with the scalar at the path `keys` set to `value` (already YAML),
+/// adding what is missing of the path and touching no other line. Unlike
+/// [`patch_yaml_scalar`] it goes deeper and adds at a mapping's end. `None` where
+/// a mapping on the path is written inline or the old value is no plain scalar.
+fn patch_nested_yaml(text: &str, keys: &[&str], value: &str) -> Option<String> {
+    let eol = detect_eol(text);
+    let lines = split_yaml_lines(text);
+    let (root_indent, mut entries, _) = find_mapping_entries(&lines, 0, lines.len(), true)?;
+    if root_indent != 0 {
+        return None;
+    }
+    let mut indent = 0;
+    // Where a new entry of the mapping at this depth goes.
+    let mut last = entries.last().map(|entry| entry.last_content_line);
+    for (depth, key) in keys.iter().enumerate() {
+        let rest = &keys[depth..];
+        let Some(entry) = entries.iter().find(|entry| entry.key == *key) else {
+            let Some(last) = last else {
+                // Nothing but comments.
+                let mut out = text.to_string();
+                if !out.is_empty() && !out.ends_with('\n') {
+                    out.push_str(eol);
+                }
+                out.push_str(&format!("version: 1{eol}"));
+                out.push_str(&nested_yaml(rest, value, 0, eol));
+                return Some(out);
+            };
+            let block = nested_yaml(rest, value, indent, eol);
+            return Some(insert_after(text, &lines, last, &block, eol));
+        };
+        let line = &lines[entry.key_line];
+        if depth + 1 == keys.len() {
+            if entry.last_content_line != entry.key_line {
+                return None;
+            }
+            // Keep a comment after the value; what is no plain or quoted
+            // scalar fails the caller's comparison.
+            let start = line.start + line.raw.len() - entry.inline_rest.len();
+            let old = entry.inline_rest;
+            let end = old.find(" #").unwrap_or(old.trim_end().len());
+            return Some(format!(
+                "{} {value}{}",
+                &text[..start],
+                &text[start + end..]
+            ));
+        }
+        if matches!(entry.inline_rest.trim(), "{}" | "null" | "~") {
+            let block = nested_yaml(rest, value, indent, eol);
+            return Some(replace_entry_span(text, &lines, entry, &block));
+        }
+        if inline_value_has_content(entry.inline_rest) {
+            return None;
+        }
+        let (first, end) = (entry.key_line + 1, entry.last_content_line + 1);
+        let (child_indent, children, _) = find_mapping_entries(&lines, first, end, false)?;
+        last = Some(entry.last_content_line);
+        indent = if children.is_empty() {
+            indent + 2
+        } else {
+            child_indent
+        };
+        entries = children;
+    }
+    None
+}
+
 fn save_config(path: &Path, config: &Config) -> Result<()> {
     write_private(path, serde_yaml::to_string(config)?.as_bytes())
 }
 
 /// Atomically replace `path` (following symlinks to their target) with an owner-only file.
-fn write_private(path: &Path, bytes: &[u8]) -> Result<()> {
+pub(crate) fn write_private(path: &Path, bytes: &[u8]) -> Result<()> {
+    stage_private(path, bytes)?.replace()
+}
+
+/// A written file beside the one it is to replace.
+struct Staged {
+    file: tempfile::NamedTempFile,
+    target: PathBuf,
+}
+
+/// A failed sync cannot undo a successful rename. Callers must not treat
+/// this as a validation error and tell a person that nothing was written.
+#[derive(Debug)]
+pub struct Replaced(PathBuf);
+
+impl fmt::Display for Replaced {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(
+            f,
+            "{} replaced, but durability is uncertain",
+            self.0.display()
+        )
+    }
+}
+
+impl Staged {
+    fn replace(self) -> Result<()> {
+        self.file.persist(&self.target)?;
+        sync_parent(self.target.parent().unwrap_or_else(|| Path::new(".")))
+            .context(Replaced(self.target))
+    }
+}
+
+fn stage_private(path: &Path, bytes: &[u8]) -> Result<Staged> {
     let target = bruh_core::resolve_write_target(path)
         .with_context(|| format!("resolve {}", path.display()))?;
     let parent = target.parent().unwrap_or_else(|| Path::new("."));
@@ -2844,9 +3068,7 @@ fn write_private(path: &Path, bytes: &[u8]) -> Result<()> {
     }
     file.write_all(bytes)?;
     file.as_file().sync_all()?;
-    file.persist(&target)?;
-    sync_parent(parent)?;
-    Ok(())
+    Ok(Staged { file, target })
 }
 
 #[cfg(unix)]
@@ -3617,6 +3839,17 @@ mod tests {
                 .contains("scrollback-items")
         );
         assert!(serde_yaml::from_str::<Config>("tui: {scrollback-items: -1}").is_err());
+    }
+
+    #[test]
+    fn tui_renderer_defaults_to_fullscreen_and_round_trips() {
+        let default: Config = serde_yaml::from_str("version: 1\n").unwrap();
+        assert_eq!(default.tui.renderer, TuiRenderer::Fullscreen);
+        let set: Config = serde_yaml::from_str("tui: {renderer: inline}").unwrap();
+        assert_eq!(set.tui.renderer, TuiRenderer::Inline);
+        let saved = serde_yaml::to_string(&set).unwrap();
+        assert_eq!(serde_yaml::from_str::<Config>(&saved).unwrap(), set);
+        assert!(serde_yaml::from_str::<Config>("tui: {renderer: other}").is_err());
     }
 
     #[test]
@@ -4543,6 +4776,129 @@ providers: {custom: {future: {}}}
         assert!(no_sel_written.contains("# Header"), "{no_sel_written}");
         assert!(no_sel_written.contains("# Tail"), "{no_sel_written}");
         assert_eq!(load(&no_sel_path).unwrap().selection.unwrap().model, "m1");
+    }
+
+    #[test]
+    fn setup_adds_an_address_and_changes_no_other_line() {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("config.yaml");
+        let id = ProviderId::new("server", "default");
+        let save = |text: Option<&str>| {
+            let _ = std::fs::remove_file(&path);
+            if let Some(text) = text {
+                std::fs::write(&path, text).unwrap();
+            }
+            let selection = Selection {
+                provider: id.clone(),
+                model: "m".into(),
+                effort: None,
+            };
+            let address = Some(("base_url", "https://new.example/v1"));
+            save_provider_setup(&path, &id, address, Some(selection), |_| Ok(()), || Ok(()))
+                .unwrap();
+            std::fs::read_to_string(&path).unwrap()
+        };
+        let selection =
+            "selection:\n  provider:\n    type: server\n    name: default\n  model: m\n";
+        let added = "providers:\n  server:\n    default:\n      base_url: https://new.example/v1\n";
+
+        assert_eq!(save(None), format!("version: 1\n{selection}{added}"));
+        assert_eq!(
+            save(Some("# mine\n")),
+            format!("# mine\nversion: 1\n{selection}{added}")
+        );
+        assert_eq!(
+            save(Some("version: 1\nproviders: {}\n# end\n")),
+            format!("version: 1\n{added}{selection}# end\n")
+        );
+        assert_eq!(
+            save(Some("version: 1\r\nproviders:\r\n")),
+            format!("version: 1\n{added}{selection}").replace('\n', "\r\n")
+        );
+        // Another kind, another instance, this instance, its old address.
+        let kept = "version: 1\nproviders:\n    # accounts\n    other:\n        work: {} # kept\n";
+        let server = "    server:\n";
+        let second = "        second: {base_url: 'https://2.example'}\n";
+        assert_eq!(
+            save(Some(&format!("{kept}\n# tail\n"))),
+            format!(
+                "{kept}    server:\n      default:\n        base_url: https://new.example/v1\n{selection}\n# tail\n"
+            )
+        );
+        let instance = "        default:\n            # slow\n            model: big # why\n";
+        for (old, new) in [
+            (
+                second.to_string(),
+                format!("{second}        default:\n          base_url: https://new.example/v1\n"),
+            ),
+            (
+                instance.to_string(),
+                format!("{instance}            base_url: https://new.example/v1\n"),
+            ),
+            (
+                format!("{instance}            base_url: 'http://old/#/v1' # gateway\n"),
+                format!("{instance}            base_url: https://new.example/v1 # gateway\n"),
+            ),
+        ] {
+            assert_eq!(
+                save(Some(&format!("{kept}{server}{old}"))),
+                format!("{kept}{server}{new}{selection}")
+            );
+        }
+    }
+
+    #[test]
+    fn a_failed_config_rename_never_installs_the_new_server_key() {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("config.yaml");
+        let id = ProviderId::default_instance("server");
+        let address = Some(("base_url", "https://new.example/v1"));
+        let result = save_provider_setup(
+            &path,
+            &id,
+            address,
+            None,
+            |_| {
+                // Make the prepared rename fail, after validation.
+                std::fs::create_dir(&path)?;
+                Ok(())
+            },
+            || panic!("a new key must not be installed"),
+        );
+        assert!(result.is_err());
+        assert!(path.is_dir());
+    }
+
+    #[test]
+    fn setup_writes_nothing_where_an_address_cannot_be_added_in_place() {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("config.yaml");
+        let id = ProviderId::new("server", "default");
+        for text in [
+            "version: 1\nproviders: {server: {default: {}}}\n",
+            "version: 1\nproviders:\n  server: {default: {model: m}} # mine\n",
+            "version: 1\nproviders: [\n",
+        ] {
+            std::fs::write(&path, text).unwrap();
+            let address = Some(("base_url", "https://new.example/v1"));
+            let error = save_provider_setup(
+                &path,
+                &id,
+                address,
+                None,
+                |_| panic!("nothing else may be written either"),
+                || panic!("the address was not saved"),
+            )
+            .unwrap_err();
+            assert_eq!(std::fs::read_to_string(&path).unwrap(), text);
+            if !text.ends_with("[\n") {
+                let error = format!("{error:#}");
+                assert!(
+                    error.contains("add this to it:\nproviders:\n  server:\n    default:\n      base_url: https://new.example/v1"),
+                    "{error}"
+                );
+            }
+        }
     }
 
     #[cfg(unix)]

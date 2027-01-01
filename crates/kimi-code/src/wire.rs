@@ -271,6 +271,14 @@ impl Accumulator {
         };
         match self.finish_reason.as_deref() {
             Some("stop" | "tool_calls") => {}
+            Some("length") if self.interruption_usage().is_some() => {
+                return Err(ResponseFailure::truncated(
+                    "kimi-code: response cut off at the output limit (length)",
+                    self.usage,
+                    self.ttft,
+                )
+                .into());
+            }
             Some(reason) => {
                 return Err(fail(format!(
                     "kimi-code: response did not complete: {reason}"
@@ -623,6 +631,30 @@ mod tests {
     }
 
     #[test]
+    fn length_notice_requires_a_reported_count() {
+        let (tx, _rx) = bruh_core::event::channel();
+        for (usage, measured) in [
+            (json!({}), false),
+            (json!({"completion_tokens":0}), true),
+            (
+                json!({"completion_tokens_details":{"reasoning_tokens":5}}),
+                true,
+            ),
+        ] {
+            let mut acc = Accumulator::new("fixture", Instant::now());
+            acc.event(
+                &json!({"choices":[{"delta":{},"finish_reason":"length"}],"usage":usage}),
+                &tx,
+            )
+            .unwrap();
+            let error = acc.finish().unwrap_err();
+            let failure = error.downcast_ref::<ResponseFailure>();
+            assert_eq!(failure.is_some_and(ResponseFailure::is_truncated), measured);
+            assert_eq!(failure.is_some_and(ResponseFailure::is_resample), measured);
+        }
+    }
+
+    #[test]
     fn truncated_stream_is_an_error() {
         let (tx, _) = bruh_core::event::channel();
         let mut acc = Accumulator::new("k3", Instant::now());
@@ -716,7 +748,7 @@ mod tests {
     fn terminal_failures_preserve_usage_and_empty_stop_is_silent() {
         let (tx, _) = bruh_core::event::channel();
 
-        // Truncated with usage -> non-silent ResponseFailure carrying usage and ttft.
+        // Truncated with usage -> output-limit resample carrying usage and ttft.
         let mut acc = Accumulator::new("k3", Instant::now() - Duration::from_secs(1));
         acc.event(
             &json!({"choices":[{"delta":{"content":"partial"},"finish_reason":"length"}],"usage":{"prompt_tokens":12,"completion_tokens":5}}),
@@ -725,7 +757,7 @@ mod tests {
         .unwrap();
         let err = acc.finish().unwrap_err();
         let failure = err.downcast_ref::<ResponseFailure>().unwrap();
-        assert!(!failure.is_silent());
+        assert!(failure.is_truncated() && !failure.is_silent());
         assert_eq!(failure.usage().input, 12);
         assert_eq!(failure.usage().output, 5);
         assert!(failure.ttft().is_some());

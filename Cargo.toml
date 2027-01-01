@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/compute", "crates/compute-docker", "crates/compute-substrate", "crates/compute-sandbox", "crates/compute-gce", "crates/sandbox-api", "crates/sandbox-guestd", "crates/sandbox-hostd", "crates/sandbox-cli", "crates/goal", "crates/proto", "crates/web", "crates/core", "crates/computers", "crates/skills", "crates/session-store", "crates/config", "crates/mcp", "crates/anthropic", "crates/kimi-code", "crates/deepseek", "crates/google-ai", "crates/chat-completions", "crates/openai-compat", "crates/browser", "crates/desktop", "crates/phone", "crates/md", "crates/shell", "crates/agents", "crates/script", "crates/secrets", "crates/speech", "crates/review", "crates/review-harness", "crates/testkit", "crates/tui", "crates/tui-fullscreen-tachyonfx", "crates/cli", "crates/cli/examples/extension"]
+members = ["crates/compute", "crates/compute-docker", "crates/compute-substrate", "crates/compute-sandbox", "crates/compute-gce", "crates/sandbox-api", "crates/sandbox-guestd", "crates/sandbox-hostd", "crates/sandbox-cli", "crates/goal", "crates/proto", "crates/web", "crates/core", "crates/computers", "crates/skills", "crates/session-store", "crates/config", "crates/mcp", "crates/anthropic", "crates/claude-code-sdk", "crates/codex", "crates/kimi-code", "crates/deepseek", "crates/google-ai", "crates/chat-completions", "crates/openai-compat", "crates/browser", "crates/desktop", "crates/phone", "crates/md", "crates/shell", "crates/agents", "crates/script", "crates/secrets", "crates/speech", "crates/review", "crates/review-harness", "crates/testkit", "crates/tui", "crates/tui-fullscreen-tachyonfx", "crates/cli", "crates/cli/examples/extension"]
 # A patched dependency, not a member (see third_party/rquickjs-sys/PATCHES.md).
 exclude = ["third_party/rquickjs-sys"]
 
@@ -29,6 +29,8 @@ bruh-session-store = { path = "crates/session-store" }
 bruh-config = { path = "crates/config" }
 bruh-mcp = { path = "crates/mcp" }
 bruh-anthropic = { path = "crates/anthropic" }
+bruh-claude-code-sdk = { path = "crates/claude-code-sdk" }
+bruh-codex = { path = "crates/codex" }
 bruh-kimi-code = { path = "crates/kimi-code" }
 bruh-deepseek = { path = "crates/deepseek" }
 bruh-google-ai = { path = "crates/google-ai" }
@@ -48,6 +50,12 @@ bruh-review-harness = { path = "crates/review-harness" }
 bruh-tui = { path = "crates/tui" }
 bruh-tui-fullscreen-tachyonfx = { path = "crates/tui-fullscreen-tachyonfx" }
 
+# OpenAI Codex's API crates, for the codex provider's `upstream` client
+# (crates/codex/README.md). They are not published; all three share one revision.
+codex-api = { git = "https://github.com/openai/codex", rev = "0c329ad2c9d5a2592128a1d536c66e16f9397e46" }
+codex-client = { git = "https://github.com/openai/codex", rev = "0c329ad2c9d5a2592128a1d536c66e16f9397e46" }
+codex-protocol = { git = "https://github.com/openai/codex", rev = "0c329ad2c9d5a2592128a1d536c66e16f9397e46" }
+
 anyhow = "1"
 async-trait = "0.1"
 base64 = "0.22"
@@ -61,6 +69,10 @@ tokio = { version = "1", features = ["rt-multi-thread", "macros", "process", "ti
 # QuickJS-ng with V8's stack frames and error messages, for Node's library
 # (RFC 0024); the diff against the published crate is in PATCHES.md there.
 rquickjs-sys = { path = "third_party/rquickjs-sys" }
+# The pinned Codex crates need the proxy and deflate features of OpenAI's forks
+# (tokio-tungstenite 0.28, tungstenite 0.27). Other crates use 0.29, unpatched.
+tokio-tungstenite = { git = "https://github.com/openai-oss-forks/tokio-tungstenite", rev = "0e5b2d73aa18dd9f0a50ee9ff199d5aef7594186" }
+tungstenite = { git = "https://github.com/openai-oss-forks/tungstenite-rs", rev = "4fffad30fe373adbdcffab9545e9e9bf4f2fc19f" }
 
 # The script runtime boots Node's JavaScript library in every execution; with
 # QuickJS's C and its Rust bindings unoptimized, that costs a debug build

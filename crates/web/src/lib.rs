@@ -114,6 +114,55 @@ pub trait McpServers: Send + Sync {
     }
 }
 
+/// First-run provider setup (docs/specs/setup.md). The application knows the
+/// provider kinds and where things are saved.
+#[async_trait]
+pub trait ProviderSetup: Send + Sync {
+    async fn list(&self) -> proto::bruh::web::v1::GetProviderSetupResponse;
+    /// Check the provider's prerequisites; install only when explicitly asked.
+    async fn prepare(
+        &self,
+        _provider: ProviderId,
+        _install: bool,
+    ) -> Result<Vec<proto::bruh::web::v1::SetupRequirement>> {
+        anyhow::bail!("this host cannot prepare a provider")
+    }
+    /// What a person can correct is a `SetupProblem`, and nothing is saved. An
+    /// error is a request that makes no sense or a host that failed, after
+    /// saving if it says so. Neither holds the key.
+    async fn save(&self, request: SetupRequest) -> Result<SetupResult>;
+}
+
+pub use proto::bruh::web::v1::__buffa::oneof::save_provider_setup_response::Result as SetupResult;
+
+/// `SaveProviderSetupRequest`, its key wiped when dropped. No `Debug`.
+pub struct SetupRequest {
+    pub provider: ProviderId,
+    pub key: Option<zeroize::Zeroizing<String>>,
+    pub address: Option<String>,
+    pub model: Option<String>,
+    pub select: bool,
+    pub unchecked: bool,
+}
+
+/// The provider a conversation would run on is not ready. `CreateConversation`
+/// reports it typed, so that a frontend can offer setup.
+#[derive(Debug)]
+pub struct ProviderNotReady {
+    pub provider: ProviderId,
+    pub reason: String,
+    /// Someone named it; otherwise it is only the built-in default.
+    pub chosen: bool,
+}
+
+impl std::fmt::Display for ProviderNotReady {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.reason)
+    }
+}
+
+impl std::error::Error for ProviderNotReady {}
+
 /// Where a conversation's agents run their machine tools, for the indicator
 /// beside the agent on screen (`docs/specs/computers.md#indicator`). The
 /// application owns the computer catalog.
@@ -186,8 +235,17 @@ pub trait Factory: Send + Sync {
     }
     fn provider(&self, id: Option<&ProviderId>) -> Result<Arc<dyn Provider>>;
     fn providers(&self) -> Vec<ProviderChoice>;
+    /// Whether an unchosen start may offer setup automatically. Hosts opt in
+    /// using the existing provider list, not another round of readiness checks.
+    fn first_run(&self, _providers: &[ProviderChoice]) -> bool {
+        false
+    }
     /// Login for configured provider instances; the frontend owns each attempt.
     fn provider_login(&self) -> Option<Arc<dyn ProviderLogin>> {
+        None
+    }
+    /// Provider setup; `None` where the host cannot configure providers.
+    fn setup(&self) -> Option<Arc<dyn ProviderSetup>> {
         None
     }
     /// The host's MCP servers, which every conversation shares, for the home

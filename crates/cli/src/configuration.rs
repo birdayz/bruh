@@ -123,7 +123,7 @@ impl Components {
         runtime.restart_required(
             "scratchpad",
             |c| c.scratchpad.clone(),
-            "session scratchpads are placed at startup; restart to move them",
+            "restart the host to use the new scratch directory; files are not moved",
         )?;
         // The process's `LiveProviders` reconciles `providers` once for every
         // session; a session's components only acknowledge the owner.

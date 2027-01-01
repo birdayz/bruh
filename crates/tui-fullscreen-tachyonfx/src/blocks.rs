@@ -205,7 +205,6 @@ impl Block {
         self.layout = None;
     }
 
-    #[cfg(test)]
     pub fn cached(&self) -> Option<&Layout> {
         self.layout.as_ref()
     }
@@ -358,6 +357,23 @@ fn build(block: &Block, ctx: &Ctx) -> Layout {
     match &block.kind {
         Kind::User {
             text,
+            origin: Some(Origin::Agent),
+            ..
+        } => {
+            b.spacer();
+            let (header, gutter, body) = kit::agent_parts(text, b.width, &ctx.palette.agents);
+            b.deco(header);
+            // Map the Markdown before adding the gutter: it isn't copied.
+            let first = b.rows.len();
+            let width = b.width.saturating_sub(gutter.width()).min(100);
+            markdown(&mut b, body, ctx, width);
+            for row in &mut b.rows[first..] {
+                row.line = std::mem::take(&mut row.line).prepend_span(gutter.clone());
+                row.col += gutter.width() as u16;
+            }
+        }
+        Kind::User {
+            text,
             turn,
             origin,
             activity,
@@ -367,7 +383,8 @@ fn build(block: &Block, ctx: &Ctx) -> Layout {
             if text.trim().is_empty() {
                 b.deco(Line::styled("…", dim()));
             } else {
-                markdown(&mut b, text, ctx);
+                let width = b.width.min(PROSE);
+                markdown(&mut b, text, ctx, width);
             }
         }
         Kind::Reasoning {
@@ -420,7 +437,7 @@ fn user(
         None => (format!("you · {turn}"), theme::USER, theme::TEXT),
         Some(Origin::Runtime) => ("runtime".into(), theme::DIM, theme::MUTED),
         Some(Origin::Compaction) => ("context".into(), theme::DIM, theme::MUTED),
-        Some(Origin::Agent) => ("agent".into(), theme::CYAN, theme::MUTED),
+        Some(Origin::Agent) => unreachable!("rendered as Markdown"),
     };
     b.fill = Some(theme::PANEL);
     b.bar = Some(("┃", accent));
@@ -487,10 +504,7 @@ fn reasoning(b: &mut Builder, text: &str, streaming: bool, ms: Option<u64>, expa
 
 /// Markdown, each row mapped onto the logical line it shows: laid out once
 /// at the width and once wide, where nothing wraps, and the two matched.
-fn markdown(b: &mut Builder, text: &str, ctx: &Ctx) {
-    // Prose past ~120 columns is hard to read; a wider terminal leaves it
-    // the room to its right.
-    let width = b.width.min(PROSE);
+fn markdown(b: &mut Builder, text: &str, ctx: &Ctx, width: usize) {
     let mut narrow = kit::md_lines_with_palette(text, width, &ctx.palette.markdown);
     // Headings in the text's own colour, bold, not ANSI magenta.
     for row in &mut narrow {

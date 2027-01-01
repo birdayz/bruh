@@ -18,7 +18,8 @@ providers: {}
 updates `selection` atomically. The file is read again immediately before the
 write so unrelated edits made since startup survive. An invalid file is never
 overwritten. Command-line provider/model/effort flags override the selection for
-that invocation and are not persisted. Interactive startup restores the selected
+that invocation, or until [setup](setup.md#what-else-is-written) saves another,
+and are not persisted. Interactive startup restores the selected
 model and effort without waiting for provider metadata. Before the first model
 request, core validates the restored effort: an unavailable saved effort warns
 and uses the model default without rewriting configuration; an unavailable
@@ -54,6 +55,10 @@ sessions and APIs. The CLI and display use `type/name`; bare types are not accep
 and hyphens. An empty instance (`account-1: {}` or `account-1:`) uses that
 provider's default settings. Provider-specific settings are documented in each
 provider crate's README; explicit configuration paths must be absolute.
+
+A key need not be in this file: one stored in `~/.bruh/credentials.json` is used
+where the instance sets none here, before the environment variable
+([setup](setup.md#where-a-key-is-stored)).
 
 Omitted kinds keep their built-in `default` instance (for example,
 `{type: anthropic, name: default}`). Declaring a kind replaces its built-in instance
@@ -205,9 +210,17 @@ until stage 2 the in-process terminal repainted live). A malformed colour or
 unknown palette field rejects the candidate as a whole, so a terminal starting
 then uses the last-known-good palette. Selection writes preserve the palette.
 
+### Terminal renderer
+
+`tui.renderer` chooses the interactive terminal's display at startup: `fullscreen`
+(the default) uses an alternate screen; `inline` uses native scrollback.
+`--inline` and `--fullscreen` override it for one invocation. The last flag
+wins. With `TERM=dumb` the terminal always uses inline. Neither setting nor
+flags change plain or one-shot output.
+
 ### Full-screen colours
 
-The full-screen terminal (`--fullscreen`) draws Tokyo Night and adapts each
+The full-screen terminal draws Tokyo Night and adapts each
 frame to the terminal. `tui` says what to adapt to; `auto` (the default)
 detects it:
 

@@ -146,6 +146,18 @@ it("lists ready providers first, each group in the server's order, and unavailab
   expect(rpc.getProviderQuota).toHaveBeenCalledTimes(2);
 });
 
+it("discards the previous account's usage after a save to the same instance", async () => {
+  const id = { type: "example", name: "default" };
+  rpc.listProviders.mockResolvedValue({ providers: [{ id, available: true }] });
+  rpc.getProviderQuota.mockResolvedValueOnce({ report: reading([used("Daily", 0.25)]) })
+    .mockResolvedValueOnce({ report: reading([used("Daily", 0.8)]) });
+  await act(async () => root.render(<HomeStatus mcp={[]} setupRevision={0} />));
+  expect(providerRows()[0].textContent).toContain("75% left");
+  await act(async () => root.render(<HomeStatus mcp={[]} setupRevision={1} />));
+  expect(providerRows()[0].textContent).toContain("20% left");
+  expect(rpc.getProviderQuota).toHaveBeenCalledTimes(2);
+});
+
 it("keeps interactive sign-in on unavailable rows and refreshes the list on completion", async () => {
   const id = { type: "example", name: "default" };
   rpc.listProviders.mockResolvedValueOnce({ providers: [{ id, available: false, interactiveLogin: true }] })

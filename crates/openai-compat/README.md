@@ -24,6 +24,11 @@ the new instance and never change environment variables. The existing
 constructors and builders keep their behavior, including removal of trailing
 slashes from the base URL. An API key remains optional for local servers.
 
+Provider setup ([`setup.md`](../../docs/specs/setup.md)) asks for the address,
+saved as `base_url`, and for a key. `ready()` does not ask the server, so setup
+lists an instance as working only when its server on this machine answers, or when
+an address elsewhere was configured.
+
 ## Extra headers
 
 `extra_headers` maps header names to value templates, sent on every
@@ -122,6 +127,9 @@ advertised tools and `ToolCall` history.
   calls, non-transient provider `"error"` objects, any error after usage has
   been measured (`ResponseFailure`), incomplete `finish_reason` values, missing
   `finish_reason` at `[DONE]`, and empty completions are not retryable.
+- **Output limit:** only a measured `finish_reason` of `length` followed by
+  `[DONE]` is an output-limit resample ([provider spec](../../docs/specs/provider.md)):
+  core samples the step again with a notice to the model.
 
 ## Structured output
 

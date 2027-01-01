@@ -21,6 +21,7 @@ const RESERVED: &[&str] = &[
 enum Part {
     Text(String),
     ConversationId,
+    ApiKey,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -33,7 +34,8 @@ struct Entry {
 ///
 /// A value is literal text and `{conversation_id}`; `{{` and `}}` are braces.
 /// `{conversation_id}` is the request's opaque routing id, so a header that
-/// uses it is left out of a request that has none.
+/// uses it is left out of a request that has none. A provider with an
+/// `api_key_command` also offers `{api_key}`, the command's output.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct HeaderTemplates(Vec<Entry>);
 
@@ -41,6 +43,35 @@ impl HeaderTemplates {
     /// Parse once at startup. `reserved` adds the provider's own header names
     /// to the ones every provider owns; none of them may be configured.
     pub fn parse(headers: &BTreeMap<String, String>, reserved: &[&str]) -> Result<Self> {
+        Self::parse_variables(headers, reserved, false)
+    }
+
+    /// [`Self::parse`] for an instance whose `api_key_command` is set or not:
+    /// `{api_key}` needs the command, and the command needs a header to go to.
+    pub fn parse_with_api_key(
+        headers: &BTreeMap<String, String>,
+        reserved: &[&str],
+        has_command: bool,
+    ) -> Result<Self> {
+        let templates = Self::parse_variables(headers, reserved, true)?;
+        let used = templates.0.iter().any(Entry::uses_api_key);
+        if used && !has_command {
+            bail!("extra_headers: `{{api_key}}` requires api_key_command");
+        }
+        if has_command && !used {
+            bail!(
+                "api_key_command requires an extra_headers value that uses `{{api_key}}`, \
+                 such as `x-gateway-key: \"{{api_key}}\"`"
+            );
+        }
+        Ok(templates)
+    }
+
+    fn parse_variables(
+        headers: &BTreeMap<String, String>,
+        reserved: &[&str],
+        api_key: bool,
+    ) -> Result<Self> {
         let mut seen = HashSet::new();
         let mut entries = Vec::with_capacity(headers.len());
         for (raw, template) in headers {
@@ -53,9 +84,9 @@ impl HeaderTemplates {
             if !seen.insert(name.clone()) {
                 bail!("extra_headers: `{raw}` is given more than once");
             }
-            let parts = parse_template(raw, template)?;
+            let parts = parse_template(raw, template, api_key)?;
             let entry = Entry { name, parts };
-            if entry.value(Some("conversation")).is_none() {
+            if entry.value(Some("conversation"), Some("key")).is_none() {
                 bail!("extra_headers: `{raw}` does not render to a valid header value");
             }
             entries.push(entry);
@@ -65,27 +96,44 @@ impl HeaderTemplates {
 
     /// The headers to send on one request.
     pub fn render(&self, conversation_id: Option<&str>) -> Vec<(HeaderName, HeaderValue)> {
+        self.render_with_api_key(conversation_id, None)
+    }
+
+    /// [`Self::render`] with the `api_key_command`'s output. Values that carry
+    /// it are marked sensitive, so `Debug` and diagnostics redact them.
+    pub fn render_with_api_key(
+        &self,
+        conversation_id: Option<&str>,
+        api_key: Option<&str>,
+    ) -> Vec<(HeaderName, HeaderValue)> {
         self.0
             .iter()
-            .filter_map(|entry| Some((entry.name.clone(), entry.value(conversation_id)?)))
+            .filter_map(|entry| Some((entry.name.clone(), entry.value(conversation_id, api_key)?)))
             .collect()
     }
 }
 
 impl Entry {
-    fn value(&self, conversation_id: Option<&str>) -> Option<HeaderValue> {
+    fn uses_api_key(&self) -> bool {
+        self.parts.contains(&Part::ApiKey)
+    }
+
+    fn value(&self, conversation_id: Option<&str>, api_key: Option<&str>) -> Option<HeaderValue> {
         let mut text = String::new();
         for part in &self.parts {
             match part {
                 Part::Text(literal) => text.push_str(literal),
                 Part::ConversationId => text.push_str(conversation_id?),
+                Part::ApiKey => text.push_str(api_key?),
             }
         }
-        HeaderValue::from_str(&text).ok()
+        let mut value = HeaderValue::from_str(&text).ok()?;
+        value.set_sensitive(self.uses_api_key());
+        Some(value)
     }
 }
 
-fn parse_template(header: &str, template: &str) -> Result<Vec<Part>> {
+fn parse_template(header: &str, template: &str, api_key: bool) -> Result<Vec<Part>> {
     let mut parts = Vec::new();
     let mut text = String::new();
     let mut chars = template.chars().peekable();
@@ -108,16 +156,19 @@ fn parse_template(header: &str, template: &str) -> Result<Vec<Part>> {
                         None => bail!("extra_headers: `{header}` has an unclosed `{{`"),
                     }
                 }
-                if variable != "conversation_id" {
-                    bail!(
+                let part = match variable.as_str() {
+                    "conversation_id" => Part::ConversationId,
+                    "api_key" if api_key => Part::ApiKey,
+                    _ => bail!(
                         "extra_headers: `{header}` uses unknown variable `{{{variable}}}`; \
-                         only `{{conversation_id}}` exists"
-                    );
-                }
+                         only `{{conversation_id}}`{} exists",
+                        if api_key { " or `{api_key}`" } else { "" }
+                    ),
+                };
                 if !text.is_empty() {
                     parts.push(Part::Text(std::mem::take(&mut text)));
                 }
-                parts.push(Part::ConversationId);
+                parts.push(part);
             }
             '}' => {
                 bail!("extra_headers: `{header}` has an unmatched `}}`; write `}}}}` for a brace")
@@ -213,6 +264,27 @@ mod tests {
     fn a_header_using_the_id_is_omitted_without_one() {
         let t = parse(&[("X-Session", "{conversation_id}"), ("X-Team", "core")]).unwrap();
         assert_eq!(rendered(&t, None), [("x-team".into(), "core".into())]);
+    }
+
+    #[test]
+    fn the_api_key_is_sensitive_and_goes_with_its_command() {
+        let map = |value: &str| BTreeMap::from([("X-Gateway-Key".into(), value.to_string())]);
+        let parse = |value: &str, command| {
+            HeaderTemplates::parse_with_api_key(&map(value), &["x-api-key"], command)
+        };
+        let t = parse("Key {api_key}", true).unwrap();
+        let headers = t.render_with_api_key(None, Some("fixture-secret"));
+        assert_eq!(headers[0].1, "Key fixture-secret");
+        assert!(headers[0].1.is_sensitive());
+        assert!(!format!("{headers:?}").contains("secret"));
+        assert!(t.render(None).is_empty());
+        let plain = parse("core", false).unwrap().render(None);
+        assert!(!plain[0].1.is_sensitive());
+        for (value, command) in [("{api_key}", false), ("core", true), ("{{api_key}}", true)] {
+            let error = parse(value, command).unwrap_err().to_string();
+            assert!(error.contains("api_key_command"), "{error}");
+        }
+        assert!(HeaderTemplates::parse(&map("{api_key}"), &[]).is_err());
     }
 
     #[test]

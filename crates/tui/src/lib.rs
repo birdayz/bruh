@@ -32,6 +32,7 @@ pub mod computers;
 mod input;
 mod keys;
 pub mod link;
+mod live;
 pub use link::SecretControl;
 mod mcp;
 mod metadata;
@@ -49,6 +50,7 @@ mod scripts;
 mod secrets;
 pub mod selection;
 mod sessions;
+pub mod setup;
 mod skills;
 mod sys;
 mod tasks;
@@ -72,14 +74,19 @@ pub mod kit {
     use bruh_proto::pb;
     use ratatui::text::Line;
 
+    pub use crate::agents::{running as agent_running, status_spans as agent_spans};
     pub use crate::backend::{link_columns, row as encode_row};
     pub use crate::command::Places;
+    pub use crate::connection::{COUNTDOWN, back, lost, waiting};
+    pub use crate::diagnostics::{Diagnostics, Severity, file, resets_output};
     pub use crate::input::{Input, is_command, normalize_newlines};
+    pub use crate::live::{agents as agent_rows, desired, queue as queue_rows};
     pub use crate::output::OutputRow;
     pub use crate::view::{
-        browser_activity_lines, md_lines_with_palette, phase, pwd, step_usage, tool_exchange_lines,
-        turn_footer,
+        agent_parts, browser_activity_lines, md_lines_with_palette, phase, plugin_label, pwd,
+        step_usage, stop_evaluated, tool_exchange_lines, turn_footer,
     };
+    pub use crate::viewing::{view_banner, view_heading};
 
     /// A terminal task update, with the same result fallback as inline.
     pub fn task_completion(update: &pb::TaskUpdate) -> Option<(String, Option<pb::ToolResult>)> {
@@ -239,11 +246,6 @@ const RUNNING_TOOL_MAX: usize = 4;
 /// The same for a running script that is calling things: its calls are the
 /// progress worth watching.
 const RUNNING_SCRIPT_MAX: usize = 14;
-/// Rows the live region gives running agents before summarising the rest.
-const AGENT_STRIP_MAX: usize = 3;
-
-/// Queued messages listed in full before the rest become a count.
-const QUEUE_MAX: usize = 3;
 
 /// Bound ratatui's temporary `width × height` buffer when a large resumed
 /// transcript is inserted. The terminal still receives every row in order.
@@ -1044,7 +1046,10 @@ struct TerminalProviderPanel {
 
 impl TerminalProviderPanel {
     fn open(screen: &mut dyn Screen) -> Result<Self> {
-        let alt = AltScreen::enter(screen)?;
+        Self::on(AltScreen::enter(screen)?)
+    }
+
+    fn on(alt: AltScreen) -> Result<Self> {
         let term = Terminal::with_options(
             CrosstermBackend::new(std::io::stdout()),
             TerminalOptions {
@@ -1121,6 +1126,10 @@ pub struct Options {
     /// The host's providers: Ctrl-P's picker, the status bar's model metadata
     /// and sign-in. `None` offers none.
     pub providers: Option<Arc<dyn link::Providers>>,
+    /// Provider setup, for `:setup`. `None` when the host cannot.
+    pub setup: Option<Arc<dyn link::Setup>>,
+    /// What to say once the conversation is open.
+    pub greeting: Option<String>,
     /// The host's saved conversations, for Ctrl-S, `:sessions` and `:name`.
     /// `None` when it keeps none.
     pub sessions: Option<Arc<dyn link::Sessions>>,
@@ -1502,7 +1511,8 @@ impl Ui {
             turn_failed: None,
             conversation: view::Conversation::default(),
             picker: None,
-            message: None,
+            pending_setup: None,
+            message: opts.greeting.clone(),
             progress: None,
             switch_ui: None,
             command_completion: None,
@@ -1974,6 +1984,7 @@ impl Ui {
                 Action::Pwd | Action::Cd(_) => self.directory_message(&action),
                 Action::Pick
                 | Action::Sessions
+                | Action::Setup
                 | Action::Mcps
                 | Action::Secrets
                 | Action::Skills
@@ -2204,6 +2215,8 @@ impl Ui {
     /// Replace the projection; only a session switch changes editor or focus.
     fn recover(&mut self, mut recovery: link::Recovery, width: usize) -> Result<()> {
         if let Some(previous) = recovery.switch_from.take() {
+            self.pending_setup = None;
+            self.opts.greeting = None;
             let next_input = self
                 .inbox
                 .session_path()
@@ -2290,6 +2303,9 @@ impl Ui {
                 .and_then(|call| call.id.clone())
                 .filter(|id| !id.is_empty()),
         };
+        if self.status.provider != settings.provider {
+            self.opts.greeting = None;
+        }
         let same_model =
             self.status.provider == settings.provider && self.status.model == settings.model;
         let window = same_model.then_some(self.status.window).flatten();
@@ -2396,6 +2412,9 @@ impl Ui {
         self.cost = ended.cost.as_option().cloned().unwrap_or_default();
         self.status.set_cost(&self.cost);
         if failed && !interrupted {
+            if self.opts.greeting.take().is_some() {
+                self.emit_bruh(vec![view::error(setup::RETRY_HINT)]);
+            }
             self.sign_in_due = true;
         }
         Ok(())
@@ -2572,7 +2591,7 @@ fn needs_login(list: &pb::ListProvidersResponse, provider: &ProviderId) -> bool 
 }
 
 /// Whether the host can sign in to `provider` interactively.
-fn supports_login(list: &pb::ListProvidersResponse, provider: &ProviderId) -> bool {
+pub fn supports_login(list: &pb::ListProvidersResponse, provider: &ProviderId) -> bool {
     listed(list, provider).is_some_and(|provider| provider.interactive_login)
 }
 
@@ -2589,12 +2608,9 @@ fn login(
     use futures_util::StreamExt as _;
     use pb::__buffa::oneof::start_provider_login_response::Update;
 
-    let supported = supports_login(&providers.list(), &provider);
+    // The panel checked support against its listing. The host resolves the
+    // instance again; the conversation's cached provider list may predate it.
     Box::pin(async move {
-        anyhow::ensure!(
-            supported,
-            "This provider does not support interactive sign-in"
-        );
         // Cancelling the panel drops this future, and with it the host's
         // response stream. There is no background sign-in to rejoin.
         tokio::time::timeout(Duration::from_secs(310), async {
@@ -2639,170 +2655,79 @@ fn login(
     })
 }
 
-/// Run one provider's browser login on a full-screen panel. The second factor
-/// — a security key, a passkey — is the browser's business; this only hands
-/// over the URL and waits for the redirect or a pasted code. Hold the modal
-/// until dismissal even if the provider finishes while a paste is in flight.
-/// `None` when the human cancelled.
+/// Run one provider's browser login ([`overlays::SignIn`]) on `panel`. `None`
+/// when the human cancelled.
 async fn sign_in(
     panel: &mut impl ProviderPanel,
     keys: &mut Keys,
     providers: &Arc<dyn link::Providers>,
     provider: &ProviderId,
 ) -> Result<Option<Result<()>>> {
-    let (url_tx, mut url_rx) = tokio::sync::oneshot::channel();
-    let mut url_pending = true;
-    let (manual_tx, manual_rx) = tokio::sync::oneshot::channel();
-    let mut manual_tx = Some(manual_tx);
-    let mut authorization_url: Option<String> = None;
-    let mut authorization = Input::new();
-    let mut authenticating = login(providers.clone(), provider.clone(), url_tx, manual_rx);
-    let title = format!("Sign in to {}", provider.label());
-    let notice = listed(&providers.list(), provider)
-        .filter(|entry| entry.interactive_login)
-        .and_then(|entry| entry.login_notice.clone());
-    let mut clipboard = None;
-    let completed = loop {
-        panel.draw(|f| {
-            let area = panel::shell(
-                f,
-                &title,
-                "Model / browser authorization",
-                panel::hints(&[
-                    ("Enter", "submit"),
-                    ("Ctrl-Y", "copy URL"),
-                    ("Esc", "cancel"),
-                ]),
-            );
-            let mut text = match &authorization_url {
-                None => vec![Line::styled("Starting sign-in…", panel::muted())],
-                Some(url) => vec![
-                    Line::styled(
-                        "Finish signing in in the browser; a security key or passkey \
-                         prompt appears there.",
-                        panel::muted(),
-                    ),
-                    Line::styled(
-                        clipboard.unwrap_or("Open this authorization URL (Ctrl-Y copies it):"),
-                        panel::muted(),
-                    ),
-                    Line::raw(url.as_str()),
-                    Line::raw(""),
-                    Line::styled(
-                        "If the browser is elsewhere, paste the final redirect URL or \
-                         authorization code:",
-                        panel::title(),
-                    ),
-                    Line::raw(if manual_tx.is_some() {
-                        format!("> {}", "•".repeat(authorization.text().chars().count()))
-                    } else {
-                        "Code submitted; waiting for the provider…".into()
-                    }),
-                ],
-            };
-            if let Some(notice) = &notice {
-                text.splice(0..0, notice.lines().map(Line::raw).chain([Line::raw("")]));
-            }
-            f.render_widget(
-                Paragraph::new(text).wrap(ratatui::widgets::Wrap { trim: false }),
-                area,
-            );
-        })?;
-        tokio::select! {
-            result = &mut authenticating => break Some(result),
-            url = &mut url_rx, if url_pending => {
-                // A oneshot is consumed on either success or sender closure.
-                // Login may finish without ever publishing a URL; never poll
-                // that completed receiver again while authentication continues.
-                url_pending = false;
-                authorization_url = url.ok();
-            }
-            event = keys.read_event() => match event {
-                Some(Ok(TermEvent::Key(key))) if key.kind == KeyEventKind::Press => {
-                    let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
-                    match key.code {
-                        KeyCode::Esc => break None,
-                        KeyCode::Char('c') if ctrl => break None,
-                        KeyCode::Char('y') if ctrl => {
-                            if let Some(url) = &authorization_url {
-                                clipboard = Some(if panel.copy_url(url).is_ok() {
-                                    "Clipboard copy requested:"
-                                } else {
-                                    "Clipboard unavailable; open this URL manually:"
-                                });
-                            }
-                        }
-                        KeyCode::Enter if authorization_url.is_some() && !authorization.is_empty() => {
-                            if let Some(tx) = manual_tx.take() {
-                                let _ = tx.send(authorization.text().to_string());
-                                authorization.clear();
-                            }
-                        }
-                        KeyCode::Char(c) if !ctrl && authorization_url.is_some() && manual_tx.is_some() => {
-                            authorization.insert(c);
-                        }
-                        KeyCode::Backspace => authorization.backspace(),
-                        KeyCode::Delete => authorization.delete(),
-                        KeyCode::Left => authorization.left(),
-                        KeyCode::Right => authorization.right(),
-                        KeyCode::Home => authorization.home(),
-                        KeyCode::End => authorization.end(),
-                        _ => {}
-                    }
-                }
-                Some(Ok(TermEvent::Paste(text))) if authorization_url.is_some() && manual_tx.is_some() => {
-                    authorization.insert_str(&text);
-                }
-                Some(Ok(_)) => {}
-                Some(Err(_)) | None => return Ok(None),
-            }
+    use overlays::{Overlay as _, SignIn, Step};
+    let mut sign_in = SignIn::open(providers.clone(), provider.clone());
+    loop {
+        panel.draw(|frame| sign_in.draw(frame))?;
+        if sign_in.asks() && !keys.drain() {
+            break;
         }
-    };
-    drop(authenticating);
-    drop(authorization);
-    drop(authorization_url);
-    drop(url_rx);
-    drop(manual_tx);
-
-    // After an automatic callback, a pasted redirect and Enter may already
-    // be queued or still arrive while the human is looking at this panel.
-    // Enter is never dismissal: only a fresh Esc (or Ctrl-C) releases input.
-    if let Some(result) = &completed
-        && keys.drain()
-    {
-        let status = if result.is_ok() {
-            "Sign-in complete"
-        } else {
-            "Sign-in failed"
-        };
-        let dismiss = |key: KeyEvent| {
-            key.kind == KeyEventKind::Press
-                && (key.code == KeyCode::Esc
-                    || (key.code == KeyCode::Char('c')
-                        && key.modifiers.contains(KeyModifiers::CONTROL)))
-        };
-        loop {
-            panel.draw(|f| {
-                let area = panel::shell(
-                    f,
-                    &title,
-                    "Model / browser authorization",
-                    panel::hints(&[("Esc", "close")]),
-                );
-                f.render_widget(
-                    Paragraph::new(vec![Line::raw(status), Line::raw("Press Esc to continue.")]),
-                    area,
-                );
-            })?;
-            match keys.read_event().await {
-                Some(Ok(TermEvent::Key(key))) if dismiss(key) => break,
-                Some(Ok(_)) => {}
+        let step = tokio::select! {
+            step = sign_in.changed() => step,
+            event = keys.read_event() => match event {
+                Some(Ok(TermEvent::Key(key))) if key.kind == KeyEventKind::Press => sign_in.key(key),
+                Some(Ok(TermEvent::Paste(text))) => {
+                    sign_in.paste(&text);
+                    Step::Stay
+                }
+                Some(Ok(_)) => Step::Stay,
                 Some(Err(_)) | None => break,
-            }
+            },
+        };
+        match step {
+            Step::Said(_) => break,
+            Step::Copy(url) if panel.copy_url(&url).is_err() => sign_in.not_copied(),
+            _ => {}
         }
     }
     let _ = keys.drain();
-    Ok(completed)
+    Ok(sign_in.outcome())
+}
+
+/// Set up a provider before there is a conversation, on a screen of its own.
+/// `None` when the human left it, or `exit` asked the terminal to end.
+pub async fn set_up(
+    mut setup: setup::Setup,
+    mut exit: Option<tokio::sync::watch::Receiver<Option<ExitRequest>>>,
+) -> Result<Option<setup::Done>> {
+    use overlays::{Overlay as _, Step};
+    enable_raw_mode()?;
+    let _raw = RawGuard;
+    let _bracketed = Bracketed::enable()?;
+    crossterm::execute!(std::io::stdout(), EnterAlternateScreen)?;
+    let mut panel = TerminalProviderPanel::on(AltScreen)?;
+    let mut keys = Keys::start();
+    loop {
+        panel.draw(|frame| setup.draw(frame))?;
+        if setup.asks() && !keys.drain() {
+            return Ok(None);
+        }
+        let step = tokio::select! {
+            step = setup.changed() => step,
+            _ = next_exit(&mut exit) => return Ok(None),
+            event = keys.read_event() => match event {
+                Some(Ok(event)) => setup.event(event, crossterm::terminal::size),
+                Some(Err(_)) | None => return Ok(None),
+            },
+        };
+        match step {
+            Step::Stay => {}
+            Step::Copy(url) => {
+                if panel.copy_url(&url).is_err() {
+                    setup.not_copied();
+                }
+            }
+            _ => return Ok(setup.done()),
+        }
+    }
 }
 
 /// What the picker offers for provider `name`, as `entry` (its listing, when
@@ -2874,6 +2799,7 @@ pub(crate) const COLON_COMMANDS: &[&str] = &[
     "redraw",
     "secrets",
     "sessions",
+    "setup",
     "skills",
     "diagnostics",
     "outputs",
@@ -2902,6 +2828,8 @@ enum Action {
     Pick,
     /// Open the session resume picker.
     Sessions,
+    /// Set up a provider and select it.
+    Setup,
     Fork,
     Name(Option<String>),
     /// Let the current model name the session; queued like compaction.
@@ -3056,6 +2984,8 @@ struct Ui {
     /// Open while choosing a provider or model. Pure UI state: the agent knows
     /// nothing about it until something is picked.
     picker: Option<picker::Picker>,
+    /// An earlier provider can still be answering until this selection completes.
+    pending_setup: Option<(u64, String)>,
     /// Vim-like command feedback below the status bar. Cleared by the next key.
     message: Option<String>,
     /// The prefix and current candidate while repeated Tab presses cycle command
@@ -3685,6 +3615,63 @@ impl Ui {
         self.refit_with_keys(screen, keys).await
     }
 
+    async fn show_setup(&mut self, screen: &mut dyn Screen, keys: &mut Keys) -> Result<()> {
+        self.show_setup_with(screen, keys, TerminalProviderPanel::open)
+            .await
+    }
+
+    async fn show_setup_with<P: ProviderPanel>(
+        &mut self,
+        screen: &mut dyn Screen,
+        keys: &mut Keys,
+        open: impl FnOnce(&mut dyn Screen) -> Result<P>,
+    ) -> Result<()> {
+        use overlays::{Overlay as _, Step};
+        let (Some(host), Some(providers)) = (self.opts.setup.clone(), self.opts.providers.clone())
+        else {
+            self.message = Some("this host sets up no providers".into());
+            return Ok(());
+        };
+        let mut setup = setup::Setup::open(host, providers, None).selecting(self.inbox.clone());
+        {
+            let width = screen.width().max(1);
+            let mut panel = open(screen)?;
+            loop {
+                panel.draw(|frame| setup.draw(frame))?;
+                if setup.asks() && !keys.drain() {
+                    break;
+                }
+                let step = tokio::select! {
+                    step = setup.changed() => step,
+                    wake = self.panel_wake(keys, width) => match wake? {
+                        PanelWake::Terminal(Some(Ok(event))) => setup.event(event, crossterm::terminal::size),
+                        PanelWake::Terminal(Some(Err(_)) | None) => break,
+                        PanelWake::Turn => continue,
+                    },
+                };
+                match step {
+                    Step::Stay => {}
+                    Step::Copy(url) => {
+                        if panel.copy_url(&url).is_err() {
+                            setup.not_copied();
+                        }
+                    }
+                    Step::Setup { action, greeting } => {
+                        self.pending_setup = Some((action, greeting));
+                        self.message = Some("provider switch queued".into());
+                        break;
+                    }
+                    Step::Said(line) => {
+                        self.message = Some(line);
+                        break;
+                    }
+                    _ => break,
+                }
+            }
+        }
+        self.refit_with_keys(screen, keys).await
+    }
+
     async fn show_secret_requests(
         &mut self,
         screen: &mut dyn Screen,
@@ -3994,6 +3981,10 @@ impl Ui {
             }
             link::Selected::Done => {}
             link::Selected::Said(message) => self.message = Some(message),
+            link::Selected::Failed(error) => {
+                self.message = Some(error.lines().next().unwrap_or_default().into());
+                self.diagnostic(Severity::Error, "switch", error);
+            }
         }
         self.dirty = true;
     }
@@ -4301,6 +4292,7 @@ impl Ui {
         match action {
             Action::Pick => self.pick(screen, keys).await,
             Action::Sessions => self.pick_session(screen, keys).await,
+            Action::Setup => self.show_setup(screen, keys).await,
             Action::Mcps => self.show_mcps(screen, keys).await,
             Action::Secrets => self.show_secrets(screen, keys).await,
             Action::Agents => self.show_agents(screen, keys).await,
@@ -4329,6 +4321,7 @@ impl Ui {
             ("mcp" | "mcps", None | Some("")) => Action::Mcps,
             ("secrets", None | Some("")) => Action::Secrets,
             ("sessions", None | Some("")) => Action::Sessions,
+            ("setup", None | Some("")) => Action::Setup,
             ("fork", None | Some("")) => Action::Fork,
             ("skills", None | Some("")) => Action::Skills,
             ("effort", None | Some("")) => Action::Effort(None),
@@ -4817,6 +4810,7 @@ impl Ui {
                     ))]);
                 }
             } else {
+                self.opts.greeting = None;
                 // Whatever is still live belongs above this line, not below it.
                 self.flush_streaming()?;
                 // This ends the round trip and the item batch is already
@@ -4843,6 +4837,9 @@ impl Ui {
             if self.seen.settings.as_ref() != Some(&next) {
                 self.seen.settings = Some(next.clone());
                 let (provider, model, effort) = next;
+                if provider != self.status.provider {
+                    self.opts.greeting = None;
+                }
                 self.status.provider = provider.clone();
                 self.status.model = model.clone();
                 self.status.effort = effort.clone().unwrap_or_else(|| "default".into());
@@ -4918,6 +4915,10 @@ impl Ui {
         ) else {
             return Ok(());
         };
+        let greeting = self
+            .pending_setup
+            .take_if(|(id, _)| finished.action.as_option().is_some_and(|a| a.id == *id))
+            .map(|(_, line)| line);
         self.progress = None;
         match result {
             Finished::Effort(effort) => {
@@ -4941,12 +4942,17 @@ impl Ui {
             }
             Finished::Selection(selection) => {
                 self.selected(selection);
-                self.message = Some(format!(
-                    "switched to {}/{} · effort {} — cache is cold",
-                    self.status.provider.label(),
-                    self.status.model,
-                    self.status.effort
-                ));
+                if let Some(line) = greeting {
+                    self.opts.greeting = Some(line.clone());
+                    self.message = Some(line);
+                } else {
+                    self.message = Some(format!(
+                        "switched to {}/{} · effort {} — cache is cold",
+                        self.status.provider.label(),
+                        self.status.model,
+                        self.status.effort
+                    ));
+                }
             }
             Finished::Directory(moved) => self.moved(moved),
             Finished::Name(name) => {
@@ -4997,22 +5003,6 @@ impl Ui {
     /// Something the root's host tells the human that is not part of the
     /// transcript.
     fn root_notice(&mut self, notice: pb::Notice) -> Result<()> {
-        if let Some(retry) = notice.retry.as_option() {
-            if retry.reset_output {
-                self.retry_boundary()?;
-            }
-            self.diagnostic(
-                Severity::Warning,
-                "provider",
-                fmt::retry(
-                    retry.attempt,
-                    retry.max_retries,
-                    Duration::from_millis(retry.delay_ms),
-                    &retry.error,
-                ),
-            );
-            return Ok(());
-        }
         if let Some(stop) = notice.stop_evaluated.as_option() {
             self.flush_streaming()?;
             self.flush_batch()?;
@@ -5023,32 +5013,13 @@ impl Ui {
             ));
             return Ok(());
         }
-        if notice.repaired.unwrap_or(false) {
-            self.diagnostic(
-                Severity::Warning,
-                "history",
-                format!("repaired history: {}", notice.text),
-            );
-            return Ok(());
-        }
         if notice.core_error {
             return self.root_error(notice.text);
         }
-        let (source, message) = match notice.source.filter(|source| !source.is_empty()) {
-            Some(source) => {
-                let message = notice
-                    .text
-                    .strip_prefix(&format!("{source}: "))
-                    .unwrap_or(&notice.text)
-                    .to_string();
-                (source, message)
-            }
-            None => ("daemon".to_string(), notice.text),
-        };
-        if source == "provider_retry" {
+        if diagnostics::resets_output(&notice) {
             self.retry_boundary()?;
         }
-        if source == "startup" {
+        if notice.source.as_deref() == Some("startup") {
             let snapshot = self.inbox.snapshot();
             if let Some(settings) = snapshot.settings.as_option() {
                 self.status.effort = settings
@@ -5058,22 +5029,19 @@ impl Ui {
                     .unwrap_or_else(|| "default".into());
             }
         }
-        // A session switch that failed, chosen here or run by the
-        // host: said where the human looks.
-        if source == "session" || source == "switch" {
-            self.message = Some(message.lines().next().unwrap_or_default().to_string());
-            self.diagnostic(Severity::Error, source, message);
-        } else if source == link::CONNECTION {
-            self.message = Some(message.lines().next().unwrap_or_default().to_string());
-            self.diagnostic(Severity::Warning, source, message);
-        } else if source == "command" {
-            self.flush_streaming()?;
-            self.flush_batch()?;
-            self.emit(vec![view::note(&format!("{source}: {message}"))]);
-        } else if source == "startup" {
-            self.diagnostic(Severity::Warning, source, message);
-        } else {
-            self.diagnostic(Severity::Info, source, message);
+        match diagnostics::file(&notice) {
+            Ok(filed) => {
+                if filed.say {
+                    self.message =
+                        Some(filed.message.lines().next().unwrap_or_default().to_string());
+                }
+                self.diagnostic(filed.severity, filed.source, filed.message);
+            }
+            Err(message) => {
+                self.flush_streaming()?;
+                self.flush_batch()?;
+                self.emit(vec![view::note(&format!("command: {message}"))]);
+            }
         }
         Ok(())
     }
@@ -5544,7 +5512,11 @@ impl Ui {
     /// lines being appended take them in the same breath. See `shrink`.
     fn live_rows(&self, width: usize, budget: usize, floor: usize) -> (Vec<OutputRow>, (u16, u16)) {
         let budget = budget.max(BASE_LIVE);
-        let extra = budget - BASE_LIVE;
+        let greeting = self.opts.greeting.as_deref()
+            .filter(|line| self.message.as_deref() == Some(*line))
+            .map(|line| setup::greeting_rows(line, width))
+            .unwrap_or_default();
+        let extra = (budget - BASE_LIVE).saturating_sub(greeting.len().saturating_sub(1));
         // The open block gets the spare rows first, up to its own ceiling, and
         // never enough to leave the prompt and status bar without theirs.
         // Another agent on screen: its banner instead of the root's open
@@ -5633,27 +5605,12 @@ impl Ui {
         // Agents working alongside: one row each for what they are doing now,
         // never entering scrollback.
         if let Some(agents) = &self.opts.agents {
-            let strip = agents::strip(&agents.entries(), frame, &self.places, width);
-            let total = strip.len();
-            let room = extra.saturating_sub(rows.len()).min(AGENT_STRIP_MAX);
-            if total > 0 && room > 0 {
-                let shown = if total > room { room - 1 } else { total };
-                rows.extend(
-                    strip
-                        .into_iter()
-                        .take(shown)
-                        .map(|line| view::background(line, background)),
-                );
-                if shown < total {
-                    rows.push(view::background(
-                        view::note(&format!(
-                            "  … {} more agents running · Ctrl-T",
-                            total - shown
-                        )),
-                        background,
-                    ));
-                }
-            }
+            let room = extra.saturating_sub(rows.len());
+            rows.extend(
+                live::agents(&agents.entries(), frame, &self.places, width, room)
+                    .into_iter()
+                    .map(|line| view::background(line, background)),
+            );
         }
 
         // Rows beyond the three that are always there — one edit row, the
@@ -5676,86 +5633,12 @@ impl Ui {
             );
         }
         let spare = extra.saturating_sub(rows.len());
-        let queued: Vec<String> = self
-            .inbox
-            .snapshot()
-            .pending
-            .into_iter()
-            .filter_map(|item| match item.kind? {
-                link::PendingKind::Message(text) => Some(text),
-                link::PendingKind::Action(pending) => {
-                    let label = match pending.action.as_option()?.kind.as_ref()? {
-                        ActionKind::Compact(_) if pending.running => {
-                            return Some("compacting… (Esc to cancel)".into());
-                        }
-                        ActionKind::Compact(_) => "compact".into(),
-                        ActionKind::Effort(level) if !level.is_empty() => format!("effort {level}"),
-                        ActionKind::Effort(_) => "show effort".into(),
-                        ActionKind::CycleEffort(_) => "cycle effort".into(),
-                        ActionKind::Name(name) if !name.is_empty() => format!("name {name}"),
-                        ActionKind::Name(_) => "clear name".into(),
-                        ActionKind::GenerateName(_) if pending.running => {
-                            return Some("naming session… (Esc to cancel)".into());
-                        }
-                        ActionKind::GenerateName(_) => "name session".into(),
-                        ActionKind::InspectName(_) => "show name".into(),
-                        ActionKind::Select(select) => {
-                            let id = select.provider.as_option()?;
-                            format!(
-                                "model {}/{} · effort {}",
-                                link::provider_id(id).label(),
-                                select.model,
-                                select.effort.as_deref().unwrap_or("default")
-                            )
-                        }
-                        ActionKind::Resume(path) => {
-                            format!("resume {}", display_path(Path::new(path)))
-                        }
-                        ActionKind::ChangeDirectory(path) => {
-                            format!("cd {}", display_path(Path::new(path)))
-                        }
-                    };
-                    Some(format!(
-                        "{label} ({})",
-                        if pending.running { "running" } else { "queued" }
-                    ))
-                }
-            })
-            .collect();
-        let want = queued.len().min(QUEUE_MAX);
-        // A row saying how many did not fit costs one of the rows they would
-        // have taken, so it never asks for more than it saves.
-        let block = if queued.len() > want { want + 1 } else { want };
-        let block = block.min(spare);
-        if block > 0 {
-            let shown = if block < queued.len() {
-                block - 1
-            } else {
-                block
-            };
-            let palette = self.palette.borrow().agents.clone();
-            for msg in queued.iter().take(shown) {
-                rows.push(
-                    match agents::header(msg) {
-                        // Another agent's message waiting for the next step: who
-                        // sent it, in their colour, and what it says.
-                        Some(header) => view::queued_from(
-                            header.from,
-                            header.request,
-                            header.reply,
-                            header.body,
-                            width,
-                            &palette,
-                        ),
-                        None => view::queued(msg, width),
-                    }
-                    .into(),
-                );
-            }
-            if shown < queued.len() {
-                rows.push(view::queued_more(queued.len() - shown).into());
-            }
-        }
+        let palette = self.palette.borrow().agents.clone();
+        rows.extend(
+            live::queue(self.inbox.snapshot().pending, &palette, width, spare)
+                .into_iter()
+                .map(OutputRow::from),
+        );
 
         // Rows the region is holding rather than giving back. Blank, and above
         // the prompt, so that what is left of the activity block stays where it
@@ -5783,7 +5666,8 @@ impl Ui {
 
         // Whatever is left, less the status and command/message lines, and never
         // less than the one row the caret has to sit on.
-        let room = budget.saturating_sub(rows.len() + 2).clamp(1, PROMPT_MAX);
+        let footer = 1 + greeting.len().max(1);
+        let room = budget.saturating_sub(rows.len() + footer).clamp(1, PROMPT_MAX);
         let (prompt, (col, row)) = view::prompt_rows_dim(
             self.input.text(),
             self.input.cursor(),
@@ -5796,7 +5680,7 @@ impl Ui {
         // the one-row minimum here made every draw after Shift-Enter claim one
         // more row, rebuild and clear the viewport, and visibly flicker on each
         // following keystroke until the region hit its maximum height.
-        let held = floor.saturating_sub(rows.len() + prompt.len() + 2);
+        let held = floor.saturating_sub(rows.len() + prompt.len() + footer);
         rows.extend(std::iter::repeat_n(OutputRow::default(), held));
         let caret = (col, rows.len() as u16 + row);
         rows.extend(prompt.into_iter().map(OutputRow::from));
@@ -5808,10 +5692,14 @@ impl Ui {
             .or(dictating.as_deref())
             .or(self.progress.as_deref())
             .or(self.message.as_deref());
-        rows.push(match self.connection_line().filter(|_| said.is_none()) {
-            Some(line) => line.into(),
-            None => view::command_line(None, said).into(),
-        });
+        if !greeting.is_empty() && said == self.opts.greeting.as_deref() {
+            rows.extend(greeting.into_iter().take(budget.saturating_sub(rows.len())).map(OutputRow::from));
+        } else {
+            rows.push(match self.connection_line().filter(|_| said.is_none()) {
+                Some(line) => line.into(),
+                None => view::command_line(None, said).into(),
+            });
+        }
         (rows, caret)
     }
 
@@ -5847,29 +5735,13 @@ impl Ui {
             .as_ref()
             .map(|name| format!("{name} · {here}"));
         let mut status = self.status.clone();
-        let snapshot = self.inbox.snapshot();
-        if let Some(desired) = snapshot.desired.as_option()
-            && let Some(settings) = desired.settings.as_option()
-            && let Some(id) = settings.provider.as_option()
-        {
-            let provider = link::provider_id(id);
-            if status.provider != provider || status.model != settings.model {
-                // The old model's capacity does not describe the desired model.
-                status.window = None;
-            }
-            status.provider = provider;
-            status.model = settings.model.clone();
-            status.effort = desired
-                .effort_label
-                .clone()
-                .unwrap_or_else(|| "effort selection".into());
-            if desired.model_pending {
-                status.model.push_str(" (pending)");
-            }
-            if desired.effort_pending {
-                status.effort.push_str(" (pending)");
-            }
-        }
+        live::desired(
+            &self.inbox.snapshot(),
+            &mut status.provider,
+            &mut status.model,
+            &mut status.effort,
+            &mut status.window,
+        );
         let badge = self.diagnostics.badge(width, &palette);
         let bar_width = width.saturating_sub(badge.as_ref().map_or(0, Span::width));
         let mut line = view::status_with_context(
@@ -6229,7 +6101,7 @@ mod tests {
     pub(crate) use local_providers::LocalProviders;
     mod local_sessions;
     pub(crate) use local_sessions::LocalSessions;
-    mod provider_dispatch;
+    pub(crate) mod provider_dispatch;
     mod restored_history;
     mod terminal_loss;
     mod terminal_rules;
@@ -6529,6 +6401,7 @@ mod tests {
             turn_failed: None,
             conversation: view::Conversation::default(),
             picker: None,
+            pending_setup: None,
             tasks: Arc::new(link::NoTasks::default()),
             task_rx: tokio::sync::mpsc::unbounded_channel().1,
             tools: (0, 0),
@@ -6567,6 +6440,8 @@ mod tests {
                 browser_profile: None,
                 browser: None,
                 providers: None,
+                setup: None,
+                greeting: None,
                 sessions: None,
                 save_selection: None,
                 show_reasoning,
@@ -9333,6 +9208,8 @@ mod tests {
         ui.input.left();
         let a_cursor = ui.input.cursor();
         ui.message = Some("old session feedback".into());
+        ui.opts.greeting = Some("A is ready".into());
+        ui.pending_setup = Some((1, "A selected".into()));
         ui.previous_dir = Some("/old/previous".into());
 
         let switch = |previous| {
@@ -9347,6 +9224,8 @@ mod tests {
         assert!(ui.input.is_empty());
         assert!(ui.message.is_none());
         assert!(ui.previous_dir.is_none());
+        assert!(ui.opts.greeting.is_none());
+        assert!(ui.pending_setup.is_none(), "B can reuse action ID 1");
         ui.input.history_prev();
         assert!(ui.input.is_empty(), "A's editor history leaked into B");
         ui.input.insert_str("submitted in B");

@@ -94,6 +94,18 @@ pub mod __buffa {
         reg.register_json_any(super::__PROVIDER_LOGIN_COMPLETED_JSON_ANY);
         reg.register_json_any(super::__SUBMIT_PROVIDER_LOGIN_REQUEST_JSON_ANY);
         reg.register_json_any(super::__SUBMIT_PROVIDER_LOGIN_RESPONSE_JSON_ANY);
+        reg.register_json_any(super::__GET_PROVIDER_SETUP_REQUEST_JSON_ANY);
+        reg.register_json_any(super::__GET_PROVIDER_SETUP_RESPONSE_JSON_ANY);
+        reg.register_json_any(super::__SETUP_PROVIDER_JSON_ANY);
+        reg.register_json_any(super::__PREPARE_PROVIDER_SETUP_REQUEST_JSON_ANY);
+        reg.register_json_any(super::__PREPARE_PROVIDER_SETUP_RESPONSE_JSON_ANY);
+        reg.register_json_any(super::__SETUP_REQUIREMENT_JSON_ANY);
+        reg.register_json_any(super::__SAVE_PROVIDER_SETUP_REQUEST_JSON_ANY);
+        reg.register_json_any(super::__SAVE_PROVIDER_SETUP_RESPONSE_JSON_ANY);
+        reg.register_json_any(super::__SETUP_SAVED_JSON_ANY);
+        reg.register_json_any(super::__SETUP_PROBLEM_JSON_ANY);
+        reg.register_json_any(super::__SETUP_MODELS_JSON_ANY);
+        reg.register_json_any(super::__PROVIDER_NOT_READY_JSON_ANY);
         reg.register_json_any(super::__UNAVAILABLE_MODEL_JSON_ANY);
         reg.register_json_any(super::__GET_MODEL_INFO_REQUEST_JSON_ANY);
         reg.register_json_any(super::__GET_MODEL_INFO_RESPONSE_JSON_ANY);
@@ -482,6 +494,54 @@ pub use self::__buffa::view::SubmitProviderLoginRequestOwnedView;
 pub use self::__buffa::view::SubmitProviderLoginResponseView;
 #[doc(inline)]
 pub use self::__buffa::view::SubmitProviderLoginResponseOwnedView;
+#[doc(inline)]
+pub use self::__buffa::view::GetProviderSetupRequestView;
+#[doc(inline)]
+pub use self::__buffa::view::GetProviderSetupRequestOwnedView;
+#[doc(inline)]
+pub use self::__buffa::view::GetProviderSetupResponseView;
+#[doc(inline)]
+pub use self::__buffa::view::GetProviderSetupResponseOwnedView;
+#[doc(inline)]
+pub use self::__buffa::view::SetupProviderView;
+#[doc(inline)]
+pub use self::__buffa::view::SetupProviderOwnedView;
+#[doc(inline)]
+pub use self::__buffa::view::PrepareProviderSetupRequestView;
+#[doc(inline)]
+pub use self::__buffa::view::PrepareProviderSetupRequestOwnedView;
+#[doc(inline)]
+pub use self::__buffa::view::PrepareProviderSetupResponseView;
+#[doc(inline)]
+pub use self::__buffa::view::PrepareProviderSetupResponseOwnedView;
+#[doc(inline)]
+pub use self::__buffa::view::SetupRequirementView;
+#[doc(inline)]
+pub use self::__buffa::view::SetupRequirementOwnedView;
+#[doc(inline)]
+pub use self::__buffa::view::SaveProviderSetupRequestView;
+#[doc(inline)]
+pub use self::__buffa::view::SaveProviderSetupRequestOwnedView;
+#[doc(inline)]
+pub use self::__buffa::view::SaveProviderSetupResponseView;
+#[doc(inline)]
+pub use self::__buffa::view::SaveProviderSetupResponseOwnedView;
+#[doc(inline)]
+pub use self::__buffa::view::SetupSavedView;
+#[doc(inline)]
+pub use self::__buffa::view::SetupSavedOwnedView;
+#[doc(inline)]
+pub use self::__buffa::view::SetupProblemView;
+#[doc(inline)]
+pub use self::__buffa::view::SetupProblemOwnedView;
+#[doc(inline)]
+pub use self::__buffa::view::SetupModelsView;
+#[doc(inline)]
+pub use self::__buffa::view::SetupModelsOwnedView;
+#[doc(inline)]
+pub use self::__buffa::view::ProviderNotReadyView;
+#[doc(inline)]
+pub use self::__buffa::view::ProviderNotReadyOwnedView;
 #[doc(inline)]
 pub use self::__buffa::view::UnavailableModelView;
 #[doc(inline)]

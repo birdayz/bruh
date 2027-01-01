@@ -8,7 +8,7 @@ pkgdesc='A coding agent: terminal UI, web UI, script mode and MCP, for many mode
 arch=('x86_64' 'aarch64')
 url='https://github.com/birdayz/bruh'
 license=('MIT')
-depends=('gcc-libs' 'glibc')
+depends=('gcc-libs' 'glibc' 'openssl')
 makedepends=('git' 'cargo' 'clang')
 optdepends=('firefox: the browser tool'
             'ripgrep: fast search from the shell tool')

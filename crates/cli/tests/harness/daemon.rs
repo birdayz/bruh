@@ -120,9 +120,9 @@ impl Daemon {
         self.child = Self::spawn(&self.dir, &self.socket);
     }
 
-    /// `bruh --attach` on a pty, with its prompt up.
+    /// `bruh --attach --inline` on a pty, with its prompt up.
     pub fn attach(&self, extra: &[&str]) -> Pty {
-        let mut pty = self.terminal(extra);
+        let mut pty = self.terminal(&[&["--inline"][..], extra].concat());
         pty.until_within(Duration::from_secs(60), |vt| vt.prompt().is_some());
         pty
     }
@@ -169,14 +169,8 @@ impl Daemon {
 
 impl Drop for Daemon {
     fn drop(&mut self) {
-        unsafe { libc::kill(self.child.id() as i32, libc::SIGTERM) };
-        let started = Instant::now();
-        while started.elapsed() < Duration::from_secs(10) {
-            if self.child.try_wait().ok().flatten().is_some() {
-                return;
-            }
-            std::thread::sleep(Duration::from_millis(50));
-        }
+        // Not SIGTERM, on which a daemon leaves a running command to its
+        // successor: after a crash the reaper ends it.
         let _ = self.child.kill();
         let _ = self.child.wait();
     }

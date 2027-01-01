@@ -2,6 +2,71 @@ use super::*;
 use pb::browser_input_event::Kind;
 use pb::browser_pointer::Type as Pointer;
 
+struct Refused;
+
+impl BrowserView for Refused {
+    fn pin(self: Arc<Self>) -> Arc<dyn BrowserView> {
+        self
+    }
+    fn agents(&self) -> Vec<String> {
+        vec!["root".into()]
+    }
+    fn changes(&self) -> tokio::sync::watch::Receiver<u64> {
+        unreachable!()
+    }
+    fn status(&self, _: &str) -> BoxFuture<'static, Option<pb::BrowserStatus>> {
+        unreachable!()
+    }
+    fn open(&self, _: &str) -> BoxFuture<'static, Result<()>> {
+        unreachable!()
+    }
+    fn frame(
+        &self,
+        _: &str,
+        _: Option<String>,
+        _: u32,
+    ) -> BoxFuture<'static, Result<pb::GetBrowserFrameResponse>> {
+        unreachable!()
+    }
+    fn take_control(&self, _: &str) -> BoxFuture<'static, Result<()>> {
+        unreachable!()
+    }
+    fn release_control(&self, agent: &str) -> BoxFuture<'static, Result<()>> {
+        assert_eq!(agent, "root");
+        Box::pin(async { anyhow::bail!("refused\nrelease details") })
+    }
+    fn set_private(&self, _: &str, _: bool) -> Result<()> {
+        unreachable!()
+    }
+    fn mark(&self, _: &str, _: String) -> BoxFuture<'static, Result<()>> {
+        unreachable!()
+    }
+    fn input(&self, _: &str, _: Vec<pb::BrowserInputEvent>) -> BoxFuture<'static, Result<()>> {
+        unreachable!()
+    }
+}
+
+#[tokio::test]
+async fn handback_refusal_is_feedback_but_screen_errors_still_propagate() {
+    let mut panel = Panel::new("root".into(), caps(Protocol::Blocks, false));
+    panel.took = true;
+    let message = "could not hand the browser back: refused\nrelease details";
+    let fullscreen = finish_browser(Ok(()), &Refused, &panel)
+        .await
+        .unwrap()
+        .transpose();
+    assert_eq!(fullscreen.unwrap_err().to_string(), message);
+    let mut ui = crate::tests::ui(false);
+    ui.browser_returned(finish_browser(Ok(()), &Refused, &panel).await)
+        .unwrap();
+    assert_eq!(ui.message.as_deref(), Some(message));
+    let failure = finish_browser(Err(anyhow::anyhow!("screen lost")), &Refused, &panel).await;
+    assert_eq!(
+        ui.browser_returned(failure).unwrap_err().to_string(),
+        "screen lost"
+    );
+}
+
 #[test]
 fn frame_quality_ignores_isolated_delays_and_requires_stable_recovery() {
     let mut quality = FrameQuality::default();

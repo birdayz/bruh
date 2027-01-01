@@ -1535,6 +1535,14 @@ mod projections {
             Err(ConnectError::unimplemented("watch_conversations"))
         }
 
+        async fn prepare_provider_setup(
+            &self,
+            _: RequestContext,
+            _: ServiceRequest<'_, pb::PrepareProviderSetupRequest>,
+        ) -> ServiceResult<ServiceStream<pb::PrepareProviderSetupResponse>> {
+            Err(ConnectError::unimplemented("prepare_provider_setup"))
+        }
+
         async fn start_provider_login(
             &self,
             _: RequestContext,
@@ -1565,6 +1573,8 @@ mod projections {
             list_execution_calls(ListExecutionCallsRequest) -> ListExecutionCallsResponse,
             list_providers(ListProvidersRequest) -> ListProvidersResponse,
             submit_provider_login(SubmitProviderLoginRequest) -> SubmitProviderLoginResponse,
+            get_provider_setup(GetProviderSetupRequest) -> GetProviderSetupResponse,
+            save_provider_setup(SaveProviderSetupRequest) -> SaveProviderSetupResponse,
             get_model_info(GetModelInfoRequest) -> GetModelInfoResponse,
             get_provider_quota(GetProviderQuotaRequest) -> GetProviderQuotaResponse,
             list_conversations(ListConversationsRequest) -> ListConversationsResponse,
@@ -2216,6 +2226,7 @@ mod projections {
 fn opts() -> Opts {
     Opts {
         attach: true,
+        setup: false,
         socket: None,
         http: false,
         listen: None,
@@ -2231,9 +2242,10 @@ fn opts() -> Opts {
         resume: None,
         no_session: false,
         storage: crate::Storage::SqliteJsonl,
+        scratch_dir: crate::default_scratch_dir(),
         think: false,
         plain: false,
-        fullscreen: false,
+        renderer: None,
         goal: false,
         browser: None,
         browser_profile: Some("/profiles/work browser".into()),

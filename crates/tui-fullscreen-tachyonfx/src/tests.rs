@@ -11,7 +11,9 @@ use ratatui::backend::TestBackend;
 use crate::app::{Action, App, Scroll, Seed};
 
 mod names;
+mod sign_in;
 mod snapshots;
+mod viewing;
 
 fn app() -> App {
     App::new(Seed {
@@ -155,6 +157,225 @@ fn a_running_snapshot_keeps_its_unanswered_tools_live() {
 }
 
 #[test]
+fn an_agent_message_has_a_sender_and_its_body_is_markdown() {
+    use bruh_tui::link::{Change, News};
+    for (header, label) in [
+        ("note", "NOTE"),
+        ("reply", "REPLY"),
+        ("request #4", "REQUEST #4"),
+    ] {
+        let entry = pb::Entry {
+            kind: Some(pb::Message {
+                role: pb::message::Role::ROLE_USER.into(),
+                origin: pb::message::Origin::ORIGIN_AGENT.into(),
+                text: format!("[{header} from tests]\nA **long** message with [a link](https://example.org) that wraps."),
+                ..Default::default()
+            }.into()),
+            ..Default::default()
+        };
+        let mut app = app();
+        app.load(&[], 0);
+        app.news(
+            News::Root(Change::Entry(Box::new(entry.clone()))),
+            Default::default,
+        );
+        for width in [37, 130] {
+            let mut terminal = Terminal::new(TestBackend::new(width, 20)).unwrap();
+            let shown = draw(&mut app, &mut terminal);
+            assert!(shown.contains(&format!("── tests · {label}")), "{shown}");
+            assert!(shown.contains("│ A long message"), "{shown}");
+            let layout = app.layout(0);
+            assert_eq!(
+                layout.logical,
+                ["", "A long message with a link that wraps."]
+            );
+            let row = layout
+                .rows
+                .iter()
+                .find(|row| !row.line.links.is_empty())
+                .unwrap();
+            assert_eq!(
+                &row.line.to_string()[row.line.links[0].range.clone()],
+                "a link"
+            );
+            app.load(std::slice::from_ref(&entry), 0);
+        }
+    }
+}
+
+#[test]
+fn find_selects_wrapped_text_and_esc_keeps_the_draft_and_turn() {
+    use crossterm::event::{Event, KeyCode};
+    let mut app = app();
+    app.load(
+        &[
+            user("a very long message 🙂 with a word"),
+            assistant("the same **🙂 with** a word"),
+        ],
+        1,
+    );
+    app.running_turn = Some(7);
+    let mut terminal = Terminal::new(TestBackend::new(27, 16)).unwrap();
+    draw(&mut app, &mut terminal);
+    let press = |app: &mut App, code| assert_eq!(app.event(key(code)), Action::None);
+    press(&mut app, KeyCode::Char('/'));
+    app.composer.paste("draft");
+    press(&mut app, KeyCode::Tab);
+    press(&mut app, KeyCode::Char('/'));
+    app.event(Event::Paste("🙂 with".into()));
+    let shown = draw(&mut app, &mut terminal);
+    assert!(
+        shown
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ")
+            .contains("Find: 🙂 with"),
+        "{shown}"
+    );
+    // The host can replace the transcript or open a panel between keys.
+    app.load(
+        &[
+            user("a very long message 🙂 with a word"),
+            assistant("the same **🙂 with** a word"),
+        ],
+        1,
+    );
+    app.open_overlay(Box::new(bruh_tui::overlays::Help::open(
+        crate::commands::help(&[]),
+    )));
+    press(&mut app, KeyCode::Esc);
+    press(&mut app, KeyCode::Enter);
+    assert_eq!(app.selected_text(), "🙂 with");
+    for (key, block) in [('n', 1), ('n', 0), ('N', 1)] {
+        press(&mut app, KeyCode::Char(key));
+        assert_eq!(app.selection.unwrap().anchor.block, block);
+        assert_eq!(app.selected_text(), "🙂 with");
+    }
+    press(&mut app, KeyCode::Esc);
+    assert!(app.search.is_none() && app.selection.is_none());
+    assert_eq!(app.composer.text(), "/draft");
+    assert_eq!(app.running_turn, Some(7));
+    press(&mut app, KeyCode::Tab);
+    press(&mut app, KeyCode::Char('/'));
+    press(&mut app, KeyCode::Char('x'));
+    press(&mut app, KeyCode::Esc);
+    assert_eq!(app.composer.text(), "/draft");
+}
+
+#[test]
+fn find_only_searches_visible_tool_output() {
+    use crossterm::event::KeyCode;
+    let mut app = app();
+    let call = pb::ToolCall {
+        id: "one".into(),
+        name: "bash".into(),
+        args: r#"{"command":"echo test"}"#.into(),
+        ..Default::default()
+    };
+    let result = pb::ToolResult {
+        id: "one".into(),
+        output: format!("{}needle\n{}", "before\n".repeat(32), "after\n".repeat(32)),
+        ..Default::default()
+    };
+    app.load(
+        &[
+            pb::Entry {
+                kind: Some(call.into()),
+                ..Default::default()
+            },
+            pb::Entry {
+                kind: Some(result.into()),
+                ..Default::default()
+            },
+        ],
+        0,
+    );
+    app.composer.paste(":find needle");
+    app.event(key(KeyCode::Enter));
+    assert!(app.message.as_deref().unwrap().contains("no match"));
+    assert!(app.selection.is_none());
+    app.event(key(KeyCode::Enter)); // expand
+    app.event(key(KeyCode::Char('n')));
+    assert_eq!(app.selected_text(), "needle");
+}
+
+#[test]
+fn find_skips_hidden_wrap_spaces_and_clears_a_disappearing_preview() {
+    use crossterm::event::KeyCode;
+    let mut app = app();
+    app.width = 8;
+    app.load(&[user("1234567 abc")], 1);
+    app.event(key(KeyCode::Tab));
+    app.autoscroll = 1;
+    app.event(key(KeyCode::Char('/')));
+    assert_eq!(app.autoscroll, 0);
+    app.event(key(KeyCode::Char(' ')));
+    app.event(key(KeyCode::Enter));
+    assert!(app.selection.is_none());
+    app.event(key(KeyCode::Esc));
+
+    for (line, query, expected) in [
+        ("1234567 a a b", " a ", " a "),
+        ("        abc", "        abc", ""),
+    ] {
+        app.load(&[user(line)], 1);
+        app.event(key(KeyCode::Tab));
+        app.event(key(KeyCode::Char('/')));
+        app.event(crossterm::event::Event::Paste(query.into()));
+        app.event(key(KeyCode::Enter));
+        assert_eq!(app.selected_text(), expected);
+        app.event(key(KeyCode::Esc));
+    }
+
+    app.load(&[], 0);
+    app.think_delta("abc");
+    app.composer.paste(":find abc");
+    app.event(key(KeyCode::Enter));
+    assert_eq!(app.selected_text(), "abc");
+    app.think_delta("\nxyz");
+    app.event(key(KeyCode::Char('n')));
+    assert!(app.selection.is_none());
+}
+
+#[test]
+fn find_does_not_trap_typing_or_swallow_a_modal_escape() {
+    use crossterm::event::{Event, KeyCode};
+    let mut app = app();
+    app.composer.paste(":find abc");
+    app.event(key(KeyCode::Enter));
+    app.event(key(KeyCode::Char('a')));
+    assert_eq!(app.composer.text(), "a");
+    app.composer.clear();
+    app.load(&[user("abc")], 1);
+    app.composer.paste(":find abc");
+    app.event(key(KeyCode::Enter));
+    app.quit.prompt = true;
+    app.event(key(KeyCode::Esc));
+    assert!(!app.quit.prompt);
+    app.event(Event::Paste("message".into()));
+    assert!(app.search.is_none() && app.selection.is_none());
+    assert_eq!(app.composer.text(), "message");
+}
+
+#[test]
+fn find_from_the_command_line_visits_each_match_in_one_line() {
+    use crossterm::event::KeyCode;
+    let mut app = app();
+    app.load(&[user("one one")], 1);
+    app.composer.paste(":find one");
+    assert_eq!(app.event(key(KeyCode::Enter)), Action::None);
+    assert_eq!(app.selected_text(), "one");
+    assert_eq!(app.selection.unwrap().anchor.col, 0);
+    app.event(key(KeyCode::Char('n')));
+    assert_eq!(app.selection.unwrap().anchor.col, 4);
+    app.event(key(KeyCode::Esc));
+    app.composer.paste(":find missing");
+    app.event(key(KeyCode::Enter));
+    assert!(app.message.as_deref().unwrap().contains("no match"));
+    assert!(app.selection.is_none());
+}
+
+#[test]
 fn esc_in_the_idle_composer_cancels_maintenance() {
     use crossterm::event::KeyCode;
 
@@ -250,7 +471,8 @@ fn streamed_reasoning_text_and_tool_settle_in_place() {
     root(
         &mut app,
         Change::Notice(Box::new(pb::Notice {
-            text: "A notice".into(),
+            source: Some("command".into()),
+            text: "command: A notice".into(),
             ..Default::default()
         })),
     );
@@ -420,6 +642,28 @@ fn a_frame_shows_the_transcript_the_composer_and_the_status_bar() {
 }
 
 #[test]
+fn only_local_copy_success_gets_a_toast() {
+    use crate::clipboard::Outcome;
+    let mut app = app();
+    let text = String::from("abc");
+    drop(crate::start_copy(&mut app, text.clone()));
+    crate::copy_finished(&mut app, Outcome::Copied("copied 3 chars".into()));
+    assert_eq!(app.toast.as_ref().unwrap().0, "copied 3 chars");
+
+    drop(crate::start_copy(&mut app, text.clone()));
+    assert!(app.toast.is_none());
+    crate::copy_finished(&mut app, Outcome::Requested);
+    assert!(app.toast.is_none());
+    assert_eq!(app.message.as_deref(), Some("copy requested (OSC 52)"));
+
+    drop(crate::start_copy(&mut app, text));
+    crate::copy_finished(&mut app, Outcome::Failed(std::io::Error::other("broken")));
+    assert!(app.toast.is_none());
+    assert_eq!(app.message.as_deref(), Some("copy failed: broken"));
+    assert_eq!(app.diagnostics.lock().unwrap().tally().unwrap().1, 1);
+}
+
+#[test]
 fn dragging_over_a_wrapped_paragraph_copies_one_line() {
     let mut app = app();
     let paragraph = "This paragraph is long enough that it wraps over several rows of a narrow terminal window.";
@@ -583,7 +827,7 @@ fn f1_opens_the_keys_panel_over_a_dimmed_transcript_and_esc_gives_the_composer_b
     let action = app.event(key(KeyCode::F(1)));
     assert_eq!(action, Action::Open(crate::commands::Panel::Help));
     app.open_overlay(Box::new(bruh_tui::overlays::Help::open(
-        crate::commands::help(),
+        crate::commands::help(&[]),
     )));
     let shown = draw(&mut app, &mut terminal);
     assert!(
@@ -606,7 +850,7 @@ fn a_click_outside_a_panel_closes_it() {
     app.load(&[assistant("text")], 0);
     let mut terminal = Terminal::new(TestBackend::new(100, 30)).unwrap();
     app.open_overlay(Box::new(bruh_tui::overlays::Help::open(
-        crate::commands::help(),
+        crate::commands::help(&[]),
     )));
     let shown = draw(&mut app, &mut terminal);
     assert!(shown.contains("Keys"), "{shown}");
@@ -855,6 +1099,11 @@ fn a_narrow_panel_overlays_only_the_transcript_and_dismisses_without_editing() {
     app.composer.paste("keep this draft");
     draw(&mut app, &mut terminal);
     let (transcript, composer) = (app.map.transcript, app.map.composer);
+    app.event(key(KeyCode::Tab));
+    app.event(key(KeyCode::Char('/')));
+    app.event(key(KeyCode::Char('o')));
+    app.event(key(KeyCode::Enter));
+    let first = app.selection.unwrap().anchor;
     toggle_panel(&mut app);
     let shown = draw(&mut app, &mut terminal);
     assert!(shown.contains("keep this draft"));
@@ -866,6 +1115,10 @@ fn a_narrow_panel_overlays_only_the_transcript_and_dismisses_without_editing() {
     assert!(app.map.sidebar.bottom() <= composer.y);
     app.event(key(KeyCode::Esc));
     assert!(!app.panel_open && !app.panel_overlay);
+    app.event(key(KeyCode::Char('n')));
+    assert!(app.selection.unwrap().anchor.col > first.col);
+    assert_eq!(app.composer.text(), "keep this draft");
+    app.event(key(KeyCode::Esc));
     toggle_panel(&mut app);
     draw(&mut app, &mut terminal);
     app.event(Event::Mouse(MouseEvent {
@@ -1502,12 +1755,440 @@ fn what_was_sent_is_recalled_in_its_own_session() {
         earlier: None,
     };
     let mut app = app();
+    app.setup_greeting = Some("First session".into());
+    app.overlay_step(bruh_tui::overlays::Step::Setup {
+        action: 1,
+        greeting: "First session selected".into(),
+    });
     app.composer.paste("only here");
     app.event(key(KeyCode::Enter));
     app.recover(&switch(first), Some(second));
+    assert!(app.setup_greeting.is_none());
+    // The second session can reuse the first session's action ID.
+    app.status_update(
+        &pb::AgentStatus {
+            action_finished: pb::ActionFinishedUpdate {
+                action: pb::PendingActionInfo {
+                    id: 1,
+                    ..Default::default()
+                }
+                .into(),
+                result: Some(
+                    pb::__buffa::oneof::action_finished_update::Result::Selection(
+                        Default::default(),
+                    ),
+                ),
+                ..Default::default()
+            }
+            .into(),
+            ..Default::default()
+        },
+        true,
+    );
+    assert!(app.setup_greeting.is_none());
     app.event(key(KeyCode::Up));
     assert!(app.composer.is_empty());
     app.recover(&switch(second), Some(first));
     app.event(key(KeyCode::Up));
     assert_eq!(app.composer.text(), "only here");
+}
+
+#[test]
+fn only_a_failed_turn_asks_whether_its_provider_wants_a_login() {
+    use bruh_tui::link::{Change, News};
+    use pb::turn_ended::Reason;
+    for (error, reason, due) in [
+        ("401 Unauthorized", Reason::default(), true),
+        ("", Reason::default(), false),
+        ("interrupted", Reason::REASON_STOPPED, false),
+    ] {
+        let mut app = app();
+        app.load(&[user("hello")], 1);
+        app.news(News::Started(1), Default::default);
+        let ended = pb::TurnEnded {
+            error: error.into(),
+            reason: reason.into(),
+            ..Default::default()
+        };
+        app.news(
+            News::Root(Change::TurnEnded(Box::new(ended))),
+            Default::default,
+        );
+        assert_eq!(app.sign_in_due, due, "{error:?}");
+    }
+}
+
+#[test]
+fn what_goes_on_beside_the_conversation_is_on_screen() {
+    let message = |text: &str| pb::PendingInputItem {
+        kind: Some(pb::__buffa::oneof::pending_input_item::Kind::Message(
+            text.into(),
+        )),
+        ..Default::default()
+    };
+    let agent = |name: &str, state: pb::AgentState| pb::AgentStatus {
+        name: name.into(),
+        state: state.into(),
+        ..Default::default()
+    };
+    let mut app = app();
+    app.load(&[user("hello")], 1);
+    app.beside = crate::app::Beside {
+        agents: vec![
+            agent("lead", pb::AgentState::AGENT_STATE_RUNNING),
+            agent("tests", pb::AgentState::AGENT_STATE_IDLE),
+        ],
+        tasks: pb::TaskTally {
+            running: 2,
+            ready: 1,
+            ..Default::default()
+        },
+        computer: Some(pb::ExecutionTarget {
+            computer: "devbox".into(),
+            cwd: "/srv".into(),
+            connection: pb::execution_target::Connection::CONNECTION_CONNECTED.into(),
+            ..Default::default()
+        }),
+        inbox: pb::InboxSnapshot {
+            pending: ["one", "two", "three", "four", "five"].map(message).into(),
+            desired: pb::DesiredSettings {
+                settings: pb::SettingsInfo {
+                    provider: pb::ProviderIdentity {
+                        r#type: "mock".into(),
+                        name: "default".into(),
+                        ..Default::default()
+                    }
+                    .into(),
+                    model: "mock-2".into(),
+                    ..Default::default()
+                }
+                .into(),
+                effort_label: Some("high".into()),
+                model_pending: true,
+                ..Default::default()
+            }
+            .into(),
+            ..Default::default()
+        },
+        plugins: vec![pb::PluginStatusInfo {
+            label: "goal".into(),
+            state: pb::PluginStateKind::Paused.into(),
+            ..Default::default()
+        }],
+        commands: vec!["goal".into()],
+    };
+    assert!(app.ticking(), "an agent at work moves");
+    let mut terminal = Terminal::new(TestBackend::new(140, 30)).unwrap();
+    let shown = draw(&mut app, &mut terminal);
+    for text in [
+        "lead  awaiting provider",
+        "⇢ one",
+        "⇢ three",
+        "⇢ +2 more queued",
+        "tests",
+        "2 bg",
+        "1 ready",
+        "goal paused",
+        "⌁devbox:/srv",
+        "mock-2 (pending) · high",
+    ] {
+        assert!(shown.contains(text), "{text}:\n{shown}");
+    }
+    // A message takes their room until the next key.
+    app.message = Some("said".into());
+    let shown = draw(&mut app, &mut terminal);
+    assert!(shown.contains("said") && !shown.contains("2 bg"), "{shown}");
+    app.event(key(crossterm::event::KeyCode::Left));
+    assert!(draw(&mut app, &mut terminal).contains("2 bg"));
+    // On a narrow one they give way to the state and the model.
+    let mut terminal = Terminal::new(TestBackend::new(60, 30)).unwrap();
+    let shown = draw(&mut app, &mut terminal);
+    let bar = shown.lines().last().unwrap();
+    assert!(
+        bar.contains(" idle ") && bar.contains("mock-2 (pending)"),
+        "{bar}"
+    );
+    assert!(
+        bar.contains("goal paused") && !bar.contains("lead"),
+        "{bar}"
+    );
+    app.beside.plugins.clear();
+    let shown = draw(&mut app, &mut terminal);
+    let bar = shown.lines().last().unwrap();
+    assert!(bar.contains("2 bg") && !bar.contains("lead"), "{bar}");
+    // A short screen keeps the conversation and the composer.
+    let mut terminal = Terminal::new(TestBackend::new(140, 11)).unwrap();
+    let shown = draw(&mut app, &mut terminal);
+    assert!(shown.contains("hello") && shown.contains("Message bruh"));
+    assert!(!shown.contains("⇢"), "{shown}");
+}
+
+#[test]
+fn a_lost_connection_says_so_until_it_is_back() {
+    use bruh_tui::link::ConnectionState;
+    use crossterm::event::KeyCode;
+    let now = std::time::Instant::now();
+    let mut app = app();
+    app.load(&[user("hello")], 1);
+    app.running_turn = Some(1);
+    app.turn_started = Some(now);
+    app.connection_changed(ConnectionState::Reconnecting {
+        error: "daemon not running".into(),
+        attempts: 1,
+        since: now,
+        retry_at: Some(now + std::time::Duration::from_secs(9)),
+    });
+    app.beside.agents = vec![pb::AgentStatus {
+        name: "lead".into(),
+        state: pb::AgentState::AGENT_STATE_RUNNING.into(),
+        ..Default::default()
+    }];
+    assert!(!app.ticking());
+    app.event(key(KeyCode::Char('a')));
+    let mut terminal = Terminal::new(TestBackend::new(100, 20)).unwrap();
+    let shown = draw(&mut app, &mut terminal);
+    assert!(shown.contains("⚠ disconnected: daemon not running"));
+    assert!(shown.contains(" offline ") && shown.contains("retrying in"));
+    assert!(!shown.contains("interrupt"), "{shown}");
+    // Nothing moves but the countdown.
+    std::thread::sleep(std::time::Duration::from_millis(100));
+    let later = draw(&mut app, &mut terminal);
+    let agents = |shown: &str| -> Vec<String> {
+        let lines = shown.lines().filter(|line| line.contains("lead"));
+        lines.map(String::from).collect()
+    };
+    assert_eq!(agents(&shown).len(), 2, "its row and the bar: {shown}");
+    assert_eq!(agents(&shown), agents(&later));
+    app.connection_changed(ConnectionState::Connected);
+    let shown = draw(&mut app, &mut terminal);
+    assert!(!shown.contains(" offline ") && shown.contains("interrupt"));
+
+    // What was found comes after the history, before what is being written.
+    app.recover(
+        &bruh_tui::link::Recovery {
+            switch_from: None,
+            switched_to: None,
+            reloaded: false,
+            items: vec![user("hello")],
+            human_turns: 1,
+            status: pb::AgentStatus::default(),
+            context_files: vec![],
+            context_measured: true,
+            running_turn: None,
+            streaming_text: "writing".into(),
+            streaming_reasoning: String::new(),
+            title: None,
+            title_revision: 0,
+            applied: None,
+            reconnected: Some(bruh_tui::link::Reconnected {
+                error: "gone".into(),
+                after: std::time::Duration::from_secs(2),
+                reopened: false,
+                replaced: false,
+            }),
+            earlier: None,
+        },
+        None,
+    );
+    let shown = draw(&mut app, &mut terminal);
+    let at = |text: &str| {
+        shown
+            .find(text)
+            .unwrap_or_else(|| panic!("{text}: {shown}"))
+    };
+    assert!(at("hello") < at("↻ reconnected to the daemon"));
+    assert!(at("the turn that was running ended") < at("writing"));
+}
+
+#[test]
+fn a_plugin_answers_its_command_and_its_check_is_a_row() {
+    use crossterm::event::KeyCode;
+    let mut app = app();
+    app.load(&[user("hello")], 1);
+    app.beside.commands = vec!["goal".into()];
+    app.composer.paste(":go");
+    app.event(key(KeyCode::Tab));
+    assert_eq!(app.composer.text(), ":goal");
+    app.composer.paste(" ship it");
+    assert_eq!(
+        app.event(key(KeyCode::Enter)),
+        Action::Plugin(":goal ship it".into())
+    );
+    app.answered("Goal: ship it\nStatus: working");
+    app.news(
+        bruh_tui::link::News::Root(bruh_tui::link::Change::Notice(Box::new(pb::Notice {
+            text: "goal check: two requirements left".into(),
+            stop_evaluated: pb::StopEvaluation {
+                source: "goal".into(),
+                outcome: pb::StopOutcomeKind::Continued.into(),
+                message: "two requirements left".into(),
+                ..Default::default()
+            }
+            .into(),
+            ..Default::default()
+        }))),
+        Default::default,
+    );
+    let mut terminal = Terminal::new(TestBackend::new(80, 20)).unwrap();
+    let shown = draw(&mut app, &mut terminal);
+    assert!(shown.contains("Status: working"), "{shown}");
+    assert!(
+        shown.contains("↻ goal check: two requirements left"),
+        "{shown}"
+    );
+}
+
+#[test]
+fn a_rejected_control_does_not_break_a_successful_stream_or_its_footer() {
+    use bruh_tui::link::{Change, News};
+    let mut app = app();
+    app.text_delta("hel");
+    let mut send = |change| app.news(News::Root(change), Default::default);
+    send(Change::Notice(Box::new(pb::Notice {
+        core_error: true,
+        text: "control rejected".into(),
+        ..Default::default()
+    })));
+    send(Change::Entry(Box::new(assistant("hello"))));
+    send(Change::TurnEnded(Box::new(pb::TurnEnded {
+        reason: pb::turn_ended::Reason::REASON_COMPLETE.into(),
+        ..Default::default()
+    })));
+    let mut terminal = Terminal::new(TestBackend::new(90, 20)).unwrap();
+    let shown = draw(&mut app, &mut terminal);
+    assert_eq!(shown.matches("hel").count(), 1, "{shown}");
+    assert!(
+        !shown.contains("Failed") && !shown.contains("control rejected"),
+        "{shown}"
+    );
+}
+
+#[test]
+fn a_failed_action_is_a_single_error_even_with_its_display_notice() {
+    use bruh_tui::link::{Change, News};
+    use pb::__buffa::oneof::action_finished_update::Result as Finished;
+    let mut app = app();
+    let error = "no directory\nnot found";
+    let mut send = |change| app.news(News::Root(change), Default::default);
+    send(Change::Notice(Box::new(pb::Notice {
+        level: pb::notice::Level::LEVEL_ERROR.into(),
+        text: error.into(),
+        ..Default::default()
+    })));
+    send(Change::Status(Box::new(pb::AgentStatus {
+        action_finished: pb::ActionFinishedUpdate {
+            result: Some(Finished::Error(error.into())),
+            ..Default::default()
+        }
+        .into(),
+        ..Default::default()
+    })));
+    assert_eq!(app.message.as_deref(), Some("no directory"));
+    let log = app.diagnostics.lock().unwrap();
+    let (symbol, count, _) = log.tally().unwrap();
+    assert_eq!((symbol, count), ("!", 1));
+}
+
+#[test]
+fn notices_go_to_the_diagnostics_and_errors_are_kept_whole() {
+    use bruh_tui::link::{Change, News};
+    use crossterm::event::{Event, KeyCode, KeyEvent};
+    let mut app = app();
+    app.load(&[user("hello")], 1);
+    let notice = |app: &mut App, notice| {
+        app.news(
+            News::Root(Change::Notice(Box::new(notice))),
+            Default::default,
+        );
+    };
+    let blocks = app.blocks.len();
+    notice(
+        &mut app,
+        pb::Notice {
+            source: Some("automatic_name".into()),
+            text: "automatic_name: no title\nsecond line".into(),
+            ..Default::default()
+        },
+    );
+    assert_eq!(app.blocks.len(), blocks, "not in the conversation");
+    assert!(app.message.is_none());
+    notice(
+        &mut app,
+        pb::Notice {
+            source: Some("switch".into()),
+            text: "switch: held elsewhere\nby process 7".into(),
+            ..Default::default()
+        },
+    );
+    assert_eq!(app.message.as_deref(), Some("held elsewhere"));
+    // What a failed attempt wrote is closed off from the next one's.
+    app.text_delta("half an ans");
+    notice(
+        &mut app,
+        pb::Notice {
+            retry: pb::RetryNotice {
+                attempt: 1,
+                max_retries: 5,
+                error: "529 overloaded".into(),
+                reset_output: true,
+                ..Default::default()
+            }
+            .into(),
+            ..Default::default()
+        },
+    );
+    app.text_delta("the answer");
+    let mut terminal = Terminal::new(TestBackend::new(100, 30)).unwrap();
+    let shown = draw(&mut app, &mut terminal);
+    assert!(shown.contains("partial output above"), "{shown}");
+    assert!(!shown.contains("half an ansthe answer"), "{shown}");
+    assert!(shown.lines().last().unwrap().contains("! 3"), "{shown}");
+
+    notice(
+        &mut app,
+        pb::Notice {
+            core_error: true,
+            text: "first error\nfull details".into(),
+            ..Default::default()
+        },
+    );
+    app.news(
+        News::Root(Change::TurnEnded(Box::new(pb::TurnEnded {
+            error: "final error".into(),
+            ..Default::default()
+        }))),
+        Default::default,
+    );
+    let shown = draw(&mut app, &mut terminal);
+    assert!(
+        shown.contains("first error") && shown.contains("Failed"),
+        "{shown}"
+    );
+    assert!(!shown.contains("full details") && !shown.contains("final error"));
+
+    // Ctrl-W deletes a word of a draft, and without one opens the panel.
+    let ctrl_w = Event::Key(KeyEvent::new(KeyCode::Char('w'), KeyModifiers::CONTROL));
+    app.composer.paste("draft");
+    assert_eq!(app.event(ctrl_w.clone()), Action::None);
+    assert!(app.composer.is_empty());
+    assert_eq!(
+        app.event(ctrl_w),
+        Action::Open(crate::commands::Panel::Diagnostics)
+    );
+    app.open_overlay(Box::new(bruh_tui::overlays::Diagnostics::open(
+        app.diagnostics.clone(),
+    )));
+    let shown = draw(&mut app, &mut terminal);
+    for text in [
+        "by process 7",
+        "second line",
+        "529 overloaded",
+        "full details",
+        "final error",
+    ] {
+        assert!(shown.contains(text), "{text}: {shown}");
+    }
+    app.event(key(KeyCode::Esc));
+    let shown = draw(&mut app, &mut terminal);
+    assert!(shown.lines().last().unwrap().contains("i 5"), "{shown}");
 }

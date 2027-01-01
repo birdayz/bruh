@@ -13,6 +13,8 @@ pub const MAX_ROWS: usize = 8;
 #[derive(Default)]
 pub struct Composer {
     input: Input,
+    /// A lost child recipient: the warning must travel with this draft.
+    pub confirm_root_send: bool,
     /// The text's laid out rows, for one width: a large paste is wrapped once
     /// per change, not once per frame.
     layout: Option<(usize, Vec<(usize, usize)>)>,
@@ -30,7 +32,11 @@ impl Composer {
     /// Change the text.
     pub fn edit<R>(&mut self, edit: impl FnOnce(&mut Input) -> R) -> R {
         self.layout = None;
-        edit(&mut self.input)
+        let result = edit(&mut self.input);
+        if self.is_empty() {
+            self.confirm_root_send = false;
+        }
+        result
     }
 
     /// Move the caret, which keeps the layout.

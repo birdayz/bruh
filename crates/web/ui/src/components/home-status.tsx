@@ -17,6 +17,12 @@ import { ProviderSignIn } from "./provider-sign-in";
 import { McpServerDialog, McpSettingsDialog, NewMcpServerDialog } from "./mcp-manager";
 import "./home-status.css";
 
+type SetupProps = {
+  onSetUp?: () => void;
+  setupRevision?: number;
+  onFirstRun?: (firstRun: boolean) => void;
+};
+
 /**
  * The home page's overview: every configured provider with how much of its
  * subscription is left, and the host's MCP servers. Showing the home page is
@@ -26,14 +32,14 @@ import "./home-status.css";
  * short; `data-size="many"` makes them stack, and each list then flows in two
  * columns (see home-status.css).
  */
-export const HomeStatus = memo(function HomeStatus({ mcp, mcpSettings }: {
+export const HomeStatus = memo(function HomeStatus({ mcp, mcpSettings, ...setup }: SetupProps & {
   mcp: McpServer[] | null;
   /** What every MCP server shares; absent where the host does not say. */
   mcpSettings?: McpSettings;
 }) {
   return (
     <div className="home-status">
-      <Providers />
+      <Providers {...setup} />
       <McpServers servers={mcp} settings={mcpSettings} />
     </div>
   );
@@ -43,7 +49,7 @@ export const HomeStatus = memo(function HomeStatus({ mcp, mcpSettings }: {
 const MANY_ROWS = 21;
 const MANY_SERVERS = 16;
 
-function Providers() {
+function Providers({ onSetUp, setupRevision, onFirstRun }: SetupProps) {
   const [providers, setProviders] = useState<Provider[] | null>(null);
   const [failed, setFailed] = useState(false);
   const [refresh, setRefresh] = useState(0);
@@ -55,14 +61,18 @@ function Providers() {
       .then((response) => {
         if (!abort.signal.aborted) {
           setProviders(response?.providers ?? []);
+          onFirstRun?.(response?.firstRun === true);
           setFailed(false);
         }
       })
       .catch(() => {
-        if (!abort.signal.aborted) setFailed(true);
+        if (!abort.signal.aborted) {
+          onFirstRun?.(false);
+          setFailed(true);
+        }
       });
     return () => abort.abort();
-  }, [providerRevision]);
+  }, [providerRevision, setupRevision, onFirstRun]);
   // Usage first: unavailable providers follow as single rows, each group in the
   // order the server lists it, so they never push readings down.
   const ready = providers?.filter((p) => p.available) ?? [];
@@ -71,7 +81,7 @@ function Providers() {
   const row = (p: Provider) => {
     const id: ProviderId = { type: p.id?.type ?? "", name: p.id?.name ?? "" };
     return p.available ? (
-      <ProviderRow key={providerKey(id)} id={id} provider={p} refresh={refresh} />
+      <ProviderRow key={`${setupRevision}:${providerKey(id)}`} id={id} provider={p} refresh={refresh} />
     ) : (
       <UnavailableRow key={providerKey(id)} id={id} provider={p}
         onSignIn={() => setProviderRevision((n) => n + 1)} />
@@ -83,15 +93,23 @@ function Providers() {
         <h2 className="home-heading">
           Providers {providers?.length ? <span>{ready.length}/{providers.length} ready</span> : null}
         </h2>
-        <button
-          className="status-refresh"
-          onClick={() => setRefresh((n) => n + 1)}
-          disabled={!ready.length}
-          title="Read usage again"
-        >
-          <RefreshCw size={13} strokeWidth={1.9} aria-hidden="true" />
-          Refresh usage
-        </button>
+        <span className="status-actions">
+          <button
+            className="status-refresh"
+            onClick={() => setRefresh((n) => n + 1)}
+            disabled={!ready.length}
+            title="Read usage again"
+          >
+            <RefreshCw size={13} strokeWidth={1.9} aria-hidden="true" />
+            Refresh usage
+          </button>
+          {onSetUp && (
+            <button className="status-refresh" onClick={onSetUp}>
+              <Plus size={13} strokeWidth={1.9} aria-hidden="true" />
+              Set up
+            </button>
+          )}
+        </span>
       </header>
       <div className="status-card">
         {failed ? (

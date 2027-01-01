@@ -96,6 +96,8 @@ that fixes the gap removes the line, also when the issue stays open for others.
   image gets from a tool to a model.
 - [`docs/specs/daemon.md`](docs/specs/daemon.md) — the daemon's socket, attached
   terminals, and what a terminal that closes leaves running.
+- [`docs/specs/setup.md`](docs/specs/setup.md) — provider setup: the first-run wizard, what
+  providers declare for it, where keys are stored, and headless runs.
 - [`docs/specs/mcp.md`](docs/specs/mcp.md) — stdio MCP subprocess ownership,
   reconciliation, and revocation.
 - [`docs/specs/secrets.md`](docs/specs/secrets.md) — password manager integration,

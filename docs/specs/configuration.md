@@ -15,7 +15,9 @@ typed selector and one of three contracts:
   provider instances). This is an explicit lifecycle delegation, not an
   implicit permission to ignore updates.
 - **Restart required**: changes are diagnosed and do not claim to have been applied.
-  Startup selection currently uses this contract.
+  Startup selection currently uses this contract until
+  [setup](setup.md#what-else-is-written) saves one on this host; new conversations
+  then follow local setup and embedded picker saves, not external edits.
 
 Registration is sealed before attachment to the live source. Missing/duplicate
 owners are errors; the application schema's section inventory is exhaustive.
@@ -70,9 +72,12 @@ name to value template, sent on every completion request of that instance. A
 template is literal text plus `{conversation_id}`; `{{` and `}}` are literal
 braces. `{conversation_id}` is the request's opaque routing id: one per agent and
 session, stable across its turns and auxiliary calls, never a path and never part
-of the prompt. A header that uses it is omitted on a request without one. Unknown
-variables, invalid names or values, and headers the provider sets itself for
-authentication or protocol fail startup (`bruh_core::headers::HeaderTemplates`).
+of the prompt. A header that uses it is omitted on a request without one. A provider
+with an `api_key_command` setting also offers `{api_key}`, the command's output: the
+command and a header that uses it require each other, and such a value is treated as
+a secret. Unknown variables, invalid names or values, and headers the provider sets
+itself for authentication or protocol fail startup
+(`bruh_core::headers::HeaderTemplates`).
 
 Every instance of every kind also accepts `max_request_bytes`, a positive integer:
 the encoded request size that whatever stands in front of the provider, such as a
@@ -98,6 +103,13 @@ daemon, the [embedded host](daemon.md#the-embedded-host) of an interactive
 terminal, or the plain line reader) owns the registry; every conversation, model
 picker (Ctrl-P, the web UI's model selector), child-agent factory, resume and
 fork shares it, and a session's own components only acknowledge the section.
+Throughout, the section is taken with the keys [setup](setup.md#where-a-key-is-stored)
+stored put into it, which the process reads when it starts. A key it saves itself
+it has at once, and that asks for a pass like an accepted edit. An existing
+server that declares a setup key keeps its active settings across an address
+change until the local setup that made it supplies the matching key or its
+absence. Other moves require a restart; the host reports this rather than
+using a half-written pair.
 An accepted edit builds the next set of instances off the async executor: an
 instance whose settings are unchanged keeps its handle (its clients, quota cache
 and sign-in state), an added or changed one is constructed, a removed one leaves
@@ -112,8 +124,9 @@ under the hub's acceptance lock
 ([`Bruh.Config.Providers.publish_only_current`](../../proofs/Bruh/Config/Providers.lean)).
 If the section changed, it discards the build
 and reconciles the latest section instead. Once the reconciler has seen the
-hub's current `providers` section and is not building, the registry is built
-from that section, or exactly that section is recorded as failed and the
+effective section (the hub's providers with stored keys and any pending server
+moves held back as above) and is not building, the registry is built from that
+section, or exactly that section is recorded as failed and the
 previous instances remain
 ([`Bruh.Config.Providers.quiescent_converged`](../../proofs/Bruh/Config/Providers.lean),
 [`Bruh.Config.Providers.failed_build_keeps_applied`](../../proofs/Bruh/Config/Providers.lean)).
@@ -191,9 +204,10 @@ checkpoint. On retry, the chunked engine reuses completed
 fragments only if the new operation still summarizes in fragments and the
 transcript begins with the completed prefix.
 
-Retry policy is pinned for an operation, not changed during a backoff. The palette, the TUI's `resize-scrollback` and `scrollback-items`
-policy, and the full-screen `theme` and `colors` are read by a terminal when it starts, which keeps them: a change applies
-to the next terminal (RFC 0037, stage 2). Their sections are still owned here,
+Retry policy is pinned for an operation, not changed during a backoff. The
+terminal reads the palette, `tui.renderer`, `resize-scrollback`, `scrollback-items`
+and the full-screen `theme` and `colors` at startup. A change applies to the
+next terminal (RFC 0037, stage 2). Their sections are still owned here,
 so an edit to them is accepted, not reported as needing a restart.
 `palette.turns.user` and `palette.turns.bruh` are ordered `#rrggbb` background
 pools, with turn-rotated preferences and a perceptual-distance heuristic to avoid
@@ -224,7 +238,7 @@ refuse nesting remain direct rather than becoming unreachable.
 This is an exposure policy, not the destructive `--only` allow-list. The managed
 policy is shared by existing and future child agents, applies to late tool
 registration, and changes at the next model-step snapshot in CLI/TUI and
-web. Omitting the section restores standard mode; invalid modes retain the last
+web. Omitting the section restores script mode; invalid modes retain the last
 accepted configuration. Nestable source-nested tools stay nested in non-standard
 modes, and the no-coordinator fallback is unchanged. Minimal and script modes
 therefore also override a request to advertise MCP tools directly while `script`
@@ -263,9 +277,9 @@ requires a restart.
 
 `scratchpad.dir` (unset by default) is the directory holding every session's
 scratchpad in place of `~/.bruh/scratch`, absolute or starting with `~/`
-([scratchpad](scratchpad.md)). Its parent must exist. Scratchpads are placed
-when a process starts, so a change requires a restart; existing roots are not
-moved.
+([scratchpad](scratchpad.md)). Its parent must exist. The host reads the directory at startup. Even new conversations and child
+agents use that same directory until the host restarts. Changing the setting
+does not move existing roots.
 
 The `featureflags` section holds boolean switches for behaviour being rolled
 out; an unknown flag is a validation error, not silently ignored. Each flag has

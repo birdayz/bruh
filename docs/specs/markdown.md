@@ -760,9 +760,25 @@ the plotted chart can be downloaded as a PNG. Theme changes update mounted chart
 and leaving a chart releases its canvas and observers. Chart assets are bundled
 locally and loaded only when needed, with no CDN or render-time network requests.
 
+## Full-screen transcript search
+
+In transcript focus (Tab), `/` starts a search. In the composer `/` is ordinary
+text; `:find TEXT` runs the same search. Enter selects the first occurrence in
+loaded, copyable text as displayed (expand a tool first to search its details).
+Search is literal and case-sensitive. A match can cross a soft wrap, not a
+logical line break. Both ends must be selectable cells; a space hidden by
+wrapping can be inside a match but cannot be its first or last character.
+Refreshing the transcript preserves a query being edited. With no transcript,
+Find reports a miss and leaves the composer active.
+`n` and `N` in transcript focus select the next and previous
+matches, wrapping at either end. Esc leaves search without editing the draft or
+interrupting the running turn.
+
 ## Diagnostics
 
-Ctrl-W or `:diagnostics` opens a read-only, alternate-screen diagnostics panel.
+Ctrl-W or `:diagnostics` opens a read-only, alternate-screen diagnostics panel
+(full screen: a card, and Ctrl-W only in an empty composer, where it has no word
+to delete; what follows holds for both).
 Runtime notices, retry failures, request repairs, turn/action errors and frontend
 configuration/save diagnostics go here, not into chat scrollback. Core notices
 retain their source and are informational; retries and repairs are warnings,

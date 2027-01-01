@@ -386,6 +386,7 @@ too, not the end of the attachment. Losing the stream is not a turn's end: the
 terminal invents none, and keeps showing what it last saw.
 
 - **Visible.** The status bar's state segment reads `OFFLINE`. The line below it
+  (full screen: the composer's last row, in place of the running turn's)
   counts down to the next attempt with the reason (`daemon not running
   (connection refused)`, `the connection to the daemon broke`, `no word from
   the daemon for 50s`, the daemon's own refusal), and says Enter retries now
@@ -527,6 +528,9 @@ terminal reloads it (below).
   cancels auxiliary work without stopping any conversational turn, including one
   that started after the client last observed idle. `DeleteAgent` removes a
   named agent subtree; `Send`/`Stop` also operate on named agents.
+- `GetProviderSetup`, `PrepareProviderSetup` and `SaveProviderSetup` are [first-run
+  setup](setup.md#protocol): what can be set up, and checking and saving one
+  provider's key, address and selection in this host's files.
 - `ListProviders`, `GetModelInfo` and `GetProviderQuota` consult the daemon's
   provider registry. `ListConversations`, `RenameConversation` and
   `GetTranscript` provide the catalog, names and history.
@@ -557,11 +561,14 @@ authorization material is stored in the journal or published via `Watch`. The
 terminal sign-in panel masks manual input. When the provider finishes, the
 panel keeps terminal input until explicitly dismissed with Esc, discarding
 any pasted callback and trailing keystrokes instead of passing them to chat.
+Both renderers show this panel; full screen shows it as a card.
 
 ## The attached terminal
 
 The interactive terminal runs on a daemon or on [the embedded
-host](#the-embedded-host). Inline is the default. `--fullscreen` selects an
+host](#the-embedded-host). Both use the client terminal's [renderer
+selection](config.md#terminal-renderer). Neither `--inline` nor `--fullscreen`
+prevents automatic attachment. Full screen is the default. It uses an
 alternate screen with its own scrollback, composer and [session panel](panel.md).
 The key, banner and display descriptions below describe inline unless noted;
 see the [full-screen guide](../../crates/tui-fullscreen-tachyonfx/README.md)
@@ -657,8 +664,10 @@ What differs on a daemon from the embedded host:
 - Not yet available attached: explicit `:detach` and configuration
   diagnostics.
 - A model or effort chosen attached is not saved as the next startup
-  `selection`. In process it is, and the configuration runtime then warns that
-  `selection` needs a restart (a diagnostics badge attached terminals do not show).
+  `selection`. In process it is, and after setup on this host has selected a
+  default, the embedded picker also updates that default for new conversations.
+  The configuration runtime still warns about restarting for `selection`
+  (a diagnostics badge attached terminals do not show).
 - Tools use the daemon's environment, not the attaching shell's. There is no
   client environment transfer, bundled socket-activation unit or `--drain`.
 

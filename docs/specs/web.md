@@ -92,7 +92,9 @@ long press, a second finger or a zoomed page, and to the browser's sheet.
 
 The home page, at `/`, is the host at a glance, with no conversation open and
 none created. **Providers** lists every configured instance (`ListProviders`)
-and its default model, ready instances first. For each ready instance, show
+and its default model, ready instances first. Only the host’s explicit
+`ListProvidersResponse.first_run` permits [automatic setup](setup.md#when-it-opens);
+an unavailable provider is not evidence that setup is needed. For each ready instance, show
 what its subscription has left: one line per active quota meter with the
 remaining fraction, scope labels and reset time. Label stale values. Opening Home
 reads quota once per instance; **Refresh usage** reads again with `refresh`.
@@ -641,6 +643,18 @@ by the complete pair, never by type alone. Metadata requests may omit the
 provider to use the server's default instance; configuring a conversation requires
 both components. Sidecars without a provider use the journal's structured ID.
 Chats are retained on disk; destructive deletion is not offered.
+
+### Provider setup
+
+[Provider setup](setup.md) replaces the projects on an empty workspace only
+when `ListProviders.first_run` is true. Saving there starts the first conversation.
+**Set up** under Providers always opens the picker deliberately to change the
+default without starting a conversation. If `CreateConversation` returns an
+unchosen `ProviderNotReady` detail, check `ListProviders` for the same first-run
+permission before offering the picker. Otherwise show the error and point to
+**Set up**. A failed or missing check cannot open setup. After a first-run save,
+retry that creation once, in the same directory. Dismissing setup drops any
+entered key and cancels pending requests.
 
 ### Provider sign-in
 

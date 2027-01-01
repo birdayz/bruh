@@ -742,6 +742,8 @@ in every view and after every restart, and the root has its own.
 
 - **Status bar:** with room, every agent with its state glyph (spinner running,
   `·` idle, `‼` paused); otherwise `3 agents (1 running)`; absent without agents.
+  Full screen shows the same as far as the state, the model and the token counts
+  leave room, and not while the bar shows a message.
 - **Live strip:** above the prompt, one row per running agent showing what it
   is doing now: the active tool call (described as the transcript would, with
   `(+N)` when additional parallel calls are running) or its current step
@@ -793,6 +795,9 @@ in every view and after every restart, and the root has its own.
   returns, rebuilding the root's scrollback from its ledger with whatever it
   did meanwhile; Esc here never cancels the root's turn, which is not on
   screen. A deleted agent, a session switch, or quitting returns to the root.
+  In full screen, losing a child view disarms a pending dictated send; if a
+  draft remains, Enter asks before sending it to the root. Forking requires
+  returning to the root first.
   What is shown is the frontend's alone; the agents crate offers only
   `from_human`, which any frontend uses the same way.
 

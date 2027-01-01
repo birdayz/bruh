@@ -10,6 +10,64 @@ fn fixture(name: &str, kind: &'static str) -> ProviderKind<Value> {
 }
 
 #[test]
+fn claude_code_setup_checks_requirements_instead_of_asking_for_a_key() {
+    let kinds = crate::Extensions::default().initialize().unwrap().providers;
+    let kind = kinds.kind(bruh_claude_code_sdk::NAME).unwrap();
+    let setup = kind.setup();
+    assert_eq!(setup.label, "Claude Code SDK");
+    assert_eq!(setup.pay, Some(Pay::Subscription));
+    assert!(setup.key.is_none() && !kind.has_interactive());
+    assert!(kind.has_requirements());
+}
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn claude_code_setup_forwards_install_consent_and_the_checklist() {
+    use std::os::unix::fs::PermissionsExt;
+
+    const CHILD: &str = "BRUH_CLAUDE_CHECKLIST_FIXTURE";
+    if let Some(home) = std::env::var_os(CHILD) {
+        assert_eq!(std::env::var_os("HOME").unwrap(), home);
+        assert_eq!(std::env::var_os("PATH").unwrap(), home);
+        let root = std::path::Path::new(&home);
+        let kinds = crate::Extensions::default().initialize().unwrap().providers;
+        let kind = kinds.kind(bruh_claude_code_sdk::NAME).unwrap();
+        let prepare = |install| kind.prepare(json!({"config_dir": root}), install).unwrap();
+        let rows = prepare(false).await.unwrap();
+        assert!(rows[4].installable && rows[4].action.contains("npm"));
+        assert!(!rows[5].met && rows[5].action.contains("CLAUDE_CONFIG_DIR="));
+        assert!(rows[5].action.contains("claude auth login"));
+        assert!(!root.join("installed").exists());
+        let rows = prepare(true).await.unwrap();
+        assert!(rows[4].installable && rows[4].error.contains("npm ci failed"));
+        return;
+    }
+    let home = tempfile::tempdir().unwrap();
+    let root = home.path().canonicalize().unwrap();
+    for (name, script) in [
+        ("node", "echo v20.0.0"),
+        ("npm", "echo yes > \"$HOME/installed\"; exit 1"),
+        (
+            "claude",
+            "[ \"$1\" = --version ] || exit 1; echo '2.1.292 (Claude Code)'",
+        ),
+    ] {
+        let path = root.join(name);
+        std::fs::write(&path, format!("#!/bin/sh\n{script}\n")).unwrap();
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o700)).unwrap();
+    }
+    let status = std::process::Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", std::thread::current().name().unwrap()])
+        .env_clear()
+        .env(CHILD, &root)
+        .env("HOME", &root)
+        .env("PATH", &root)
+        .status()
+        .unwrap();
+    assert!(status.success() && root.join("installed").exists());
+}
+
+#[test]
 fn invalid_or_duplicate_registration_cannot_replace_a_kind() {
     let mut extensions = crate::Extensions::default().initialize().unwrap().providers;
     let invalid = extensions.register_provider(fixture("bad/name", "bad"));
@@ -30,7 +88,7 @@ fn invalid_or_duplicate_registration_cannot_replace_a_kind() {
             .is_err()
     );
     let providers = extensions.instances(&Config::default()).unwrap();
-    assert_eq!(providers.names().len(), 7);
+    assert_eq!(providers.names().len(), 9);
     assert!(
         providers
             .get(&ProviderId::default_instance("offline"))
@@ -129,6 +187,11 @@ fn configuration_examples_cover_and_validate_shared_provider_settings() {
                 // without running the constructors or accessing credentials.
                 match kind.as_str() {
                     "anthropic" => decode_settings::<bruh_anthropic::Settings>(own).map(drop),
+                    "claude-code-sdk" => {
+                        decode_settings::<bruh_claude_code_sdk::Settings>(own).map(drop)
+                    }
+                    "codex" => decode_settings::<bruh_codex::Settings>(own)
+                        .and_then(|settings| settings.validate()),
                     "deepseek" => decode_settings::<bruh_deepseek::Settings>(own).map(drop),
                     "openai-compat" => {
                         decode_settings::<bruh_openai_compat::Settings>(own).map(drop)
@@ -312,4 +375,158 @@ async fn direct_interactive_login_errors_cannot_expose_url_or_manual_input() {
         format!("{error:#}"),
         "provider `offline/default` sign-in failed"
     );
+}
+
+/// A kind that reports the settings its factory received as its model name.
+fn keyed() -> ProviderKinds {
+    let mut kinds = ProviderKinds::default();
+    kinds
+        .register_provider(
+            ProviderKind::new("keyed", |_, settings: Value| {
+                let script = json!({
+                    "present_as": "keyed",
+                    "model": settings.to_string(),
+                    "steps": [],
+                });
+                Ok(Mock::new(serde_json::from_value(script)?))
+            })
+            .with_default_instance()
+            .with_setup(ProviderSetup::default().key("token", "BRUH_TEST_UNSET_KEY", "")),
+        )
+        .unwrap();
+    kinds
+}
+
+fn stored(dir: &std::path::Path, keys: &[(&str, &str)]) -> StoredKeys {
+    let path = dir.join("credentials.json");
+    let _ = std::fs::remove_file(&path);
+    for (id, key) in keys {
+        bruh_config::save_key(&path, &id.parse().unwrap(), Some(key)).unwrap();
+    }
+    bruh_config::load_keys(&path).unwrap()
+}
+
+#[test]
+fn a_stored_key_is_an_ordinary_setting_unless_the_file_sets_its_own() {
+    let dir = tempfile::tempdir().unwrap();
+    let kinds = keyed();
+    let settings = |config: &Config, keys: &[(&str, &str)], id: &str| {
+        let config = kinds.with_stored_keys(config, &stored(dir.path(), keys));
+        let settings = kinds.settings(&config, &id.parse().unwrap()).unwrap();
+        // What the factory got is what plugins and login hooks decode.
+        let providers = kinds.instances(&config).unwrap();
+        let provider = providers.get(&id.parse().unwrap()).unwrap();
+        let received = decode_settings::<Value>(settings.clone()).unwrap();
+        assert_eq!(provider.default_model(), received.to_string());
+        settings
+    };
+    let implicit = Config::default();
+    assert_eq!(settings(&implicit, &[], "keyed/default"), json!(null));
+    assert_eq!(
+        settings(&implicit, &[("keyed/default", "k1")], "keyed/default"),
+        json!({"token": "k1"})
+    );
+    let configured = Config {
+        providers: serde_json::from_value(json!({"keyed": {
+            "bare": null,
+            "own": {"token": "from-file"},
+            "other": {"url": "u", "max_request_bytes": 10},
+        }}))
+        .unwrap(),
+        ..Config::default()
+    };
+    let keys = [
+        ("keyed/bare", "k1"),
+        ("keyed/own", "k2"),
+        ("keyed/other", "k3"),
+        // Neither an unconfigured instance nor an unknown kind appears.
+        ("keyed/gone", "k4"),
+        ("unknown/default", "k5"),
+    ];
+    assert_eq!(
+        settings(&configured, &keys, "keyed/bare"),
+        json!({"token": "k1"})
+    );
+    assert_eq!(
+        settings(&configured, &keys, "keyed/own"),
+        json!({"token": "from-file"})
+    );
+    assert_eq!(
+        settings(&configured, &keys, "keyed/other"),
+        json!({"token": "k3", "url": "u"})
+    );
+    let with_keys = kinds.with_stored_keys(&configured, &stored(dir.path(), &keys));
+    assert_eq!(with_keys.providers["keyed"].len(), 3);
+    assert!(!with_keys.providers.contains_key("unknown"));
+}
+
+#[test]
+fn replacing_a_key_rebuilds_that_instance_and_keeps_every_other() {
+    let dir = tempfile::tempdir().unwrap();
+    let kinds = keyed();
+    let config = Config {
+        providers: serde_json::from_value(json!({"keyed": {
+            "one": {},
+            "two": {"max_request_bytes": 10},
+        }}))
+        .unwrap(),
+        ..Config::default()
+    };
+    let keys = |one| stored(dir.path(), &[("keyed/one", one), ("keyed/two", "same")]);
+    let before = kinds.with_stored_keys(&config, &keys("old"));
+    let after = kinds.with_stored_keys(&config, &keys("new"));
+    let current = kinds.instances(&before).unwrap();
+    let next = kinds.rebuild(&before, &after, &current).unwrap();
+    let kept = |name| {
+        let id = ProviderId::new("keyed", name);
+        let next = next.iter().find(|provider| provider.id() == id).unwrap();
+        Arc::ptr_eq(next, &current.get(&id).unwrap())
+    };
+    assert!(!kept("one"));
+    assert!(kept("two"), "a shared setting alone is no change");
+}
+
+#[test]
+fn the_key_help_names_instances_that_exist() {
+    let kinds = keyed();
+    let help = kinds.key_help(&Config::default());
+    assert!(
+        help.ends_with("\n  BRUH_TEST_UNSET_KEY   --provider keyed/default"),
+        "{help}"
+    );
+    let with = |instances: Value| Config {
+        providers: serde_json::from_value(json!({"keyed": instances})).unwrap(),
+        ..Config::default()
+    };
+    let help = kinds.key_help(&with(json!({"home": {}, "work": {}})));
+    assert!(
+        help.ends_with("keyed/home\n  BRUH_TEST_UNSET_KEY   --provider keyed/work"),
+        "{help}"
+    );
+    assert!(!kinds.key_help(&with(json!({}))).contains("--provider"));
+    let help = kinds.key_help(&with(json!({"home": {"token": "k"}, "work": {}})));
+    assert!(!help.contains("keyed/home"), "its own key wins: {help}");
+}
+
+/// The setting each stock kind declares is the one it reads its key from.
+#[test]
+fn a_stored_key_makes_every_stock_kind_that_takes_one_ready() {
+    let dir = tempfile::tempdir().unwrap();
+    let kinds = crate::Extensions::default().initialize().unwrap().providers;
+    let mut checked = 0;
+    for kind in kinds.providers.iter().filter(|kind| kind.setup().key.is_some()) {
+        let id = ProviderId::default_instance(kind.name());
+        let keys = stored(dir.path(), &[(&id.to_string(), "k")]);
+        let config = kinds.with_stored_keys(&Config::default(), &keys);
+        let providers = kinds.instances(&config).unwrap();
+        providers.get(&id).unwrap().ready().unwrap();
+        checked += 1;
+        // A blank one is none, not a reason to refuse every instance.
+        let blank = stored(dir.path(), &[(&id.to_string(), " ")]);
+        assert_eq!(
+            kinds.with_stored_keys(&Config::default(), &blank),
+            Config::default()
+        );
+    }
+    assert!(checked >= 5);
 }

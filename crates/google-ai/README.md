@@ -130,7 +130,8 @@ one-value enum, nullable type arrays, unsupported keywords dropped).
 The SSE stream folds `step.start`/`step.delta`/`step.stop` events into
 reasoning (with the signature as opaque data), text and tool calls.
 `interaction.completed` is the terminal event: `completed` and
-`requires_action` with at least one function call succeed, `incomplete` is an output-limit failure, anything
+`requires_action` with at least one function call succeed, `incomplete` is an output-limit resample
+([provider spec](../../docs/specs/provider.md)) when usage was measured, anything
 else fails; a stream that ends without it is a retryable interruption. Usage
 maps `total_input_tokens` (including cached), `total_cached_tokens`, and output
 plus `total_thought_tokens`. Interactions stops reading at this event without
@@ -172,7 +173,7 @@ carry strings for an open function-call step. Interactions ignores repeated
 starts on an already-open index. After a malformed call, both readers stop
 folding output and allow up to one second for terminal accounting before
 returning the malformed-call failure without replay. `finishReason` `STOP` succeeds, `MAX_TOKENS` is
-an output-limit failure, any other reason fails, `promptFeedback.blockReason`
+an output-limit resample as for Interactions, any other reason fails, `promptFeedback.blockReason`
 fails, and a stream without a finish reason is a retryable interruption. Usage
 maps `promptTokenCount` (including cached), `cachedContentTokenCount`, and
 `candidatesTokenCount` plus `thoughtsTokenCount`. Refusals are classified as
@@ -235,6 +236,10 @@ built-in client has succeeded once, the model picker labels the plan models
 google-ai-ultra/<name> login` says so. The first successful plan response is
 recorded beside the credential (`google-ai-ultra.confirmed`) and the label goes
 away. An instance with its own `client_id` is not labeled.
+
+Provider setup lists `google-ai-ultra` last under the coding subscriptions, with a
+summary that says it is not usable yet; that text goes when Google enables the
+client. A signed-in instance is listed as working on this machine all the same. `gemini` is listed under API keys.
 
 ## Tests
 

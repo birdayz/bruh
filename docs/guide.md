@@ -6,6 +6,8 @@ Detailed usage and behaviour. The [README](../README.md) has the overview and qu
 crates/core       the harness: items, provider trait, tool trait, event stream, the loop
 crates/goal       native goal plugin: commands, durable state, structured stop checks
 crates/anthropic  provider: Anthropic Messages API, using an Anthropic API key
+crates/claude-code-sdk  provider: Claude through Claude Code and the Claude Agent SDK
+crates/codex      provider: OpenAI's GPT models on a ChatGPT plan, through the Codex backend
 crates/kimi-code  provider: Kimi Code, using a subscription-backed Console key
 crates/google-ai  provider: Gemini, on a Google AI Ultra plan or with a Gemini API key
 crates/openai-compat  provider: OpenAI-compatible Chat Completions, including Ollama
@@ -51,7 +53,17 @@ Five things, and the loop is 40 lines of the five.
 
 ## Auth
 
-Every provider uses a credential its vendor issues for third-party use.
+Type `:setup` in either terminal to change the current conversation and the
+default for new ones. If nothing is set up yet, `bruh` offers setup on first
+use. If a conversation cannot start, run `bruh --setup` first. For a daemon,
+use `bruh --setup --attach` with the same `--socket` if you specified one.
+Setup stores keys on the host in `~/.bruh/credentials.json` (mode `0600`),
+not in `config.yaml`. To avoid storing a key, set the provider’s environment
+variable instead. Headless runs never prompt.
+
+Most providers use a credential their vendor issues for third-party use. `codex`
+and `claude-code-sdk` use the login of a vendor's own client instead; whether your
+plan's terms allow that is for you to check.
 
 - **Anthropic** (the default, `anthropic/default`): create an API key in the
   [Anthropic Console] and set `ANTHROPIC_API_KEY`, or set `api_key` on a
@@ -66,6 +78,15 @@ Every provider uses a credential its vendor issues for third-party use.
 - **Google AI** (`google-ai-ultra`, `gemini`): `bruh providers
   google-ai-ultra/default login` signs in to a Google AI Ultra plan; the `gemini`
   type uses `GEMINI_API_KEY`. See [crates/google-ai](../crates/google-ai/README.md).
+- **Codex** (`codex`): `bruh providers codex/default login` signs in with ChatGPT and
+  saves to `~/.codex/auth.json`, the file the official Codex CLI uses; an existing
+  CLI login works as it is. `auth_path` on a configured instance selects another
+  file. See [crates/codex](../crates/codex/README.md).
+- **Claude Code SDK** (`claude-code-sdk`, Linux): needs Node 20 or newer, npm and an
+  installed Claude Code, which keeps the login; bruh never reads it. `bruh providers
+  claude-code-sdk/default setup` downloads the pinned Agent SDK. Clients that
+  implement provider setup can also request this download after confirmation.
+  See [crates/claude-code-sdk](../crates/claude-code-sdk/README.md).
 - **OpenAI-compatible** (`openai-compat`): `OPENAI_API_KEY`, `OPENAI_BASE_URL`
   and `OPENAI_MODEL`, or the same settings on a configured instance.
 
@@ -97,9 +118,11 @@ cargo build --release
 
 ### Full-screen terminal
 
-Run `bruh --fullscreen` for a scrollable transcript in the alternate screen.
-The usual inline terminal remains the default. The flag also works with
-`--attach` and `--resume`; it does not change one-shot or plain output.
+`bruh` opens a scrollable full-screen transcript by default, with or without a
+running daemon. Run `bruh --inline` for native terminal scrollback, or set
+`tui.renderer: inline` in `~/.bruh/config.yaml` to keep it. `bruh --fullscreen`
+overrides that setting. Both flags work with `--attach` and `--resume`; neither changes
+one-shot or plain output. With `TERM=dumb` bruh always stays inline.
 
 Press **Ctrl-G** or type `:panel` to show the session's live progress beside
 the conversation. Scroll it with Alt-↑/↓ or the wheel over the panel. In a
@@ -109,13 +132,15 @@ Inside the browser Ctrl-G hands control back to the agent. If the panel is
 empty, ask the agent to “track progress in the session panel.” Terminal
 sessions do not ask agents to publish sections automatically.
 
-Drag to copy via OSC 52, or press Alt-M to use your terminal's own selection.
+Drag to copy with a local clipboard helper. Over SSH, or when the helper is
+unavailable or fails, bruh sends an OSC 52 request the terminal may ignore.
+Press Alt-M to use your terminal's own selection.
 Colours follow the terminal: light backgrounds, 256 or 16 colours and
 `NO_COLOR` are detected. `tui.theme` and `tui.colors` in the config, or
 `BRUH_THEME=dark|light` and `BRUH_COLORS=truecolor|256|16|none` for one run,
 override ([full-screen colours](specs/config.md#full-screen-colours)).
 Press F1 for the key map. Ctrl-Space dictates, as inline. The renderer is
-experimental: for sign-in or the full script call log, use inline. See the [renderer guide](../crates/tui-fullscreen-tachyonfx/README.md)
+experimental: for the full script call log, use inline. See the [renderer guide](../crates/tui-fullscreen-tachyonfx/README.md)
 for the remaining differences and scrollback options.
 
 For an embedded, ChatGPT-style browser UI, run:
@@ -131,7 +156,7 @@ usage. No Node runtime or separate client installation is needed.
 See [web setup, Tailscale access, and verification](web.md).
 
 To keep conversations running when a terminal disconnects, start a daemon and
-attach explicitly:
+attach to it:
 
 ```sh
 bruh daemon                                # owner-only Unix socket; no TCP listener
@@ -142,7 +167,9 @@ bruh daemon --web                          # also serve the browser on 127.0.0.1
 
 `--http` also enables HTTP, as does `--listen <IP:port>`; `bruh web` keeps its
 browser-first behavior. `--socket <path>` selects the socket on the server and
-attached client. Ordinary `bruh` remains in-process. Attached terminals and
+attached client. Plain `bruh` also attaches when a daemon is running, unless it
+was given an option a daemon cannot take, such as `--no-session`; without a
+daemon it runs in-process. Attached terminals and
 browsers use the same typed Protobuf `BruhService` and `Watch` stream, with no
 second protocol or exact-build handshake. A signal or terminal loss detaches
 without stopping daemon work; normal Quit stops the current turn before
@@ -353,7 +380,7 @@ window_padding_width 0
 
 Foot 1.27 cannot bottom-align its grid.
 
-### Terminal resizing
+### Inline terminal resizing
 
 After a width change settles, the TUI rewraps the displayed conversation, including
 Markdown lists and tables. A height-only change, such as a phone's on-screen
@@ -369,14 +396,16 @@ even while a response is streaming.
 
 ```yaml
 tui:
+  renderer: inline              # default: fullscreen
   scrollback-items: 30          # 0 rewrites everything
   resize-scrollback: preserve   # default: rebuild; keeps earlier terminal history
-  theme: auto                   # --fullscreen only: auto | dark | light
-  colors: auto                  # --fullscreen only: auto | truecolor | 256 | 16 | none
+  theme: auto                   # full screen only: auto | dark | light
+  colors: auto                  # full screen only: auto | truecolor | 256 | 16 | none
 ```
 
 `preserve` only refits the live prompt; older transcript rows retain their original
-wrapping. Both settings reload live, and Ctrl-L remains available in either mode.
+wrapping. The terminal reads these settings at startup. Ctrl-L remains available
+in either mode.
 
 ## Code review
 
@@ -631,8 +660,9 @@ Use the [MCP example](examples/config/mcp.yaml) to add servers to
 an installed process; `http` connects to a service.
 
 Both transports use the official [`rmcp` Rust SDK](https://github.com/modelcontextprotocol/rust-sdk).
-HTTP means Streamable HTTP, not the older HTTP+SSE transport. HTTPS is required
-except for loopback development servers.
+HTTP means Streamable HTTP, with a fallback to the older HTTP+SSE transport when
+a server rejects it; `transport: streamable_http` or `transport: sse` selects one.
+HTTPS is required except for loopback development servers.
 
 **Ctrl-M** (or **`:mcp`**) opens the server list. Use ↑/↓ and Enter to open a
 server's details, see its state and tool count, and choose an action:

@@ -14,7 +14,8 @@ surface rather than borrowing browser cookies or a Kimi Code CLI OAuth token.
 Installing Kimi Code CLI is therefore not required. Kimi Code asks third-party
 tools to keep their real identity in the User-Agent; every request sends
 `bruh/<version>`. The keys are part of a programming membership, intended for
-coding tools.
+coding tools. Provider setup therefore lists it as a coding subscription, not
+under API keys.
 
 The global deployment uses `https://api.kimi.ai/coding/v1`; the mainland-China
 deployment uses `https://api.kimi.com/coding/v1`. The provider speaks Kimi's
@@ -110,8 +111,9 @@ per-chunk SSE read-idle timeout is 600 seconds. Error response bodies are
 capped at 64 KiB (with up to 600 characters retained and the API key redacted).
 SSE framing requires valid UTF-8, bounds each event between blank lines to 8
 MiB, and requires the `[DONE]` sentinel; a stream also requires a terminal
-`finish_reason` of `stop` or `tool_calls`. Other `finish_reason` values or
-missing reasons fail (preserving measured usage on `ResponseFailure`), and a
+`finish_reason` of `stop` or `tool_calls`. A measured `length` is an
+output-limit resample ([provider spec](../../docs/specs/provider.md)). Other
+`finish_reason` values or missing reasons fail (preserving measured usage on `ResponseFailure`), and a
 `stop` response with measured usage and no assistant text or tool call is
 reported as a silent `ResponseFailure`.
 

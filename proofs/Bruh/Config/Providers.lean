@@ -7,7 +7,8 @@ provider reconciler, which follows the `providers` section of the hub.
 
 ```rust
 loop {
-    let next = updates.borrow_and_update().value.clone();
+    let section = updates.borrow_and_update().value.clone();
+    let (next, pending) = self.effective(&section); /* report pending moves */
     let applied = self.applied.current();
     if next.providers == applied.providers { failed = None; }
     else if failed.as_ref() != Some(&next.providers) {
@@ -15,7 +16,8 @@ loop {
         match result {
             Ok(staged) => {
                 let retired = config.with_current(|latest| {
-                    if latest.value.providers != staged.config.providers {
+                    let (latest, _) = self.effective(&latest.value);
+                    if latest.providers != staged.config.providers {
                         return Err(staged);
                     }
                     Ok(self.publish(staged))
@@ -26,11 +28,15 @@ loop {
             Err(error) => { notice(..); failed = Some(next.providers.clone()); }
         }
     }
-    if updates.changed().await.is_err() { break; }
+    /* until `updates.changed()`, or a pass is asked for */
 }
 ```
 
-`V` is the value of the `providers` section, not the snapshot revision. An
+`V` is the effective `providers` section, not the snapshot revision. Both reads
+include stored keys and hold back pending server moves (docs/specs/setup.md).
+The pinned loop cites the comparison and publication steps; how a section is
+computed is outside this model. Setup installing a local key decision is an
+`accept` too: it changes that value and asks for a pass. An
 unrelated edit need not invalidate a build. The check and the swap are one
 step with respect to acceptance: `ConfigHandle::with_current` takes the same
 lock as the hub's update (`config/src/hub.rs:173-175, 418-429`). Readers of the
@@ -43,7 +49,7 @@ namespace Bruh.Config.Providers
 (`cli/src/configuration/providers/live.rs:44-56`, locals at
 `cli/src/configuration/providers/live.rs:144-145`). -/
 structure State (V : Type) where
-  /-- The `providers` section of the hub's current snapshot. -/
+  /-- The effective `providers` section of the hub's current snapshot. -/
   hub : V
   /-- The task has taken the watch's current value (`borrow_and_update`,
   cli/src/configuration/providers/live.rs:147) and nothing was accepted since. -/
@@ -149,8 +155,8 @@ theorem inv {s : State V} (h : Reachable s) :
         show some v = some s.hub
         rw [ih.1 hsn' v hb]
 
-/-- **The registry converges.** Once the task has observed the hub's current
-section and nothing is being built, the applied section is the hub's, or these
+/-- **The registry converges.** Once the task has observed the current effective
+section and nothing is being built, that section is applied, or these
 very settings failed and the previous instances remain. -/
 theorem quiescent_converged {s : State V} (h : Reachable s) (hs : s.seen = true)
     (hb : s.building = none) : s.applied = s.hub ∨ s.failed = some s.hub :=

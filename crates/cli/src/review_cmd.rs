@@ -200,6 +200,7 @@ pub async fn run(
             }
         }
     }
+    let config = crate::with_stored_keys(process, &config);
     let registry = crate::providers(process, &config)?;
     let session_plugins = crate::configuration::plugins::session::SessionPlugins::new(
         process.clone(),
@@ -218,7 +219,7 @@ pub async fn run(
                 .join(", ")
         );
     };
-    provider.ready()?;
+    crate::ensure_ready(process, &config, &*provider)?;
     let vault_hub = crate::secrets::build_vault_hub(&config.secrets, opts.no_secrets);
     let secrets =
         (!opts.no_secrets && config.secrets.enabled && !vault_hub.is_empty()).then(|| {
@@ -254,7 +255,9 @@ pub async fn run(
             context: (!opts.no_context_files).then(|| home.clone()),
             skills: Arc::new(std::sync::OnceLock::new()),
             computers: None,
-            scratch: Some(crate::scratch_dir(&config)),
+            scratch: Some(
+                config.scratchpad.dir().unwrap_or_else(crate::default_scratch_dir),
+            ),
         },
         &toolbox,
         components.agent_limits.clone(),

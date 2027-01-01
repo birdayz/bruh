@@ -1,6 +1,7 @@
 //! Drawing a frame: only the transcript rows on screen are laid out and
 //! drawn; effects run over the drawn buffer last.
 
+use std::sync::PoisonError;
 use std::time::Instant;
 
 use bruh_proto::pb;
@@ -22,6 +23,9 @@ impl App {
         // A split can briefly collapse during a resize. Don't reflow the
         // transcript or move its anchor until the minimum layout fits.
         if area.width < 12 || area.height < 6 {
+            if let Some(host) = &mut self.overlay {
+                host.panel.resized();
+            }
             self.map = Default::default();
             self.anims.clear();
             self.dirty = false;
@@ -39,13 +43,27 @@ impl App {
         let conversation_width = area.width - sidebar_width;
         let composer_width = conversation_width.saturating_sub(5).max(1) as usize;
         let composer_rows = self.composer.height(composer_width) as u16;
-        // The transcript, a blank row, the composer (a pad row above its text
-        // and one below, which says what a running turn is doing), the status bar.
-        let [transcript, _gap, composer, status] = Split::vertical([
+        let greeting = self
+            .setup_greeting
+            .as_deref()
+            .filter(|line| {
+                self.message.as_deref() == Some(*line) && !self.opening && self.toast.is_none()
+            })
+            .map(|line| bruh_tui::setup::greeting_rows(line, area.width as usize))
+            .unwrap_or_default();
+        let beside = self.beside_rows(
+            conversation_width.saturating_sub(1) as usize,
+            area.height.saturating_sub(composer_rows + 10) as usize,
+        );
+        // The transcript, a blank row, agents at work and the queue, the
+        // composer (a pad row above its text and one below, which says what a
+        // running turn is doing), the status bar.
+        let [transcript, _gap, above, composer, status] = Split::vertical([
             Constraint::Min(1),
             Constraint::Length(1),
+            Constraint::Length(beside.len() as u16),
             Constraint::Length((composer_rows + 2).min(area.height - 3)),
-            Constraint::Length(1),
+            Constraint::Length(greeting.len().clamp(1, usize::from(area.height - 4)) as u16),
         ])
         .areas(area);
         let transcript = Rect {
@@ -87,8 +105,20 @@ impl App {
         } else {
             self.draw_transcript(buf, transcript);
         }
+        for (y, row) in (above.y..).zip(&beside) {
+            buf.set_line(above.x, y, row, conversation_width.saturating_sub(1));
+        }
         let caret = self.draw_composer(buf, composer, composer_width);
-        self.draw_status(buf, status);
+        if greeting.is_empty() {
+            self.draw_status(buf, status);
+        } else {
+            self.map.pill = Rect::default();
+            self.map.toast = Rect::default();
+            for (row, line) in (status.y..status.bottom()).zip(greeting) {
+                let line = line.style(Style::default().fg(theme::WARN));
+                buf.set_line(status.x, row, &line, status.width);
+            }
+        }
         if self.panel_open && !self.map.sidebar.is_empty() {
             if self.panel_overlay {
                 let pane = self.map.sidebar;
@@ -390,13 +420,40 @@ impl App {
             buf.set_string(area.x, y, "▎", Style::default().fg(accent).bg(theme::PANEL));
         }
         let rows = area.height.saturating_sub(2) as usize;
+        if let Some(query) = self.search.as_ref().and_then(|search| search.editing()) {
+            // Keep the end of a long search and its caret in view.
+            let mut query = query;
+            let available = width.saturating_sub(7);
+            let mut used = 0;
+            for (at, grapheme) in
+                unicode_segmentation::UnicodeSegmentation::grapheme_indices(query, true).rev()
+            {
+                used += wrap::width(grapheme);
+                if used > available {
+                    query = &query[at + grapheme.len()..];
+                    break;
+                }
+            }
+            let prompt = format!("Find: {query}");
+            buf.set_stringn(
+                area.x + GUTTER,
+                area.y + 1,
+                &prompt,
+                width,
+                Style::default().fg(theme::TEXT),
+            );
+            return Some((
+                area.x + GUTTER + wrap::width(&prompt).min(width - 1) as u16,
+                area.y + 1,
+            ));
+        }
         let (lines, (row, col)) = self.composer.view(width, rows.max(1));
         let text_x = area.x + GUTTER;
         if self.composer.is_empty() {
             buf.set_string(
                 text_x,
                 area.y + 1,
-                "Message bruh",
+                format!("Message {}", self.viewed().unwrap_or("bruh")),
                 Style::default().fg(theme::DIM),
             );
         }
@@ -428,6 +485,38 @@ impl App {
         focused.then_some((text_x + col as u16, area.y + 1 + row as u16))
     }
 
+    /// Agents at work, then what waits for the running turn.
+    fn beside_rows(&self, width: usize, room: usize) -> Vec<Line<'static>> {
+        use bruh_tui::kit;
+        let beside = &self.beside;
+        if let Some(name) = self.viewed() {
+            let entry = beside.agents.iter().find(|agent| agent.name == name);
+            let root = if self.running_turn.is_some() {
+                "working"
+            } else {
+                "idle"
+            };
+            return vec![kit::view_banner(
+                name,
+                entry,
+                &self.look.palette.agents,
+                &self.look.places,
+                root,
+                width,
+            )];
+        }
+        let mut rows = kit::agent_rows(&beside.agents, self.frame, &self.look.places, width, room);
+        let room = room - rows.len();
+        let pending = beside.inbox.pending.clone();
+        rows.extend(kit::queue_rows(
+            pending,
+            &self.look.palette.agents,
+            width,
+            room,
+        ));
+        rows
+    }
+
     fn draw_activity(&mut self, buf: &mut Buffer, area: Rect) {
         let mut spans: Vec<Span> = Vec::new();
         let typed = self.composer.text();
@@ -447,7 +536,7 @@ impl App {
                 // Tab takes the first: say so before it is pressed.
                 None => (prefix, Some(0)),
             };
-            let names = crate::commands::completions(base);
+            let names = crate::commands::completions(base, &self.beside.commands);
             if names.is_empty() {
                 spans.push(Span::styled(
                     "no such command",
@@ -479,7 +568,16 @@ impl App {
                 spans.push(Span::styled(" Tab", Style::default().fg(theme::TEXT)));
                 spans.push(Span::styled(" complete", Style::default().fg(theme::DIM)));
             }
-        } else if self.running_turn.is_some() {
+        } else if let Some(waiting) = bruh_tui::kit::waiting(&self.connection) {
+            let line: String = waiting
+                .chars()
+                .map(|c| if c.is_control() { ' ' } else { c })
+                .collect();
+            spans.push(Span::styled(
+                bruh_tui::clip_columns(&line, area.width as usize),
+                Style::default().fg(theme::WARN),
+            ));
+        } else if self.viewed().is_none() && self.running_turn.is_some() {
             // A pulse moving through blocks, as OpenCode's working indicator.
             let head = (self.frame % 14) as f32;
             let head = if head > 7.0 { 14.0 - head } else { head };
@@ -525,8 +623,37 @@ impl App {
         buf.set_line(area.x, area.y, &Line::from(spans), area.width);
     }
 
+    /// Agents with their state and the background tasks, as far as `room` goes.
+    fn beside_spans(&self, width: usize, mut room: usize) -> Vec<Span<'static>> {
+        let sep = || Span::styled("  ·  ", Style::default().fg(theme::DIM));
+        let mut spans = Vec::new();
+        for (count, what) in [
+            (self.beside.tasks.running, "bg"),
+            (self.beside.tasks.ready, "ready"),
+        ] {
+            let text = format!("{count} {what}");
+            if count > 0 && text.len() + 5 <= room {
+                room -= text.len() + 5;
+                spans.push(Span::styled(text, Style::default().fg(theme::MUTED)));
+                spans.push(sep());
+            }
+        }
+        let mut agents = bruh_tui::kit::agent_spans(
+            &self.beside.agents,
+            self.frame,
+            (width / 3).min(room.saturating_sub(5)),
+            &self.look.palette.agents,
+        );
+        if !agents.is_empty() {
+            agents.push(sep());
+            spans.splice(0..0, agents);
+        }
+        spans
+    }
+
     fn draw_status(&mut self, buf: &mut Buffer, area: Rect) {
         let (label, colour) = match self.status.phase {
+            _ if !self.connection.is_connected() => ("offline", theme::ERR),
             pb::Phase::PHASE_AWAITING_PROVIDER => ("thinking", theme::ACCENT),
             pb::Phase::PHASE_RUNNING_TOOLS => ("tools", theme::WARN),
             pb::Phase::PHASE_CHECKING_STOP => ("checking", theme::USER),
@@ -560,12 +687,34 @@ impl App {
                 Style::default().fg(theme::WARN),
             ));
         }
-        right.push(Span::styled(
-            format!("{}↑ {}↓", abbrev(input), abbrev(self.status.cost.output)),
-            Style::default().fg(theme::MUTED),
-        ));
+        let (plugins, plugins_colour) =
+            bruh_tui::kit::plugin_label(&self.beside.plugins, self.status.phase);
+        let plugins_width = wrap::width(&plugins);
+        if plugins_width > 0 {
+            right.push(Span::styled(plugins, Style::default().fg(plugins_colour)));
+            right.push(Span::styled("  ·  ", Style::default().fg(theme::DIM)));
+        }
+        // On a narrow bar a goal's state goes before the totals.
+        if plugins_width == 0 || area.width >= 72 {
+            right.push(Span::styled(
+                format!("{}↑ {}↓", abbrev(input), abbrev(self.status.cost.output)),
+                Style::default().fg(theme::MUTED),
+            ));
+            right.push(Span::styled("  ·  ", Style::default().fg(theme::DIM)));
+        }
         let context = self.status.context.unwrap_or(self.status.cost.context);
-        let (ctx_text, ctx_colour) = match self.status.window.filter(|w| *w > 0) {
+        let mut provider = self.status.provider.clone();
+        let mut model = self.status.model.clone();
+        let mut effort = self.status.effort.clone();
+        let mut window = self.status.window;
+        bruh_tui::kit::desired(
+            &self.beside.inbox,
+            &mut provider,
+            &mut model,
+            &mut effort,
+            &mut window,
+        );
+        let (ctx_text, ctx_colour) = match window.filter(|w| *w > 0) {
             Some(window) => {
                 let pct = context * 100 / window;
                 (
@@ -575,14 +724,25 @@ impl App {
             }
             None => (abbrev(context), theme::MUTED),
         };
-        right.push(Span::styled("  ·  ", Style::default().fg(theme::DIM)));
         right.push(Span::styled(ctx_text, Style::default().fg(ctx_colour)));
+        let log = self
+            .diagnostics
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        if let Some((symbol, count, unseen)) = log.tally() {
+            let style = match unseen {
+                Some(severity) => Style::default()
+                    .fg(severity.color())
+                    .add_modifier(Modifier::BOLD),
+                None => Style::default().fg(theme::DIM),
+            };
+            right.push(Span::styled(format!("  {symbol} {count}"), style));
+        }
+        drop(log);
         right.push(Span::raw(" "));
         if self.opening {
             right.clear();
         }
-        let right_line = Line::from(right);
-        let right_width = right_line.width() as u16;
         let sep = || Span::styled(" ❯ ", Style::default().fg(theme::DIM));
         let mut left = vec![
             Span::styled(
@@ -593,22 +753,28 @@ impl App {
                     .add_modifier(Modifier::BOLD),
             ),
             Span::raw(" "),
-            Span::styled(
-                self.status.provider.label(),
-                Style::default().fg(theme::MUTED),
-            ),
+            Span::styled(provider.label(), Style::default().fg(theme::MUTED)),
             Span::styled("/", Style::default().fg(theme::DIM)),
-            Span::styled(self.status.model.clone(), Style::default().fg(theme::TEXT)),
+            Span::styled(model, Style::default().fg(theme::TEXT)),
         ];
-        if self.status.effort != "default" {
+        if effort != "default" {
             left.push(Span::styled(
-                format!(" · {}", self.status.effort),
+                format!(" · {effort}"),
                 Style::default().fg(theme::MUTED),
             ));
         }
         if self.opening {
             left.truncate(1);
         }
+        // Agents and tasks get the room the state, the model and the counts
+        // leave; a message takes it from them, and goes at the next key.
+        if !self.opening && toast_text.is_none() && self.message.is_none() {
+            let used = Line::from(left.clone()).width() + Line::from(right.clone()).width() + 2;
+            let room = (area.width as usize).saturating_sub(used);
+            right.splice(0..0, self.beside_spans(area.width as usize, room));
+        }
+        let right_line = Line::from(right);
+        let right_width = right_line.width() as u16;
         // What is left goes to the directory, cut from its start, and the title.
         let used = Line::from(left.clone()).width() as u16 + 3;
         let room = area.width.saturating_sub(used + right_width + 2) as usize;
@@ -621,10 +787,16 @@ impl App {
         let cwd_room = room.saturating_sub(title_room);
         if cwd_room > 4 {
             left.push(sep());
-            left.push(Span::styled(
-                clip_start(&self.status.cwd, cwd_room),
-                Style::default().fg(theme::MUTED),
-            ));
+            // The root's calls run where it is attached, once that is another
+            // computer.
+            let (place, style) = match &self.beside.computer {
+                Some(computer) => (
+                    bruh_tui::computers::location(computer),
+                    bruh_tui::computers::style(computer),
+                ),
+                None => (self.status.cwd.clone(), Style::default().fg(theme::MUTED)),
+            };
+            left.push(Span::styled(clip_start(&place, cwd_room), style));
         }
         if title_room > 4 {
             left.push(sep());

@@ -4,13 +4,13 @@
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use bruh_core::provider::ProviderId;
 use bruh_proto::pb;
 use bruh_tui::Palette;
-use bruh_tui::kit::{self, Input, Places};
+use bruh_tui::kit::{self, Input, Places, Severity};
 use bruh_tui::link::{self, Change, News};
 use bruh_tui::names;
 use crossterm::event::{
@@ -164,6 +164,8 @@ pub enum Action {
     Open(Panel),
     /// A `:` command for the root's queue or the session.
     Command(Command),
+    /// A `:` command a plugin answers.
+    Plugin(String),
     /// Shift-Tab: the model's next effort.
     CycleEffort,
 }
@@ -190,6 +192,21 @@ pub struct Status {
     pub activity: Option<String>,
 }
 
+/// What goes on beside the conversation, as the host last said: read again
+/// for every frame.
+#[derive(Default)]
+pub struct Beside {
+    pub agents: Vec<pb::AgentStatus>,
+    pub tasks: pb::TaskTally,
+    /// The remote computer the root's calls run on.
+    pub computer: Option<pb::ExecutionTarget>,
+    /// The queue, and the settings asked for.
+    pub inbox: pb::InboxSnapshot,
+    pub plugins: Vec<pb::PluginStatusInfo>,
+    /// The plugins' `:` commands.
+    pub commands: Vec<String>,
+}
+
 /// What the blocks are laid out with.
 pub struct Look {
     pub places: Places,
@@ -202,7 +219,12 @@ struct Clicks {
     count: u8,
 }
 
+mod search;
+mod viewing;
+
 pub struct App {
+    viewing: Option<viewing::Viewing>,
+    pub search: Option<search::Search>,
     pub blocks: Vec<Block>,
     next_id: u64,
     /// Tool calls' blocks, by call id.
@@ -221,6 +243,12 @@ pub struct App {
     pub look: Look,
     pub previous_dir: Option<std::path::PathBuf>,
     pub status: Status,
+    pub beside: Beside,
+    pub connection: link::ConnectionState,
+    /// What went wrong, in full; the panel shares it.
+    pub diagnostics: Arc<Mutex<kit::Diagnostics>>,
+    /// The running turn's first error.
+    turn_failed: Option<String>,
     pub title: Option<String>,
     pub(crate) title_revision: u64,
     pub(crate) name_saves: names::Saves,
@@ -275,6 +303,11 @@ pub struct App {
     /// Initial history is in: blocks from now on are new, and fade in.
     pub live: bool,
     pub quit: Quit,
+    /// A turn failed: whether its provider wants a login is still to ask.
+    pub sign_in_due: bool,
+    /// An earlier provider can still be answering until this selection completes.
+    pending_setup: Option<(u64, String)>,
+    pub setup_greeting: Option<String>,
     /// Human turns this terminal sent, for the exit summary.
     pub sent: usize,
     /// The panel open over the transcript.
@@ -344,6 +377,24 @@ fn source_row(layout: &Layout, logical: u32, byte: usize, end: bool) -> Option<u
     last
 }
 
+fn screen_cell(layout: &Layout, block: usize, logical: u32, byte: usize, end: bool) -> Option<Pos> {
+    let text = layout.logical.get(logical as usize)?;
+    let row = source_row(layout, logical, byte, end)?;
+    let r = &layout.rows[row];
+    let from = r.src.0 as usize;
+    let through = byte.clamp(from, r.src.1 as usize);
+    let col = usize::from(r.col) + wrap::width(text.get(from..through)?);
+    Some(Pos {
+        block,
+        row,
+        col: if end {
+            col.saturating_sub(1).max(r.col as usize)
+        } else {
+            col
+        },
+    })
+}
+
 fn origin_of(message: &pb::Message) -> Option<Origin> {
     match message.origin.as_known() {
         Some(pb::message::Origin::ORIGIN_RUNTIME) => Some(Origin::Runtime),
@@ -379,6 +430,8 @@ impl App {
             markdown: seed.palette.markdown.clone(),
         };
         let mut app = App {
+            viewing: None,
+            search: None,
             blocks: Vec::new(),
             next_id: 0,
             tools: HashMap::new(),
@@ -403,6 +456,10 @@ impl App {
                 cwd: pwd,
                 activity: None,
             },
+            beside: Beside::default(),
+            connection: link::ConnectionState::Connected,
+            diagnostics: Arc::default(),
+            turn_failed: None,
             title: None,
             title_revision: 0,
             name_saves: names::Saves::new(None),
@@ -441,6 +498,9 @@ impl App {
             frame: 0,
             live: false,
             quit: Quit::default(),
+            sign_in_due: false,
+            pending_setup: None,
+            setup_greeting: None,
             sent: 0,
             overlay: None,
             speech: None,
@@ -481,11 +541,26 @@ impl App {
         items: &[pb::Entry],
         first_turn: usize,
         live_tail: bool,
+        speaker: Option<&pb::AgentStatus>,
     ) -> (Vec<Block>, HashMap<String, usize>, usize) {
         let mut out: Vec<Block> = Vec::new();
         let mut tools: HashMap<String, usize> = HashMap::new();
         let mut turn = first_turn;
         let mut tail_start = 0;
+        if let Some(agent) = speaker {
+            let heading = kit::view_heading(
+                agent,
+                &self.look.palette.agents,
+                self.look.places.home.as_deref(),
+            );
+            out.push(Block::new(
+                self.id(),
+                Kind::Note {
+                    rows: vec![heading],
+                    gap: false,
+                },
+            ));
+        }
         for entry in items {
             if entry.failed_attempt == Some(true) {
                 continue;
@@ -494,6 +569,16 @@ impl App {
                 Some(link_kind::Message(m)) if is_assistant(m) => {
                     if m.text.trim().is_empty() {
                         continue;
+                    }
+                    if let Some(agent) = speaker {
+                        let style = self.look.palette.agents.style(&agent.name);
+                        out.push(Block::new(
+                            self.id(),
+                            Kind::Note {
+                                rows: vec![Line::styled(agent.name.clone(), style)],
+                                gap: true,
+                            },
+                        ));
                     }
                     Kind::Assistant {
                         text: m.text.clone(),
@@ -564,10 +649,10 @@ impl App {
         let shown = items.iter().filter(|e| is_human(e)).count();
         self.window_turn = human_turns.saturating_sub(shown);
         let (blocks, tools, turn) =
-            self.build(items, self.window_turn, self.running_turn.is_some());
+            self.build(items, self.window_turn, self.running_turn.is_some(), None);
         self.map = FrameMap::default();
-        self.focus = Focus::Composer;
-        self.blocks = blocks;
+        self.restore_input();
+        *self.root_blocks() = blocks;
         self.tools = tools;
         self.turn = turn;
         self.streaming = None;
@@ -582,7 +667,7 @@ impl App {
     pub fn prepend(&mut self, items: &[pb::Entry]) {
         let human = items.iter().filter(|e| is_human(e)).count();
         let first = self.window_turn.saturating_sub(human);
-        let (mut blocks, tools, _) = self.build(items, first, false);
+        let (mut blocks, tools, _) = self.build(items, first, false, None);
         self.window_turn = first;
         let shift = blocks.len();
         if shift == 0 {
@@ -599,6 +684,14 @@ impl App {
         };
         bump(&mut self.streaming);
         bump(&mut self.thinking);
+        blocks.append(self.root_blocks());
+        *self.root_blocks() = blocks;
+        if self.viewing.is_some() {
+            return;
+        }
+        if let Some(search) = &mut self.search {
+            search.prepend(shift);
+        }
         bump(&mut self.focused);
         bump(&mut self.hover);
         if let Scroll::At(b, r) = self.scroll {
@@ -609,21 +702,24 @@ impl App {
         self.selection = None;
         self.press = None;
         self.map = FrameMap::default();
-        blocks.append(&mut self.blocks);
-        self.blocks = blocks;
         self.dirty = true;
     }
 
     /// A replacement snapshot: after falling behind, a reconnect, a switch.
     pub fn recover(&mut self, recovery: &link::Recovery, path: Option<&Path>) {
         if let Some(previous) = &recovery.switch_from {
+            self.lost_view();
+            self.pending_setup = None;
+            self.setup_greeting = None;
             self.previous_dir = None;
             self.sidebar.reset();
             let next = path
                 .and_then(|path| self.session_drafts.remove(path))
                 .unwrap_or_default();
             let left = std::mem::replace(&mut self.composer, next);
-            if recovery.switched_to.is_some() && !left.is_empty() {
+            // An active splice belongs to the same editor even before the
+            // first words arrive, including its recipient warning.
+            if self.dictation.is_some() || (recovery.switched_to.is_some() && !left.is_empty()) {
                 // A host-run switch carries the editor along. A draft already
                 // kept for the target waits until the next time it is opened.
                 let kept = std::mem::replace(&mut self.composer, left);
@@ -650,10 +746,13 @@ impl App {
             ));
         }
         self.switching = false;
+        self.sign_in_due = false;
+        let turn_ended = self.running_turn.is_some() && recovery.running_turn.is_none();
         let same_turn = self.running_turn.is_some()
             && self.running_turn == recovery.running_turn
             && recovery.switch_from.is_none();
         if !same_turn {
+            self.turn_failed = None;
             self.turn_started = recovery.running_turn.map(|_| Instant::now());
         }
         self.running_turn = recovery.running_turn;
@@ -676,6 +775,14 @@ impl App {
             self.turn_base = self.status.cost.clone();
             self.turn_tools = 0;
         }
+        // Below what was settled, above what is still being written.
+        if let Some(reconnected) = &recovery.reconnected {
+            self.connection = link::ConnectionState::Connected;
+            let said = kit::back(reconnected, turn_ended);
+            let lost = format!("{said} (lost: {})", reconnected.error);
+            self.note(said, theme::MUTED);
+            self.diagnostic(Severity::Info, link::CONNECTION, lost);
+        }
         if !recovery.streaming_reasoning.is_empty() {
             self.think_delta(&recovery.streaming_reasoning);
         }
@@ -692,8 +799,8 @@ impl App {
 
     fn push(&mut self, kind: Kind) -> usize {
         let id = self.id();
-        self.blocks.push(Block::new(id, kind));
-        if self.live {
+        self.root_blocks().push(Block::new(id, kind));
+        if self.live && self.viewing.is_none() {
             self.anims.push(Anim {
                 target: Target::Block {
                     id,
@@ -703,10 +810,10 @@ impl App {
                 effect: fx::fade_from_fg(theme::DIM, (260, Interpolation::QuadOut)),
             });
         }
-        if matches!(self.scroll, Scroll::At(..)) {
+        if self.viewing.is_none() && matches!(self.scroll, Scroll::At(..)) {
             self.unseen = true;
         }
-        self.blocks.len() - 1
+        self.root_blocks().len() - 1
     }
 
     pub fn news(&mut self, news: News, selected: impl FnOnce() -> pb::InboxSnapshot) {
@@ -716,6 +823,7 @@ impl App {
                 self.turn_started = Some(Instant::now());
                 self.turn_base = self.status.cost.clone();
                 self.turn_tools = 0;
+                self.turn_failed = None;
             }
             News::Root(change) => self.change(change),
             News::Title {
@@ -765,7 +873,7 @@ impl App {
             }
             Change::NestedCall(call) => {
                 if let Some(&at) = self.tools.get(&call.id)
-                    && let Kind::Tool(tool) = &mut self.blocks[at].kind
+                    && let Kind::Tool(tool) = &mut self.root_blocks()[at].kind
                 {
                     let index = call.index as usize;
                     if index >= tool.nested.len() {
@@ -787,7 +895,7 @@ impl App {
                     } else {
                         nested.started = Instant::now();
                     }
-                    self.blocks[at].invalidate();
+                    self.root_blocks()[at].invalidate();
                 }
             }
             Change::TurnEnded(ended) => self.turn_ended(*ended),
@@ -805,7 +913,11 @@ impl App {
             self.status.window = Some(window);
         }
         if let Some(id) = status.provider.as_option() {
-            self.status.provider = link::provider_id(id);
+            let provider = link::provider_id(id);
+            if provider != self.status.provider {
+                self.setup_greeting = None;
+            }
+            self.status.provider = provider;
             self.status.model = status.model.clone();
             self.status.effort = if status.effort.is_empty() {
                 "default".into()
@@ -848,6 +960,7 @@ impl App {
                 .as_option()
                 .is_some_and(|usage| !usage.auxiliary)
         {
+            self.setup_greeting = None;
             self.close_stream();
         }
         if live && let Some(finished) = status.action_finished.as_option() {
@@ -862,9 +975,16 @@ impl App {
         let Some(result) = finished.result.as_ref() else {
             return;
         };
+        let greeting = self
+            .pending_setup
+            .take_if(|(id, _)| finished.action.as_option().is_some_and(|a| a.id == *id))
+            .map(|(_, line)| line);
         self.progress = None;
         self.message = Some(match result {
-            Finished::Error(error) => error.clone(),
+            Finished::Error(error) => {
+                self.diagnostic(Severity::Error, "command", error.clone());
+                error.lines().next().unwrap_or_default().to_string()
+            }
             Finished::Effort(effort) => {
                 let level = effort
                     .settings
@@ -885,18 +1005,22 @@ impl App {
                 if let Some(window) = selection.context_window {
                     self.status.window = Some(window);
                 }
-                format!(
-                    "switched to {}/{}",
-                    self.status.provider.label(),
-                    self.status.model
-                )
+                if let Some(line) = greeting {
+                    self.setup_greeting = Some(line.clone());
+                    line
+                } else {
+                    format!(
+                        "switched to {}/{}",
+                        self.status.provider.label(),
+                        self.status.model
+                    )
+                }
             }
             Finished::Name(name) if name.is_empty() => "session name cleared".into(),
             Finished::Name(name) => format!("session named: {name}"),
             Finished::Compact(compact) if compact.compacted => format!(
-                "compacted: {} → {} tokens",
-                bruh_core::fmt::abbrev(compact.before),
-                bruh_core::fmt::abbrev(compact.after)
+                "compacted history: {} items → {}",
+                compact.before, compact.after
             ),
             Finished::Compact(_) => "nothing to compact".into(),
             Finished::Directory(directory) => {
@@ -969,11 +1093,11 @@ impl App {
 
     fn pause_block(&mut self, at: usize) {
         if let Kind::Assistant { streaming, .. } | Kind::Reasoning { streaming, .. } =
-            &mut self.blocks[at].kind
+            &mut self.root_blocks()[at].kind
             && *streaming
         {
             *streaming = false;
-            self.blocks[at].invalidate();
+            self.root_blocks()[at].invalidate();
         }
     }
 
@@ -1006,12 +1130,12 @@ impl App {
                 at
             }
         };
-        if let Kind::Assistant { text: t, streaming } = &mut self.blocks[at].kind {
+        if let Kind::Assistant { text: t, streaming } = &mut self.root_blocks()[at].kind {
             t.push_str(text);
             *streaming = true;
         }
-        self.blocks[at].invalidate();
-        if matches!(self.scroll, Scroll::At(..)) {
+        self.root_blocks()[at].invalidate();
+        if self.viewing.is_none() && matches!(self.scroll, Scroll::At(..)) {
             self.unseen = true;
         }
     }
@@ -1031,12 +1155,12 @@ impl App {
         };
         if let Kind::Reasoning {
             text: t, streaming, ..
-        } = &mut self.blocks[at].kind
+        } = &mut self.root_blocks()[at].kind
         {
             t.push_str(text);
             *streaming = true;
         }
-        self.blocks[at].invalidate();
+        self.root_blocks()[at].invalidate();
     }
 
     fn entry(&mut self, entry: pb::Entry) {
@@ -1046,7 +1170,7 @@ impl App {
         match entry.kind {
             Some(link_kind::Message(m)) if is_assistant(&m) => {
                 if let Some(at) = self.streaming.take() {
-                    self.blocks[at].kind = if m.text.trim().is_empty() {
+                    self.root_blocks()[at].kind = if m.text.trim().is_empty() {
                         Kind::Note {
                             rows: Vec::new(),
                             gap: false,
@@ -1057,7 +1181,7 @@ impl App {
                             streaming: false,
                         }
                     };
-                    self.blocks[at].invalidate();
+                    self.root_blocks()[at].invalidate();
                 } else if !m.text.trim().is_empty() {
                     self.push(Kind::Assistant {
                         text: m.text,
@@ -1082,19 +1206,19 @@ impl App {
                     activity,
                 });
                 // What the human sent is where they look next.
-                if origin.is_none() {
+                if self.viewing.is_none() && origin.is_none() {
                     self.scroll = Scroll::Tail;
                     self.unseen = false;
                 }
             }
             Some(link_kind::Reasoning(r)) => {
                 if let Some(at) = self.thinking.take() {
-                    self.blocks[at].kind = Kind::Reasoning {
+                    self.root_blocks()[at].kind = Kind::Reasoning {
                         text: r.text,
                         streaming: false,
                         ms: r.thinking_ms,
                     };
-                    self.blocks[at].invalidate();
+                    self.root_blocks()[at].invalidate();
                 } else if !r.text.trim().is_empty() {
                     self.push(Kind::Reasoning {
                         text: r.text,
@@ -1106,11 +1230,11 @@ impl App {
             Some(link_kind::ToolCall(call)) => {
                 self.pause_stream();
                 if let Some(&at) = self.tools.get(&call.id) {
-                    if let Kind::Tool(tool) = &mut self.blocks[at].kind {
+                    if let Kind::Tool(tool) = &mut self.root_blocks()[at].kind {
                         tool.name = call.name.clone();
                         tool.args = call.args.clone();
                     }
-                    self.blocks[at].invalidate();
+                    self.root_blocks()[at].invalidate();
                 } else {
                     let at = self.push(Kind::Tool(Box::new(Tool::new(
                         call.name.clone(),
@@ -1133,10 +1257,10 @@ impl App {
     fn attach_result(&mut self, result: pb::ToolResult) {
         self.turn_tools += 1;
         if let Some(&at) = self.tools.get(&result.id)
-            && let Kind::Tool(tool) = &mut self.blocks[at].kind
+            && let Kind::Tool(tool) = &mut self.root_blocks()[at].kind
         {
             tool.result = Some(result);
-            self.blocks[at].invalidate();
+            self.root_blocks()[at].invalidate();
             return;
         }
         let mut tool = Tool::new("tool".into(), String::new());
@@ -1144,38 +1268,43 @@ impl App {
         self.push(Kind::Tool(Box::new(tool)));
     }
 
+    /// A notice of the root's host goes to the diagnostics, not into the
+    /// conversation, except what the human or a plugin decided there.
     fn notice(&mut self, notice: &pb::Notice) {
-        use pb::notice::Level;
-        let (glyph, colour) = match notice.level.as_known() {
-            Some(Level::LEVEL_ERROR) => ("✘ ", theme::ERR),
-            Some(Level::LEVEL_RETRY) => ("↻ ", theme::WARN),
-            _ => ("· ", theme::MUTED),
-        };
-        if notice.text.trim().is_empty() {
+        if let Some(stop) = notice.stop_evaluated.as_option() {
+            self.close_stream();
+            let rows = kit::stop_evaluated(&stop.source, stop.outcome.as_known(), &stop.message);
+            self.push(Kind::Note {
+                // Its own blank row is the block's.
+                rows: rows.into_iter().skip(1).collect(),
+                gap: true,
+            });
             return;
         }
-        if notice.level.as_known() == Some(Level::LEVEL_RETRY) {
-            self.close_stream();
-        } else {
-            self.pause_stream();
+        if notice.core_error {
+            self.root_error(notice.text.clone());
+            return;
         }
-        self.push(Kind::Note {
-            rows: notice
-                .text
-                .lines()
-                .enumerate()
-                .map(|(i, line)| {
-                    Line::from(vec![
-                        Span::styled(
-                            if i == 0 { glyph } else { "  " },
-                            Style::default().fg(colour),
-                        ),
-                        Span::styled(line.to_string(), Style::default().fg(colour)),
-                    ])
-                })
-                .collect(),
-            gap: false,
-        });
+        if kit::resets_output(notice) {
+            let partial = self.streaming.is_some() || self.thinking.is_some();
+            self.close_stream();
+            if partial {
+                let said = "provider attempt failed · partial output above";
+                self.note(said.into(), theme::MUTED);
+            }
+        }
+        match kit::file(notice) {
+            Ok(filed) => {
+                if filed.say {
+                    self.say(&filed.message);
+                }
+                self.diagnostic(filed.severity, filed.source, filed.message);
+            }
+            Err(message) => {
+                self.pause_stream();
+                self.answered(&message);
+            }
+        }
     }
 
     pub(crate) fn name_saved(&mut self, saved: names::Saved, path: Option<&Path>) {
@@ -1196,14 +1325,115 @@ impl App {
             }
         }
         if let Err(error) = saved.result {
-            self.diagnostic(format!("session name not saved: {error}"));
+            let text = format!("session name not saved: {error}");
+            self.say(&text);
+            self.diagnostic(Severity::Error, "session", text);
         }
     }
 
-    /// A notice from the terminal's own host, not the conversation.
-    pub fn diagnostic(&mut self, text: String) {
+    fn note(&mut self, text: String, colour: ratatui::style::Color) {
+        self.push(Kind::Note {
+            rows: vec![Line::styled(text, Style::default().fg(colour))],
+            gap: true,
+        });
+    }
+
+    /// What a plugin answered a command: it can be long, so it stays.
+    pub fn answered(&mut self, text: &str) {
+        if !text.trim().is_empty() {
+            self.push(Kind::Note {
+                rows: text
+                    .lines()
+                    .map(|line| Line::styled(line.to_string(), Style::default().fg(theme::MUTED)))
+                    .collect(),
+                gap: true,
+            });
+            if self.viewing.is_none() {
+                self.follow_tail();
+            } else {
+                self.say(&format!("in :root · {text}"));
+            }
+        }
+        self.dirty = true;
+    }
+
+    /// Coming back is said by the recovery that brings the conversation back.
+    pub fn connection_changed(&mut self, state: link::ConnectionState) {
+        let was = std::mem::replace(&mut self.connection, state);
+        if let Some(lost) = kit::lost(&was, &self.connection) {
+            // What streamed so far is what was seen; it stays above.
+            self.close_stream();
+            let colour = if lost.for_good {
+                theme::ERR
+            } else {
+                theme::WARN
+            };
+            self.note(lost.line, colour);
+            let severity = if lost.for_good {
+                Severity::Error
+            } else {
+                Severity::Warning
+            };
+            self.diagnostic(severity, link::CONNECTION, lost.diagnostic);
+        }
+        self.dirty = true;
+    }
+
+    /// Something on screen moves with time: nothing does while the host is
+    /// not heard.
+    pub fn ticking(&self) -> bool {
+        self.connection.is_connected()
+            && (self.running_turn.is_some()
+                || self.beside.agents.iter().any(kit::agent_running)
+                || self.blocks.iter().rev().take(8).any(|b| b.volatile()))
+    }
+
+    /// Say `text`, its first line, on the status bar until the next key.
+    pub fn say(&mut self, text: &str) {
         self.message = Some(text.lines().next().unwrap_or_default().to_string());
         self.dirty = true;
+    }
+
+    pub fn browser_returned(&mut self, result: anyhow::Result<Option<String>>, back: bool) {
+        match result {
+            Ok(message) if back => self.message = message,
+            Ok(_) => {}
+            Err(error) => self.command_error(format!("Browser: {error:#}")),
+        }
+    }
+
+    pub fn selected(&mut self, result: link::Selected) {
+        match result {
+            link::Selected::Done => self.switching = true,
+            link::Selected::Changed => {
+                self.message =
+                    Some("session changed while the panel was open; reopen it to select".into());
+            }
+            link::Selected::Said(message) => self.message = Some(message),
+            link::Selected::Failed(error) => self.command_error(error),
+        }
+    }
+
+    pub fn command_error(&mut self, message: String) {
+        self.say(&message);
+        self.diagnostic(Severity::Error, "command", message);
+    }
+
+    /// Keep `message` for Ctrl-W; the status bar counts it.
+    pub fn diagnostic(&mut self, severity: Severity, source: impl Into<String>, message: String) {
+        let mut log = self
+            .diagnostics
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        log.push(severity, source.into(), message);
+        self.dirty = true;
+    }
+
+    fn root_error(&mut self, error: String) {
+        self.turn_failed.get_or_insert_with(|| {
+            bruh_tui::clip_columns(error.lines().next().unwrap_or_default(), 400)
+        });
+        self.diagnostic(Severity::Error, "root", error);
     }
 
     fn turn_ended(&mut self, ended: pb::TurnEnded) {
@@ -1215,14 +1445,14 @@ impl App {
         for entry in &ended.interrupted {
             if let Some(link_kind::ToolResult(result)) = &entry.kind
                 && let Some(&at) = self.tools.get(&result.id)
-                && let Kind::Tool(tool) = &mut self.blocks[at].kind
+                && let Kind::Tool(tool) = &mut self.root_blocks()[at].kind
             {
                 tool.result = Some((**result).clone());
-                self.blocks[at].invalidate();
+                self.root_blocks()[at].invalidate();
             }
         }
-        let recent = self.blocks.len().saturating_sub(64);
-        for block in &mut self.blocks[recent..] {
+        let recent = self.root_blocks().len().saturating_sub(64);
+        for block in &mut self.root_blocks()[recent..] {
             if let Kind::Tool(tool) = &mut block.kind
                 && tool.result.is_none()
                 && !tool.stopped
@@ -1235,15 +1465,22 @@ impl App {
             self.status.cost = cost.clone();
         }
         let stopped = ended.reason.as_known() == Some(pb::turn_ended::Reason::REASON_STOPPED);
-        let failed = !ended.error.is_empty();
-        if failed && !stopped {
-            self.push(Kind::Note {
-                rows: vec![Line::styled(
-                    format!("✘ {}", ended.error),
-                    Style::default().fg(theme::ERR),
-                )],
-                gap: true,
-            });
+        let failed = !ended.error.is_empty()
+            || ended.reason.as_known() == Some(pb::turn_ended::Reason::REASON_FAILED);
+        let cost = kit::turn_cost(&self.status.cost, &self.turn_base);
+        if !ended.error.is_empty() {
+            self.sign_in_due = !stopped;
+            self.root_error(ended.error);
+        }
+        if let Some(error) = self.turn_failed.take().filter(|_| failed && !stopped) {
+            let mut rows = vec![Line::styled(
+                format!("✘ {error}"),
+                Style::default().fg(theme::ERR),
+            )];
+            if self.setup_greeting.take().is_some() {
+                rows.push(Line::raw(bruh_tui::setup::RETRY_HINT));
+            }
+            self.push(Kind::Note { rows, gap: true });
         }
         let (label, colour) = if stopped {
             ("Interrupted", theme::WARN)
@@ -1256,7 +1493,6 @@ impl App {
             .turn_started
             .take()
             .map_or(Duration::ZERO, |at| at.elapsed());
-        let cost = kit::turn_cost(&self.status.cost, &self.turn_base);
         let number = Style::default().fg(theme::MUTED);
         let dim = Style::default().fg(theme::DIM);
         let mut spans = vec![Span::styled("◆  ", Style::default().fg(colour))];
@@ -1569,20 +1805,7 @@ impl App {
         if layout.logical.get(logical as usize)? != &text {
             return None;
         }
-        let row = source_row(layout, logical, byte, end)?;
-        let r = &layout.rows[row];
-        let from = r.src.0 as usize;
-        let through = byte.clamp(from, r.src.1 as usize);
-        let col = usize::from(r.col) + wrap::width(text.get(from..through)?);
-        Some(Pos {
-            block,
-            row,
-            col: if end {
-                col.saturating_sub(1).max(r.col as usize)
-            } else {
-                col
-            },
-        })
+        screen_cell(layout, block, logical, byte, end)
     }
 
     /// Scroll so block `b` is on screen.
@@ -1865,6 +2088,7 @@ impl App {
                     return Action::None;
                 }
                 Event::Resize(columns, _) => {
+                    host.panel.resized();
                     self.resize(columns);
                     return Action::None;
                 }
@@ -1872,13 +2096,16 @@ impl App {
             };
             return self.overlay_step(step);
         }
+        if self.search_event(&event) {
+            return Action::None;
+        }
         match event {
             Event::Key(key) if key.kind != KeyEventKind::Release => self.key(key),
             Event::Mouse(mouse) => self.mouse(mouse),
             // Typed text would land inside the dictated words.
             Event::Paste(_) if self.dictation.is_some() => Action::None,
             Event::Paste(text) => {
-                self.focus = Focus::Composer;
+                self.restore_input();
                 self.composer.paste(&text);
                 Action::None
             }
@@ -1896,6 +2123,12 @@ impl App {
         match step {
             Step::Stay => {}
             Step::Close => self.close_overlay(),
+            Step::Copy(text) => return Action::Copy(text),
+            Step::Setup { action, greeting } => {
+                self.pending_setup = Some((action, greeting));
+                self.close_overlay();
+                self.message = Some("provider switch queued".into());
+            }
             Step::Said(said) => {
                 self.close_overlay();
                 self.message = Some(said);
@@ -1910,21 +2143,23 @@ impl App {
             }
             Step::View(name) => {
                 self.close_overlay();
-                self.message = Some(format!(
-                    "viewing {name}'s conversation is not in the full-screen renderer yet"
-                ));
+                return Action::Command(Command::View(name));
             }
         }
         Action::None
     }
 
-    pub fn open_overlay(&mut self, panel: Box<dyn bruh_tui::overlays::Overlay>) {
+    // A panel or Find can swallow the mouse-up of an ongoing drag.
+    fn cancel_drag(&mut self) {
         self.selection = None;
-        // One that opens by itself can interrupt a drag, whose end it swallows.
         self.press = None;
         self.clicked = false;
         self.selecting = false;
         self.autoscroll = 0;
+    }
+
+    pub fn open_overlay(&mut self, panel: Box<dyn bruh_tui::overlays::Overlay>) {
+        self.cancel_drag();
         self.overlay = Some(crate::overlay::Host::new(panel));
         self.anims.push(Anim {
             target: Target::Overlay,
@@ -1935,7 +2170,7 @@ impl App {
 
     pub fn close_overlay(&mut self) {
         self.overlay = None;
-        self.focus = Focus::Composer;
+        self.restore_input();
         self.anims
             .retain(|anim| !matches!(anim.target, Target::Overlay));
         self.dirty = true;
@@ -1991,6 +2226,10 @@ impl App {
                 };
             }
             KeyCode::Char('l') if ctrl => return Action::Redraw,
+            // In a draft it deletes a word.
+            KeyCode::Char('w') if ctrl && self.composer.is_empty() => {
+                return Action::Open(Panel::Diagnostics);
+            }
             KeyCode::Char('c') | KeyCode::Char('C') if ctrl && shift => {
                 return self.copy_selection();
             }
@@ -2009,7 +2248,7 @@ impl App {
             KeyCode::Char('b') if ctrl => return Action::Open(Panel::Tasks),
             KeyCode::Char('t') if ctrl => return Action::Open(Panel::Agents),
             KeyCode::Char('r') if ctrl => return Action::Open(Panel::Outputs),
-            KeyCode::Char('f') if ctrl => return Action::Fork,
+            KeyCode::Char('f') if ctrl => return self.fork(),
             KeyCode::Char('n') if ctrl => return Action::Browser,
             KeyCode::F(1) => return Action::Open(Panel::Help),
             KeyCode::Char('?') if self.composer.is_empty() || self.focus == Focus::Transcript => {
@@ -2044,6 +2283,10 @@ impl App {
                 if self.selection.take().is_some() {
                     return Action::None;
                 }
+                if self.viewing.is_some() {
+                    self.view_root();
+                    return Action::None;
+                }
                 if self.running_turn.is_some() {
                     self.message = Some("stopping…".into());
                     return Action::Stop;
@@ -2075,11 +2318,11 @@ impl App {
                 self.message = Some("dictation fills the message, not the command line".into());
                 return;
             }
-            let Some(engine) = &self.speech else {
+            let Some(engine) = self.speech.clone() else {
                 self.message = Some("dictation is not available in this terminal".into());
                 return;
             };
-            self.focus = Focus::Composer;
+            self.restore_input();
             match bruh_tui::dictation::Dictating::start(engine.as_ref(), &self.composer) {
                 Ok(dictating) => self.dictation = Some(dictating),
                 Err(error) => self.message = Some(format!("dictation: {error}")),
@@ -2095,7 +2338,7 @@ impl App {
             KeyCode::Char(' ') if ctrl => dictating.stop(),
             KeyCode::Esc => dictating.stop(),
             KeyCode::Enter => {
-                dictating.send = true;
+                dictating.send = !self.composer.confirm_root_send;
                 dictating.stop();
             }
             _ => {}
@@ -2112,9 +2355,12 @@ impl App {
         self.dirty = true;
         match news {
             Some(News::Speech(bruh_speech::Event::Text(text))) => {
+                // An empty interim update doesn't discard the draft.
+                let confirm = self.composer.confirm_root_send;
                 dictating
                     .splice
                     .show(&mut self.composer, &text.committed, &text.tentative);
+                self.composer.confirm_root_send = confirm;
                 Action::None
             }
             Some(News::Speech(bruh_speech::Event::Done(text))) => {
@@ -2133,12 +2379,14 @@ impl App {
                 }
             }
             Some(News::Speech(bruh_speech::Event::Failed(error)) | News::Recorder(error)) => {
-                self.dictation = None;
                 self.message = Some(format!("dictation: {error}"));
+                self.dictation = None;
+                self.composer.confirm_root_send &= !self.composer.is_empty();
                 Action::None
             }
             None => {
                 self.dictation = None;
+                self.composer.confirm_root_send &= !self.composer.is_empty();
                 Action::None
             }
         }
@@ -2160,11 +2408,19 @@ impl App {
                         Action::None
                     };
                 }
+                if std::mem::take(&mut self.composer.confirm_root_send) {
+                    self.say("recipient changed · Enter again to send to root");
+                    return Action::None;
+                }
                 self.composer.edit(Input::submit);
                 if kit::is_command(&text) {
+                    if commands::is_plugins(&text, &self.beside.commands) {
+                        return Action::Plugin(text);
+                    }
                     return match commands::parse(&text) {
+                        Command::Find(query) => self.find(query),
                         Command::Quit => Action::Quit,
-                        Command::Fork => Action::Fork,
+                        Command::Fork => self.fork(),
                         Command::TogglePanel => {
                             self.toggle_panel();
                             Action::None
@@ -2241,7 +2497,7 @@ impl App {
         }
         let (prefix, index) = match self.completion.take() {
             Some((prefix, index))
-                if commands::completions(&prefix)
+                if commands::completions(&prefix, &self.beside.commands)
                     .get(index)
                     .is_some_and(|n| *n == typed) =>
             {
@@ -2249,14 +2505,15 @@ impl App {
             }
             _ => (typed, 0),
         };
-        let names = commands::completions(&prefix);
+        let names = commands::completions(&prefix, &self.beside.commands);
         if names.is_empty() {
             self.message = Some(format!("no command starts with :{prefix}"));
             return;
         }
         let index = index % names.len();
+        let completed = format!(":{}", names[index]);
         self.composer.clear();
-        self.composer.insert(&format!(":{}", names[index]));
+        self.composer.insert(&completed);
         self.completion = Some((prefix, index));
     }
 
@@ -2267,6 +2524,10 @@ impl App {
         let last = self.blocks.len() - 1;
         let focused = self.focused.unwrap_or(last).min(last);
         match key.code {
+            KeyCode::Char('/') => return self.find(String::new()),
+            KeyCode::Char('n' | 'N') if self.search.is_some() => {
+                self.repeat_find(key.code == KeyCode::Char('N'));
+            }
             KeyCode::Char('j') | KeyCode::Down => self.focus_block((focused + 1).min(last)),
             KeyCode::Char('k') | KeyCode::Up => self.focus_block(focused.saturating_sub(1)),
             KeyCode::Char('g') | KeyCode::Home => {
@@ -2285,9 +2546,11 @@ impl App {
                 return Action::Copy(self.blocks[focused].copy_all());
             }
             KeyCode::Char('c') => return Action::Copy(self.blocks[focused].copy_all()),
-            KeyCode::Tab | KeyCode::Char('i') => self.focus = Focus::Composer,
+            KeyCode::Tab | KeyCode::Char('i') => {
+                self.restore_input();
+            }
             KeyCode::Char(c) => {
-                self.focus = Focus::Composer;
+                self.restore_input();
                 let mut buf = [0u8; 4];
                 self.composer.insert(c.encode_utf8(&mut buf));
             }
@@ -2354,7 +2617,7 @@ impl App {
                     return Action::None;
                 }
                 if self.map.composer.contains((x, y).into()) {
-                    self.focus = Focus::Composer;
+                    self.restore_input();
                     return Action::None;
                 }
                 let Some(pos) = self.pos_at(x, y, false) else {

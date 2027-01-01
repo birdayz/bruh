@@ -139,6 +139,14 @@ impl BruhService for Fake {
         Err(ConnectError::unimplemented("watch_conversations"))
     }
 
+    async fn prepare_provider_setup(
+        &self,
+        _: RequestContext,
+        _: ServiceRequest<'_, pb::PrepareProviderSetupRequest>,
+    ) -> ServiceResult<ServiceStream<pb::PrepareProviderSetupResponse>> {
+        Err(ConnectError::unimplemented("prepare_provider_setup"))
+    }
+
     async fn start_provider_login(
         &self,
         _: RequestContext,
@@ -169,6 +177,8 @@ impl BruhService for Fake {
         list_execution_calls(ListExecutionCallsRequest) -> ListExecutionCallsResponse,
         list_providers(ListProvidersRequest) -> ListProvidersResponse,
         submit_provider_login(SubmitProviderLoginRequest) -> SubmitProviderLoginResponse,
+        get_provider_setup(GetProviderSetupRequest) -> GetProviderSetupResponse,
+        save_provider_setup(SaveProviderSetupRequest) -> SaveProviderSetupResponse,
         get_model_info(GetModelInfoRequest) -> GetModelInfoResponse,
         get_provider_quota(GetProviderQuotaRequest) -> GetProviderQuotaResponse,
         list_conversations(ListConversationsRequest) -> ListConversationsResponse,

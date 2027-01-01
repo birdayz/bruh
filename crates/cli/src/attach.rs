@@ -151,6 +151,16 @@ pub(crate) async fn run(opts: &Opts, socket: &Path) -> Result<()> {
     run_on(opts, Channel::unix(socket), Host::Daemon(socket))
         .await
         .map(|_| ())
+        .map_err(|error| {
+            if !error.is::<NotReady>() {
+                return error;
+            }
+            // Setup belongs to this daemon, not the attaching shell's host.
+            let socket = bruh_core::process_run::quote(&socket.display().to_string());
+            anyhow::anyhow!(
+                "{error:#}\n\nRun `bruh --setup --attach --socket {socket}` in a terminal."
+            )
+        })
 }
 
 /// What an embedded host's owner hands the terminal that a daemon's
@@ -228,19 +238,72 @@ fn create_request(opts: &Opts) -> Result<pb::CreateConversationRequest> {
     Ok(create)
 }
 
+/// Why the host opened no conversation: its provider is not ready.
+#[derive(Debug)]
+pub(crate) struct NotReady(pb::ProviderNotReady);
+
+impl NotReady {
+    fn of(error: &ConnectError) -> Option<Self> {
+        use base64::Engine as _;
+        let typed = |detail: &&bruh_proto::client::ErrorDetail| {
+            detail.type_url.ends_with("bruh.web.v1.ProviderNotReady")
+        };
+        let value = error.details.iter().find(typed)?.value.as_deref()?;
+        let value = base64::engine::general_purpose::STANDARD_NO_PAD
+            .decode(value.trim_end_matches('='))
+            .ok()?;
+        Some(Self(buffa::Message::decode_from_slice(&value).ok()?))
+    }
+}
+
+impl std::fmt::Display for NotReady {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0.reason)
+    }
+}
+
+impl std::error::Error for NotReady {}
+
+/// Provider setup before there is a conversation; `None` when it was left.
+async fn first_setup(
+    client: &BruhServiceClient<Transport>,
+    start: Option<ProviderId>,
+    exit: Option<watch::Receiver<Option<bruh_tui::ExitRequest>>>,
+) -> Result<Option<bruh_tui::setup::Done>> {
+    // The calls of a conversation's link, with none behind it.
+    let (news, _) = mpsc::unbounded_channel();
+    let (recoveries, _) = mpsc::unbounded_channel();
+    let link = Link::new(
+        client.clone(),
+        String::new(),
+        State::default(),
+        news,
+        recoveries,
+    );
+    let link = Arc::new(link);
+    let setup = bruh_tui::setup::Setup::open(link.clone(), link, start);
+    bruh_tui::set_up(setup, exit).await
+}
+
 async fn run_on(
     opts: &Opts,
     channel: Channel,
     host: Host<'_>,
 ) -> Result<Option<bruh_tui::FinalSession>> {
-    // The full-screen terminal's colours come from it, before the first frame.
+    let mut opts = opts.clone();
+    // The terminal chooses its own renderer and colours, on either host.
     let config = bruh_config::load(&bruh_config::default_path())?;
     // Both hosts now have signal handlers. Paint before opening the conversation;
     // dropping the screen on any error or cancelled attach restores the terminal.
-    let screen = opts
-        .fullscreen
-        .then(|| bruh_tui_fullscreen_tachyonfx::early_frame(crate::fullscreen_colours(&config)))
-        .transpose()?;
+    let fullscreen = opts.renderer.unwrap_or(config.tui.renderer)
+        == bruh_config::TuiRenderer::Fullscreen
+        && std::env::var("TERM").as_deref() != Ok("dumb");
+    let early_frame = || {
+        fullscreen
+            .then(|| bruh_tui_fullscreen_tachyonfx::early_frame(crate::fullscreen_colours(&config)))
+            .transpose()
+    };
+    let mut screen = early_frame()?;
     bruh_tui::prewarm_highlighting();
     let client = channel.client();
     let account = client
@@ -256,21 +319,21 @@ async fn run_on(
         })?
         .into_owned();
 
-    let create = create_request(opts)?;
     let scrollback_policy = crate::configuration::scrollback(&config.tui);
     let whole = scrollback_policy.items == 0;
     // The provider list does not depend on the conversation: fetch it while
     // the daemon builds and opens that.
-    let open = async {
+    let open = async |create| {
         let id = client
             .create_conversation(create)
             .await
-            .map_err(|error| match &host {
-                Host::Daemon(_) => {
+            .map_err(|error| match (NotReady::of(&error), &host) {
+                (Some(not_ready), _) => not_ready.into(),
+                (None, Host::Daemon(_)) => {
                     anyhow::anyhow!("the daemon could not open the conversation: {error}")
                 }
                 // The host is this process: its own words, unprefixed.
-                Host::Embedded(_) => anyhow::anyhow!(
+                (None, Host::Embedded(_)) => anyhow::anyhow!(
                     "{}",
                     error
                         .message
@@ -292,7 +355,72 @@ async fn run_on(
         };
         anyhow::Ok((id, stream, snapshot))
     };
-    let ((id, stream, snapshot), provider_list) = tokio::try_join!(open, list_providers(&client))?;
+    let mut greeting = None;
+    let ((id, stream, snapshot), provider_list) = loop {
+        let (prior, refusal) = if opts.setup && greeting.is_none() {
+            // Deliberate setup comes before CreateConversation, even when the
+            // default would work. Never start a journal just to open setup.
+            let prior = if opts.provider_explicit || matches!(&host, Host::Embedded(_)) {
+                Some(opts.provider.clone())
+            } else {
+                list_providers(&client)
+                    .await?
+                    .default_provider
+                    .as_option()
+                    .map(bruh_tui::link::provider_id)
+            };
+            (prior, None)
+        } else {
+            let create = create_request(&opts)?;
+            let (opened, providers) = tokio::join!(open(create), list_providers(&client));
+            let refusal = match opened {
+                Ok(opened) => break (opened, providers?),
+                Err(error) => error.downcast::<NotReady>()?,
+            };
+            if greeting.is_some()
+                || opts.resume.is_some()
+                || opts.provider_explicit
+                || refusal.0.chosen
+                || !providers.is_ok_and(|list| list.first_run)
+            {
+                return Err(refusal.into());
+            }
+            (
+                refusal
+                    .0
+                    .provider
+                    .as_option()
+                    .map(bruh_tui::link::provider_id),
+                Some(refusal),
+            )
+        };
+        let exit = match &host {
+            Host::Daemon(_) => None,
+            Host::Embedded(embedded) => Some(embedded.exit.clone()),
+        };
+        // Setup has a screen of its own.
+        drop(screen.take());
+        let start = opts.provider_explicit.then(|| opts.provider.clone());
+        let Some(done) = first_setup(&client, start, exit).await? else {
+            if let Some(refusal) = refusal {
+                return Err(refusal.into());
+            }
+            bail!("provider setup cancelled");
+        };
+        let switched = prior.as_ref() != Some(&done.provider);
+        opts.provider = done.provider.clone();
+        opts.provider_explicit = true;
+        if switched {
+            opts.effort = None;
+            opts.effort_explicit = false;
+        }
+        if switched || !opts.model_explicit {
+            opts.model = Some(done.model.clone());
+            opts.model_explicit = true;
+        }
+        greeting = Some(done);
+        screen = early_frame()?;
+    };
 
     let (_palette_tx, palette) = watch::channel(crate::palette(&config.palette));
     let (_scrollback_tx, scrollback) = watch::channel(scrollback_policy);
@@ -335,10 +463,11 @@ async fn run_on(
         stream,
         snapshot,
         Reopen {
-            options: Some(conversation_options(opts)),
+            options: Some(conversation_options(&opts)),
         },
     )?;
     let mut options = startup.options(&view, &config);
+    options.greeting = greeting.map(|done| done.greeting(&view.start.model));
     let View {
         start,
         root,
@@ -569,6 +698,8 @@ impl Startup {
         let link = &view.link;
         bruh_tui::Options {
             providers: Some(link.clone()),
+            setup: Some(link.clone()),
+            greeting: None,
             sessions: Some(link.clone()),
             save_selection: self.save_selection.clone(),
             show_reasoning: self.think,
@@ -3012,7 +3143,7 @@ impl bruh_tui::link::Queue for Link {
                     Selected::Changed
                 }
             }
-            Err(error) => Selected::Said(format!("{error:#}")),
+            Err(error) => Selected::Failed(format!("{error:#}")),
         }
     }
 }
@@ -3626,6 +3757,55 @@ impl bruh_tui::link::Providers for Link {
                     bruh_core::fmt::duration(limit)
                 ),
             }
+        })
+    }
+}
+
+impl bruh_tui::link::Setup for Link {
+    fn list(&self) -> BoxFuture<'static, Result<pb::GetProviderSetupResponse>> {
+        let client = self.client.clone();
+        self.later(async move {
+            client
+                .get_provider_setup(pb::GetProviderSetupRequest::default())
+                .await
+                .map(|response| response.into_owned())
+        })
+    }
+
+    fn prepare(
+        &self,
+        request: pb::PrepareProviderSetupRequest,
+    ) -> BoxStream<'static, Result<pb::PrepareProviderSetupResponse>> {
+        use futures_util::StreamExt as _;
+        let client = self.client.clone();
+        let opened = self.later(async move { client.prepare_provider_setup(request).await });
+        futures_util::stream::once(opened)
+            .flat_map(|opened| match opened {
+                Ok(stream) => futures_util::stream::unfold(Some(stream), |stream| async move {
+                    let mut stream = stream?;
+                    match stream.message().await {
+                        Ok(Some(frame)) => Some((Ok(frame.to_owned_message()), Some(stream))),
+                        Ok(None) => None,
+                        Err(error) => Some((Err(rpc_err(error)), None)),
+                    }
+                })
+                .boxed(),
+                Err(error) => futures_util::stream::once(async move { Err(error) }).boxed(),
+            })
+            .boxed()
+    }
+
+    fn save(
+        &self,
+        request: pb::SaveProviderSetupRequest,
+    ) -> BoxFuture<'static, Result<pb::SaveProviderSetupResponse>> {
+        let client = self.client.clone();
+        // The host gives the provider 30 seconds and says so itself.
+        attempt(2 * self.timing.attempt, async move {
+            client
+                .save_provider_setup(request)
+                .await
+                .map(|response| response.into_owned())
         })
     }
 }

@@ -1,7 +1,9 @@
 # bruh-tui-fullscreen-tachyonfx
 
-`bruh --fullscreen` opts into a scrollable alternate screen. The default
-terminal stays inline. Ratatui draws the viewport; tachyonfx adds short effects.
+`bruh` uses a scrollable alternate screen by default. Run `bruh --inline` for
+native scrollback or set `tui.renderer: inline` in the [config](../../docs/specs/config.md#terminal-renderer).
+`bruh --fullscreen` switches back for one run. `TERM=dumb` always stays inline.
+Ratatui draws the viewport; tachyonfx adds short effects.
 
 Markdown links in assistant messages use native terminal hyperlinks (OSC 8).
 Use your terminal's link picker to open them. Copying text keeps the label.
@@ -34,8 +36,9 @@ to track progress in the session panel. Ctrl-T and Ctrl-B still open the separat
   a frame lays out only the blocks it draws. Resuming a 10,000-entry journal
   lays out what is on screen.
 - **Frames** (`lib.rs`): drawn on input at once, on streamed output at most
-  every 16 ms, every 80 ms while a turn runs (spinner, clocks), every 16 ms
-  while an effect runs, and never otherwise. Each frame is wrapped in
+  every 16 ms, every 80 ms while a turn or an agent runs (spinner, clocks) and
+  the host is heard, every 500 ms while the wait to reconnect counts down,
+  every 16 ms while an effect runs, and never otherwise. Each frame is wrapped in
   synchronized output (mode 2026).
 - **Effects** (tachyonfx): new blocks and newly streamed rows fade in, an
   expanded block sweeps open, the focused block flashes once, the phase pill
@@ -90,7 +93,8 @@ snapshots` and review the diff.
 The inline terminal's panels, through `bruh_tui::overlays`: the same panel
 state, drawing and keys and the same calls on the connection, drawn into a
 centred card over the dimmed transcript (sized to the panel's content, at
-most 85% of the screen; the panel's header compacted to one row). Keys go to
+most 85% of the screen, or down to the status bar of a short one where the
+content decides no height; the panel's header compacted to one row). Keys go to
 the panel until it closes; Esc (where a panel has levels, Esc goes back one)
 or a click outside closes it, unless it must be answered, and the composer
 has the keys again; the wheel
@@ -103,19 +107,31 @@ moves through a panel's rows.
 | Ctrl-K | skills |
 | Ctrl-M, `:mcp` | MCP servers |
 | Ctrl-B | background tasks |
-| Ctrl-T | agents |
+| Ctrl-T | agents; Enter opens the selected conversation |
 | Ctrl-R | tool outputs |
+| Ctrl-W in an empty composer, `:diagnostics` | diagnostics: notices, retries and errors in full, counted on the status bar |
 | F1, `?` in an empty composer | keys |
 
 `:` in the composer is the command line, with the inline terminal's commands
 (`:compact`, `:effort [level]`, `:name [text|-]`, `:cd`, `:pwd`, the panels,
-`:secrets`, `:q`); Tab completes and the composer's last row lists what fits.
+`:secrets`, `:q`) and the plugins' (`:goal`), whose answer goes into the
+transcript; Tab completes and the composer's last row lists what fits.
+
+Enter in the agents panel or `:agent NAME` shows that agent’s conversation.
+The row above the composer names the recipient and its remote computer, if
+any. Enter sends to that agent. Esc or `:root` returns to the root without
+stopping its turn. If the agent disappears, press Enter again to confirm
+sending a remaining draft to the root.
+
+Ctrl-P signs in to a provider that wants a login, and a turn that fails for
+want of one offers it. The sign-in stays until Esc; a click outside does not
+close it.
 
 A secret approval or vault unlock an agent waits for opens its prompt by
 itself, once no other panel is open. It stays until it is answered; the draft
 is kept.
 
-Ctrl-F or `:fork` saves a new conversation with the current history and
+At the root, Ctrl-F or `:fork` saves a new conversation with its history and
 opens it. The original conversation can keep running. When you return
 to it with Ctrl-S, its unsent draft is restored.
 
@@ -135,8 +151,15 @@ not change an already-open browser.
 
 Every row earns its place: the transcript, one blank row, the composer card
 (a padding row, the text, and a last row that only says something while
-dictating: the clock and its keys; while a turn runs: a pulse, its time, the
-running tool, Esc interrupt; or while typing a `:` command: what fits), and the status bar. No permanent key
+dictating: the clock and its keys; while the daemon is not reached: the wait
+for the next attempt; while a turn runs: a pulse, its time, the running tool,
+Esc interrupt at the root; or while typing a `:` command: what fits), and the status bar.
+Above the composer, as inline: a row for each of up to three agents at work,
+then up to three messages and settings that wait for the running turn. The
+status bar names every agent with its state, or counts them, and counts
+background tasks, as far as there is room; it shows settings
+asked for as `(pending)`, and the remote computer the root's calls run on in
+place of the directory. No permanent key
 hints: F1 has them; the empty session points at it.
 
 ## Startup
@@ -151,17 +174,18 @@ Dropping it restores the terminal even if startup fails.
 |-|-|
 | wheel, PgUp/PgDn, Shift/Ctrl-↑↓ | scroll (a wheel notch eases over frames; a high-resolution wheel scrolls a row per event) |
 | Ctrl-Home / Ctrl-End | top / follow the end |
-| drag | select (auto-scrolls past an edge), copied on release (OSC 52) |
+| drag | select (auto-scrolls past an edge), copied on release (local clipboard, or an OSC 52 request over SSH or if unavailable) |
 | double / triple click | word / whole logical line |
 | right click | extend the selection (Shift-click where the terminal reports it) |
 | `⧉ copy` on a code block, `⧉` on a hovered block | copy that code block / the whole block |
 | click on a tool heading, `▸` | expand / collapse in place |
 | ↑ / ↓ in the composer | a line up or down, then through the messages sent |
 | Tab, then j/k, Enter, y, c, g/G | keyboard focus in the transcript |
+| Tab then /, or `:find TEXT` | find in the transcript; Enter selects, n/N next/previous, Esc leaves the draft alone |
 | Shift + drag | the terminal's own selection |
 | Alt-M | mouse reporting off (native selection and scrolling; ↑/↓ scroll instead of recalling) and on |
 | Ctrl-L, `:redraw` | paint the whole screen again |
-| Esc | clear the selection, stop the turn |
+| Esc | clear the selection, return from a child, or stop the root turn |
 | Ctrl-C / Ctrl-D | clear the composer or quit / quit when it is empty |
 
 On exit the transcript's last 2,000 rows are written to the normal screen
@@ -169,9 +193,7 @@ On exit the transcript's last 2,000 rows are written to the normal screen
 
 ## Not here
 
-Provider sign-in from the picker, viewing another agent's conversation,
 `--think` expansion, status palette
 customization,
-`:delivery`, `:diagnostics`, `:scripts`, plugin commands, queued-message
-previews, images, the script call log past what a result itemized
+`:delivery`, `:scripts`, images, the script call log past what a result itemized
 (`ListExecutionCalls`).

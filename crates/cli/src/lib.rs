@@ -31,6 +31,7 @@ use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use anyhow::{Context, Result, bail};
+use bruh_config::TuiRenderer;
 use bruh_core::event;
 use bruh_core::provider::{ProviderId, Providers};
 use bruh_core::session::Meta;
@@ -43,7 +44,7 @@ use tokio::io::{AsyncBufReadExt, BufReader};
 use configuration::plugins::ProcessPlugins;
 pub use configuration::plugins::session::SessionPluginContext;
 pub use configuration::plugins::{Extensions, NativePlugin, ProcessPluginHost};
-pub use configuration::providers::{LoginFlow, ProviderKind};
+pub use configuration::providers::{LoginFlow, Pay, ProviderKind, ProviderSetup, SetupRequirement};
 
 /// `bruh --version`: the crate version, and the commit a release build was
 /// made from (`BRUH_BUILD_COMMIT`, set by the release workflow).
@@ -99,7 +100,10 @@ Options:
       --no-session        Do not write a session file
       --think             Show reasoning summaries
       --plain             Stream to stdout instead of the terminal UI
-      --fullscreen        Use the full-screen terminal UI (default: inline)
+      --setup             Set up a provider before starting a conversation
+                          (interactive only; in a conversation use :setup)
+      --inline            Use native terminal scrollback
+      --fullscreen        Use the alternate screen (default; TERM=dumb stays inline)
       --prompt-stdin      Read one UTF-8 prompt from stdin through EOF, not argv
       --goal              With a prompt: once it is answered, check it as the
                           session goal (see :goal) and keep working until
@@ -170,6 +174,7 @@ Keys (interactive):
                         cannot report shift-enter)
   enter, mid-turn       queue the message behind the one running
   ctrl-p                provider/model/effort picker
+  :setup                set up a provider or change its credentials
   ctrl-f                fork the current session and open the fork
   ctrl-o                a script's whole trace: source, every call with its
                         arguments and result, logs, returned value (:scripts)
@@ -267,6 +272,7 @@ impl Storage {
 #[derive(Clone)]
 struct Opts {
     attach: bool,
+    setup: bool,
     socket: Option<PathBuf>,
     http: bool,
     listen: Option<std::net::SocketAddr>,
@@ -282,9 +288,12 @@ struct Opts {
     resume: Option<PathBuf>,
     no_session: bool,
     storage: Storage,
+    /// Captured before opening the store; switches and children must not
+    /// pick up a newer directory from the live configuration hub.
+    scratch_dir: PathBuf,
     think: bool,
     plain: bool,
-    fullscreen: bool,
+    renderer: Option<TuiRenderer>,
     browser: Option<PathBuf>,
     browser_profile: Option<PathBuf>,
     browser_viewport: Option<String>,
@@ -324,6 +333,7 @@ fn parse() -> Result<Opts> {
 fn parse_args(args: impl IntoIterator<Item = String>) -> Result<(Opts, bool)> {
     let mut o = Opts {
         attach: false,
+        setup: false,
         socket: None,
         http: false,
         listen: None,
@@ -339,9 +349,10 @@ fn parse_args(args: impl IntoIterator<Item = String>) -> Result<(Opts, bool)> {
         resume: None,
         no_session: false,
         storage: Storage::SqliteJsonl,
+        scratch_dir: default_scratch_dir(),
         think: false,
         plain: false,
-        fullscreen: false,
+        renderer: None,
         browser: None,
         browser_profile: None,
         browser_viewport: None,
@@ -416,6 +427,7 @@ fn parse_args(args: impl IntoIterator<Item = String>) -> Result<(Opts, bool)> {
             }
             "--cwd" => o.server_cwd = Some(next("--cwd")?.into()),
             "--attach" => o.attach = true,
+            "--setup" => o.setup = true,
             "--socket" => o.socket = Some(next("--socket")?.into()),
             "--web" | "--http" => o.http = true,
             "--allow-host" => o.allow_hosts.push(next("--allow-host")?),
@@ -453,7 +465,8 @@ fn parse_args(args: impl IntoIterator<Item = String>) -> Result<(Opts, bool)> {
             "--think" => o.think = true,
             "--post" => o.post = true,
             "--plain" => o.plain = true,
-            "--fullscreen" => o.fullscreen = true,
+            "--inline" => o.renderer = Some(TuiRenderer::Inline),
+            "--fullscreen" => o.renderer = Some(TuiRenderer::Fullscreen),
             "--prompt-stdin" => prompt_stdin = true,
             "--" => {
                 // Ends the options. When no positional came before it, the
@@ -582,6 +595,14 @@ fn parse_args(args: impl IntoIterator<Item = String>) -> Result<(Opts, bool)> {
     if o.no_resume && !matches!(o.command, Some(Command::Web | Command::Daemon)) {
         bail!("--no-resume requires `daemon` or `web`");
     }
+    if o.setup && (o.command.is_some() || o.prompt.is_some() || prompt_stdin || o.plain) {
+        bail!("--setup runs the terminal UI, with no command or prompt");
+    }
+    if o.setup && o.resume.is_some() {
+        bail!(
+            "run --setup separately, then use --resume; keep the same --attach and --socket options"
+        );
+    }
     if o.attach && (o.command.is_some() || o.prompt.is_some() || o.plain) {
         bail!("--attach runs the terminal UI, with no command or prompt");
     }
@@ -631,7 +652,7 @@ fn auto_attach_args(args: impl IntoIterator<Item = String>) -> bool {
                 }
             }
             "--think" | "--no-context-files" | "--no-skills" | "--project-skills"
-            | "--no-browser" | "--no-desktop" | "--fullscreen" => {}
+            | "--no-browser" | "--no-desktop" | "--inline" | "--fullscreen" | "--setup" => {}
             _ => return false,
         }
     }
@@ -646,6 +667,8 @@ mod auto_attach_tests {
     fn only_daemon_compatible_options_auto_attach() {
         let args = |values: &[&str]| values.iter().map(|s| s.to_string()).collect::<Vec<_>>();
         assert!(auto_attach_args(args(&[])));
+        assert!(auto_attach_args(args(&["--inline"])));
+        assert!(auto_attach_args(args(&["--setup", "--socket", "d.sock"])));
         assert!(auto_attach_args(args(&[
             "--fullscreen",
             "--resume",
@@ -665,6 +688,53 @@ mod auto_attach_tests {
         assert!(!auto_attach_args(args(&["--plain"])));
         assert!(!auto_attach_args(args(&["--socket"])));
     }
+}
+
+/// The keys setup stored. A file that cannot be read is reported and not used:
+/// the instances that need it are not ready, and say so.
+fn stored_keys(
+    config: &bruh_config::Config,
+    notice: impl Fn(String),
+) -> Option<bruh_config::StoredKeys> {
+    bruh_config::load_startup_keys(&bruh_config::default_path(), config)
+        .inspect_err(|error| notice(format!("stored provider keys are not used: {error:#}")))
+        .ok()
+}
+
+/// `config` with the keys setup stored, for what does not follow changes.
+fn with_stored_keys(process: &ProcessPlugins, config: &bruh_config::Config) -> bruh_config::Config {
+    let keys = stored_keys(config, |message| eprintln!("{message}"));
+    process
+        .providers
+        .with_stored_keys(config, &keys.unwrap_or_default())
+}
+
+/// A run that cannot ask needs a ready provider; say how to choose one.
+fn ensure_ready(
+    process: &ProcessPlugins,
+    config: &bruh_config::Config,
+    provider: &dyn bruh_core::Provider,
+) -> Result<()> {
+    provider
+        .ready()
+        .map_err(|error| with_key_help(process, config, error))
+}
+
+fn with_key_help(
+    process: &ProcessPlugins,
+    config: &bruh_config::Config,
+    error: anyhow::Error,
+) -> anyhow::Error {
+    anyhow::anyhow!("{error:#}\n\n{}", process.providers.key_help(config))
+}
+
+/// The same for a terminal whose provider could not start.
+fn with_setup_help(process: &ProcessPlugins, error: anyhow::Error) -> anyhow::Error {
+    if !error.is::<attach::NotReady>() {
+        return error;
+    }
+    let config = bruh_config::load(&bruh_config::default_path()).unwrap_or_default();
+    with_key_help(process, &config, error)
 }
 
 /// Construct each startup instance from the settings owned by its provider.
@@ -691,8 +761,14 @@ fn provider_extras() -> Result<Vec<Arc<dyn bruh_core::Provider>>> {
 fn live_providers(
     process: &Arc<ProcessPlugins>,
     config: &bruh_config::Config,
+    notice: impl Fn(String),
 ) -> Result<configuration::providers::LiveProviders> {
-    configuration::providers::LiveProviders::start(process.clone(), config, provider_extras()?)
+    configuration::providers::LiveProviders::start(
+        process.clone(),
+        config,
+        provider_extras()?,
+        stored_keys(config, notice),
+    )
 }
 
 /// Resume is more specific than the global picker choice. Explicit provider
@@ -1263,13 +1339,11 @@ fn default_sessions_dir() -> PathBuf {
 }
 
 /// Where session scratchpads live: `scratchpad.dir`, else `~/.bruh/scratch`.
-fn scratch_dir(config: &bruh_config::Config) -> PathBuf {
-    config.scratchpad.dir().unwrap_or_else(|| {
-        default_sessions_dir()
-            .parent()
-            .expect("sessions has a parent")
-            .join("scratch")
-    })
+fn default_scratch_dir() -> PathBuf {
+    default_sessions_dir()
+        .parent()
+        .expect("sessions has a parent")
+        .join("scratch")
 }
 
 fn default_session_path() -> PathBuf {
@@ -1470,7 +1544,19 @@ async fn app(extensions: Extensions) -> Result<()> {
                 return Ok(());
             }
             Command::Providers { provider, action } => {
+                // Without building anything: a key can be removed whatever
+                // config.yaml says about its instance, and whatever it holds.
+                if action == "logout" && process.providers.logout_removes_key(&provider.kind) {
+                    let path = bruh_config::credentials_path();
+                    if bruh_config::save_key(&path, provider, None)? {
+                        eprintln!("Removed the stored key of {provider}.");
+                    } else {
+                        eprintln!("No key is stored for {provider}.");
+                    }
+                    return Ok(());
+                }
                 let config = bruh_config::load(&bruh_config::default_path())?;
+                let config = with_stored_keys(&process, &config);
                 let registry = providers(&process, &config)?;
                 anyhow::ensure!(
                     registry.get(provider).is_some(),
@@ -1484,6 +1570,7 @@ async fn app(extensions: Extensions) -> Result<()> {
         && !opts.plain
         && std::io::stdin().is_terminal()
         && std::io::stdout().is_terminal();
+    anyhow::ensure!(!opts.setup || interactive, "--setup needs a terminal");
     let socket = opts
         .socket
         .clone()
@@ -1542,6 +1629,9 @@ async fn app(extensions: Extensions) -> Result<()> {
     });
     let config_path = bruh_config::default_path();
     let config = bruh_config::load(&config_path)?;
+    if let Some(dir) = config.scratchpad.dir() {
+        opts.scratch_dir = dir;
+    }
     if let Some(selection) = &config.selection
         && !opts.provider_explicit
     {
@@ -1562,7 +1652,7 @@ async fn app(extensions: Extensions) -> Result<()> {
             .expect("sessions has a parent")
             .to_path_buf();
         let storage = opts.storage;
-        let scratch = scratch_dir(&config);
+        let scratch = opts.scratch_dir.clone();
         let store = tokio::task::spawn_blocking(move || -> Result<_> {
             let store = storage.open(&root, Some(&scratch))?;
             let notes = store.reconcile()?;
@@ -1610,7 +1700,8 @@ async fn app(extensions: Extensions) -> Result<()> {
                 daemon_socket,
             },
         )
-        .await;
+        .await
+        .map_err(|error| with_setup_help(&process, error));
     }
     let continue_resume = !opts.no_session
         && opts.resume.as_ref().is_some_and(|resume| {
@@ -1661,7 +1752,7 @@ async fn app(extensions: Extensions) -> Result<()> {
     }
 
     // Fail before the first request rather than after it.
-    let live_providers = live_providers(&process, &config)?;
+    let live_providers = live_providers(&process, &config, &notice)?;
     let registry = live_providers.registry();
     let session_plugins = configuration::plugins::session::SessionPlugins::new(
         process.clone(),
@@ -1681,7 +1772,7 @@ async fn app(extensions: Extensions) -> Result<()> {
         );
     };
     // Fail before constructing session resources or sending.
-    provider.ready()?;
+    ensure_ready(&process, &config, &*provider)?;
 
     let cwd = if let Some(metadata) = &resumed_fork {
         let cwd = PathBuf::from(&metadata.meta.cwd);
@@ -1776,7 +1867,7 @@ async fn app(extensions: Extensions) -> Result<()> {
             context: (!opts.no_context_files).then(|| home_dir.clone()),
             skills: skills_catalog.clone(),
             computers: Some(computer_catalog.clone()),
-            scratch: Some(scratch_dir(&config)),
+            scratch: Some(opts.scratch_dir.clone()),
         },
         &toolbox,
         components.agent_limits.clone(),
@@ -2898,10 +2989,19 @@ mod prompt_args_tests {
     }
 
     #[test]
-    fn full_screen_is_opt_in_for_either_terminal_host() {
-        assert!(!parse(&[]).unwrap().fullscreen);
-        assert!(parse(&["--fullscreen"]).unwrap().fullscreen);
-        assert!(parse(&["--attach", "--fullscreen"]).unwrap().fullscreen);
+    fn the_last_renderer_flag_overrides_configuration() {
+        use bruh_config::TuiRenderer::{Fullscreen, Inline};
+        assert_eq!(parse(&[]).unwrap().renderer, None);
+        assert_eq!(
+            parse(&["--inline", "--fullscreen"]).unwrap().renderer,
+            Some(Fullscreen)
+        );
+        assert_eq!(
+            parse(&["--attach", "--fullscreen", "--inline"])
+                .unwrap()
+                .renderer,
+            Some(Inline)
+        );
     }
 
     /// The prompt, asserting that nothing was taken as a command.

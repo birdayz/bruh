@@ -25,3 +25,7 @@ unicode-segmentation = "1"
 unicode-width = "0.2"
 # The terminal's background is asked for (OSC 11) before crossterm reads it.
 libc = "0.2"
+
+[dev-dependencies]
+# A private socket to observe clipboard helpers after launcher exit.
+tokio = { workspace = true, features = ["net"] }

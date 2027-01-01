@@ -1,4 +1,4 @@
-//! The opt-in full-screen terminal renderer: `bruh --fullscreen`.
+//! The default full-screen terminal renderer.
 //!
 //! A client of `BruhService` exactly as the inline terminal is (RFC 0037):
 //! it is handed the same [`link::Start`] and [`link::Root`] by whoever
@@ -10,6 +10,7 @@
 
 mod app;
 mod blocks;
+mod clipboard;
 mod commands;
 mod composer;
 mod draw;
@@ -27,7 +28,9 @@ use std::time::{Duration, Instant};
 
 use anyhow::Result;
 use bruh_core::action::Settings;
+use bruh_core::provider::ProviderId;
 use bruh_proto::pb;
+use bruh_tui::kit::Severity;
 use bruh_tui::{BrowserGraphics, BrowserWake, ExitRequest, FinalSession, Options};
 use bruh_tui::{link, names, selection};
 use crossterm::terminal::{BeginSynchronizedUpdate, EndSynchronizedUpdate};
@@ -54,7 +57,7 @@ pub struct Colours {
 /// The shortest time between two frames of streamed output: 60 a second.
 /// Keys and mouse draw at once.
 const FRAME: Duration = Duration::from_millis(16);
-/// The spinner's and the clock's frame, while a turn runs.
+/// The spinner's and the clock's frame, while a turn or an agent runs.
 const TICK: Duration = Duration::from_millis(80);
 /// How often a drag past an edge scrolls.
 const AUTOSCROLL: Duration = Duration::from_millis(50);
@@ -188,7 +191,44 @@ async fn next_notice(
     }
 }
 
+type PendingCopy = BoxFuture<'static, clipboard::Outcome>;
+
+fn start_copy(app: &mut App, text: String) -> PendingCopy {
+    app.toast = None;
+    Box::pin(clipboard::copy(text))
+}
+
+fn copy_finished(app: &mut App, outcome: clipboard::Outcome) {
+    match outcome {
+        clipboard::Outcome::Copied(message) => app.toast(message),
+        clipboard::Outcome::Requested => app.say("copy requested (OSC 52)"),
+        clipboard::Outcome::Failed(error) => app.command_error(format!("copy failed: {error}")),
+    }
+}
+
+// The outer select won't poll a copy after quit or during browser takeover.
+// Let the bounded helper finish before yielding the terminal.
+async fn finish_copy(app: &mut App, pending: &mut Option<PendingCopy>) {
+    if let Some(copy) = pending.take() {
+        copy_finished(app, copy.await);
+    }
+}
+
 type PendingFork = BoxFuture<'static, Result<link::ForkOpening>>;
+/// The providers' readiness, listed again for the one whose request failed.
+type Readiness = (
+    ProviderId,
+    BoxFuture<'static, Result<pb::ListProvidersResponse>>,
+);
+
+async fn next_readiness(
+    readiness: &mut Option<Readiness>,
+) -> (ProviderId, Result<pb::ListProvidersResponse>) {
+    match readiness {
+        Some((provider, listing)) => (provider.clone(), listing.await),
+        None => std::future::pending().await,
+    }
+}
 
 async fn next_fork(fork: &mut Option<PendingFork>) -> Result<link::ForkOpening> {
     match fork {
@@ -250,6 +290,7 @@ struct Handles {
     commands: std::sync::Arc<dyn link::CommandSource>,
     tasks: std::sync::Arc<dyn link::TaskView>,
     providers: Option<std::sync::Arc<dyn link::Providers>>,
+    setup: Option<std::sync::Arc<dyn link::Setup>>,
     sessions: Option<std::sync::Arc<dyn link::Sessions>>,
     browser_profile: Option<std::sync::Arc<dyn bruh_tui::BrowserProfile>>,
     agents: Option<link::Agents>,
@@ -259,6 +300,27 @@ struct Handles {
 }
 
 impl Handles {
+    /// A frame of what the host says now.
+    fn paint(&self, terminal: &mut Term, app: &mut App) -> Result<()> {
+        // Not heard, the host's agents are shown as they last were.
+        if !app.connection.is_connected() {
+            return paint(terminal, app);
+        }
+        app.beside = app::Beside {
+            agents: self.agents.as_ref().map_or_else(Vec::new, |a| a.entries()),
+            tasks: self.tasks.tally(),
+            computer: self
+                .agents
+                .as_ref()
+                .and_then(|agents| agents.entry("root"))
+                .and_then(|root| root.execution.into_option()),
+            inbox: self.inbox.snapshot(),
+            plugins: self.commands.statuses(),
+            commands: self.commands.names(),
+        };
+        paint(terminal, app)
+    }
+
     /// Put pending secret requests to the human, as soon as no panel is open.
     fn ask_secrets(&self, app: &mut App) {
         use bruh_tui::overlays as o;
@@ -271,6 +333,38 @@ impl Handles {
                 secrets.clone(),
                 o::ARMING,
             )));
+        }
+    }
+
+    /// A request just failed: if its provider has a login, ask whether it
+    /// needs one now.
+    fn readiness(&self, provider: &ProviderId) -> Option<Readiness> {
+        let providers = self.providers.as_ref()?;
+        bruh_tui::supports_login(&providers.list(), provider)
+            .then(|| (provider.clone(), providers.refresh()))
+    }
+
+    fn offer_sign_in(
+        &self,
+        app: &mut App,
+        provider: ProviderId,
+        list: Result<pb::ListProvidersResponse>,
+    ) {
+        use bruh_tui::overlays::{SignIn, needs_sign_in};
+        match list {
+            Ok(list) if app.status.provider == provider && needs_sign_in(&list, &provider) => {
+                if app.overlay.is_some() {
+                    // Once no panel is open.
+                    app.sign_in_due = true;
+                } else if let Some(providers) = &self.providers {
+                    app.open_overlay(Box::new(SignIn::open(providers.clone(), provider)));
+                }
+            }
+            Ok(_) => {}
+            Err(error) => {
+                let text = format!("could not check provider readiness: {error:#}");
+                app.diagnostic(Severity::Warning, "login", text);
+            }
         }
     }
 
@@ -305,15 +399,24 @@ impl Handles {
                     agents,
                     app.root_status(),
                     app.look.places.clone(),
+                    app.viewed().unwrap_or("root"),
                 )),
                 None => return app.message = Some("agents are unavailable in this session".into()),
             },
             Panel::Outputs => Box::new(o::Outputs::open(app.tool_calls())),
+            Panel::Diagnostics => Box::new(o::Diagnostics::open(app.diagnostics.clone())),
             Panel::Secrets => match self.secrets.clone().and_then(o::Secrets::open) {
                 Some(secrets) => Box::new(secrets),
                 None => return app.message = Some("no password manager is configured".into()),
             },
-            Panel::Help => Box::new(o::Help::open(commands::help())),
+            Panel::Setup => match (self.setup.clone(), self.providers.clone()) {
+                (Some(host), Some(providers)) => Box::new(
+                    bruh_tui::setup::Setup::open(host, providers, None)
+                        .selecting(self.inbox.clone()),
+                ),
+                _ => return app.message = Some("this host sets up no providers".into()),
+            },
+            Panel::Help => Box::new(o::Help::open(commands::help(&app.beside.commands))),
         };
         app.open_overlay(panel);
     }
@@ -330,19 +433,30 @@ impl Handles {
         if let Some(source) = source {
             // Deliberately synchronous: another selection must not overtake
             // an import or unlink that is already underway.
-            app.message = Some(
-                match bruh_tui::apply_browser_profile(control.as_ref(), &source) {
-                    Ok(message) => message,
-                    Err(error) => format!("{error:#}"),
-                },
-            );
+            match bruh_tui::apply_browser_profile(control.as_ref(), &source) {
+                Ok(message) => app.message = Some(message),
+                Err(error) => app.command_error(format!("{error:#}")),
+            }
         } else {
             match bruh_tui::overlays::BrowserProfiles::open(control.as_ref()) {
                 Ok(panel) => app.open_overlay(Box::new(panel)),
-                Err(error) => app.message = Some(format!("{error:#}")),
+                Err(error) => app.command_error(format!("{error:#}")),
             }
         }
         app.dirty = true;
+    }
+
+    /// A `:` command a plugin answers, as inline asks it.
+    fn plugin(&self, app: &mut App, line: &str) {
+        match self.commands.prepare(line) {
+            Ok(Some(output)) => app.answered(&output.message.unwrap_or_default()),
+            // The plugin is gone since the command was listed.
+            Ok(None) => app.message = Some(format!("E492: Not an editor command: {line}")),
+            Err(error) => {
+                app.composer.paste(line);
+                app.command_error(format!("{error:#}"));
+            }
+        }
     }
 
     /// A `:` command for the root's queue or the session.
@@ -351,6 +465,7 @@ impl Handles {
         use link::ActionKind;
         let queue = |kind| self.inbox.push_action(link::action(kind));
         match command {
+            Command::View(name) => app.view_agent(self.agents.as_ref(), &name),
             Command::Compact => {
                 queue(ActionKind::Compact(true));
                 app.message = Some("compacting…".into());
@@ -363,9 +478,9 @@ impl Handles {
                 {
                     Some(dir) => queue(ActionKind::ChangeDirectory(dir.display().to_string())),
                     None if typed == Some("-") => {
-                        app.message = Some("E186: No previous directory".into());
+                        app.command_error("E186: No previous directory".into());
                     }
-                    None => app.message = Some("cd: no home directory".into()),
+                    None => app.command_error("cd: no home directory".into()),
                 }
             }
             Command::Pwd => app.message = Some(app.status.cwd.clone()),
@@ -375,16 +490,17 @@ impl Handles {
                     .session_path()
                     .ok_or_else(|| anyhow::anyhow!("no session to name"))
                     .and_then(|path| app.name_saves.rename(path, &name, app.title.clone(), root));
-                app.message = Some(match result {
+                match result {
                     Ok(title) => {
                         app.title = title;
-                        "saving session name…".into()
+                        app.message = Some("saving session name…".into());
                     }
-                    Err(error) => format!("{error:#}"),
-                });
+                    Err(error) => app.command_error(format!("{error:#}")),
+                }
                 app.dirty = true;
             }
             Command::Open(_)
+            | Command::Find(_)
             | Command::Fork
             | Command::TogglePanel
             | Command::Browser
@@ -426,6 +542,24 @@ pub fn early_frame(colours: Colours) -> Result<Screen> {
     }
     paint(&mut terminal, &mut app)?;
     Ok(Screen { terminal, guard })
+}
+
+/// Enter can reach the reader before the resize event. The card sees its own
+/// dimensions; check the terminal that its last frame was drawn into.
+fn terminal_event(
+    app: &mut App,
+    event: crossterm::event::Event,
+    area: ratatui::layout::Rect,
+    size: impl FnOnce() -> std::io::Result<(u16, u16)>,
+) -> Action {
+    if let Some(host) = &mut app.overlay
+        && let crossterm::event::Event::Key(key) = &event
+        && key.code == crossterm::event::KeyCode::Enter
+        && size().ok() != Some((area.width, area.height))
+    {
+        host.panel.resized();
+    }
+    app.event(event)
 }
 
 /// One frame, synchronized: the terminal shows it whole or not yet.
@@ -505,6 +639,8 @@ async fn run(
         app.title = shown.name.filter(|name| !name.is_empty());
         app.title_revision = shown.revision;
     }
+    app.setup_greeting = opts.greeting.clone();
+    app.message = opts.greeting.take();
     app.load(&items, human_turns);
     app.replace_panel(panel.borrow_and_update().clone());
     drop(items);
@@ -517,6 +653,7 @@ async fn run(
         commands: start_commands,
         tasks: start_tasks,
         providers: opts.providers.clone(),
+        setup: opts.setup.clone(),
         sessions: opts.sessions.clone(),
         browser_profile: opts.browser_profile.take(),
         agents: opts.agents.clone(),
@@ -524,6 +661,9 @@ async fn run(
         mcp_control: opts.mcp_control.clone(),
         secrets: opts.secrets.clone(),
     };
+    let mut agents_watch = opts.agents.as_ref().map(|agents| agents.subscribe());
+    let mut plugins_watch = Some(handles.commands.subscribe());
+    let mut tasks_watch = handles.tasks.subscribe_tally();
     let mut secrets_watch = opts.secrets.as_ref().map(|secrets| secrets.subscribe());
     // A panel that must be answered is open: keys are not the composer's.
     let mut asking = false;
@@ -552,18 +692,21 @@ async fn run(
     let mut browser_graphics = BrowserGraphics::default();
     let mut root = Some(root);
     let mut pending_fork = None;
+    let mut copying: Option<PendingCopy> = None;
+    let mut readiness: Option<Readiness> = None;
     let mut suspended = false;
     let mut suspend_requested = false;
 
     if let Ok(size) = terminal.size() {
         app.resize(size.width);
     }
-    if offline() {
-        app.diagnostic("disconnected · Enter retries".into());
+    if let Some(connection) = &connection {
+        app.connection = connection.state();
     }
-    paint(&mut terminal, &mut app)?;
+    handles.paint(&mut terminal, &mut app)?;
     app.live = true;
     let mut painted = Instant::now();
+    let mut ticked = painted;
 
     loop {
         // A fork or picker selection adopts its route synchronously. Apply
@@ -584,22 +727,38 @@ async fn run(
         }
         title.set(app.title.as_deref())?;
         handles.ask_secrets(&mut app);
+        if app.sign_in_due && app.overlay.is_none() && !app.quit.requested {
+            app.sign_in_due = false;
+            readiness = handles.readiness(&app.status.provider);
+        }
         // Keys typed before a request was seen do not answer it, and keys
         // typed for one that is gone do not land in the composer.
         let (asks, must_answer) = app.overlay.as_mut().map_or((false, false), |host| {
             (host.panel.asks(), host.panel.must_answer())
         });
         if asks || (std::mem::replace(&mut asking, must_answer) && !must_answer) {
-            paint(&mut terminal, &mut app)?;
+            handles.paint(&mut terminal, &mut app)?;
             painted = Instant::now();
             // A resize among them is taken up by the next frame.
             keys.drain();
             app.dirty = true;
         }
         let now = Instant::now();
+        // By its own clock: streamed text paints more often than this.
+        if app.ticking() && now >= ticked + TICK {
+            app.frame = app.frame.wrapping_add(1);
+            app.dirty = true;
+            ticked = now;
+        }
         if (app.toast_expired() || app.dirty || app.animating()) && now >= painted + FRAME {
-            paint(&mut terminal, &mut app)?;
+            handles.paint(&mut terminal, &mut app)?;
             painted = Instant::now();
+        }
+        // A tick can reveal the installer after a resize. Discard input queued
+        // before that disclosure, even when it wasn't the panel that woke us.
+        if app.overlay.as_mut().is_some_and(|host| host.panel.asks()) {
+            keys.drain();
+            app.dirty = true;
         }
         inbox.frame_boundary();
         // When to wake with nothing else happening: never, when idle.
@@ -607,10 +766,10 @@ async fn run(
             Some(painted + FRAME)
         } else if app.autoscroll != 0 {
             Some(painted + AUTOSCROLL)
-        } else if app.running_turn.is_some()
-            || app.blocks.iter().rev().take(8).any(|b| b.volatile())
-        {
-            Some(painted + TICK)
+        } else if app.ticking() {
+            Some(ticked + TICK)
+        } else if app.connection.counting_down() {
+            Some(painted + bruh_tui::kit::COUNTDOWN)
         } else if let Some(dictating) = &app.dictation {
             // The listening clock's next second.
             Some(Instant::now() + dictating.tick())
@@ -623,7 +782,7 @@ async fn run(
             event = keys.read_event() => match event {
                 Some(Ok(event)) => {
                     input = true;
-                    action = app.event(event);
+                    action = terminal_event(&mut app, event, terminal.get_frame().area(), crossterm::terminal::size);
                 }
                 // The terminal is gone: nobody asked to stop, so an owned
                 // turn is left for whoever continues the journal.
@@ -662,14 +821,20 @@ async fn run(
                 );
             }
             Some(state) = next_connection(&mut connection_watch) => {
-                // Also wake a quit that was waiting for a turn end when the link dropped.
-                let message = match state {
-                    link::ConnectionState::Connected => "reconnected to the daemon",
-                    link::ConnectionState::Reconnecting { .. } => "disconnected · Enter retries",
-                    link::ConnectionState::Lost { .. } => "connection lost · Enter retries",
-                };
-                app.diagnostic(message.into());
+                // Also wakes a quit that was waiting for a turn end.
+                app.connection_changed(state);
+                if app.connection.is_connected() && let Some(agents) = &handles.agents {
+                    app.refresh_view(agents);
+                }
             }
+            Some(()) = next_change(&mut agents_watch) => {
+                if !offline() && let Some(agents) = &handles.agents {
+                    app.refresh_view(agents);
+                }
+                app.dirty = true;
+            }
+            Some(()) = next_change(&mut plugins_watch) => app.dirty = true,
+            Ok(()) = tasks_watch.changed() => app.dirty = true,
             // The next turn of the loop asks.
             Some(()) = next_change(&mut secrets_watch) => {}
             Ok(()) = panel.changed() => {
@@ -685,13 +850,21 @@ async fn run(
                 match result.and_then(|open| if app.switching { Ok(false) } else { open() }) {
                     Ok(true) => app.switching = true,
                     Ok(false) => app.message = Some("Fork saved. Ctrl-S to open it.".into()),
-                    Err(error) => app.message = Some(format!("Fork: {error:#}")),
+                    Err(error) => {
+                        app.say(&format!("Fork: {error:#}"));
+                        app.diagnostic(Severity::Error, "fork", format!("{error:#}"));
+                    }
                 }
                 app.dirty = true;
             }
+            (provider, list) = next_readiness(&mut readiness) => {
+                readiness = None;
+                handles.offer_sign_in(&mut app, provider, list);
+            }
             Some(result) = preferences.saves.rx.recv() => {
                 if let Err(error) = result {
-                    app.diagnostic(format!("selection not saved: {error}"));
+                    let text = format!("selection not saved: {error}");
+                    app.diagnostic(Severity::Error, "settings", text);
                 }
             }
             Some(saved) = app.name_saves.rx.recv() => {
@@ -716,7 +889,9 @@ async fn run(
                     }
                 }
             }
-            Some(notice) = next_notice(&mut notices) => app.diagnostic(notice),
+            Some(notice) = next_notice(&mut notices) => {
+                app.diagnostic(Severity::Warning, "runtime", notice);
+            }
             step = overlay_changed(&mut app.overlay) => {
                 action = app.overlay_step(step);
                 let root = app.root_status();
@@ -725,17 +900,17 @@ async fn run(
                 }
                 app.dirty = true;
             }
+            outcome = async { copying.as_mut().unwrap().await }, if copying.is_some() => {
+                copying = None;
+                copy_finished(&mut app, outcome);
+            }
             Some(update) = task_news.recv() => app.task_update(update),
             news = next_dictation(&mut app.dictation) => {
                 action = app.dictation_news(news);
             }
             _ = tokio::time::sleep_until(wake.unwrap_or(now).into()), if wake.is_some() => {
                 app.autoscroll_tick();
-                if app.running_turn.is_some() && painted.elapsed() >= TICK {
-                    app.frame = app.frame.wrapping_add(1);
-                    app.dirty = true;
-                }
-                if app.dictation.is_some() {
+                if app.dictation.is_some() || app.connection.counting_down() {
                     app.dirty = true;
                 }
             }
@@ -745,7 +920,7 @@ async fn run(
             Action::RetryConnection => {
                 if let Some(connection) = connection.as_ref().filter(|_| offline()) {
                     connection.retry();
-                    app.diagnostic("retrying the daemon now".into());
+                    app.say("retrying the daemon now");
                 }
             }
             Action::Submit(text) if offline() => {
@@ -753,11 +928,14 @@ async fn run(
                 if let Some(connection) = &connection {
                     connection.retry();
                 }
-                app.diagnostic("retrying the daemon · draft kept".into());
+                app.say("retrying the daemon · draft kept");
             }
             Action::Submit(text) if app.switching => {
                 app.composer.paste(&text);
                 app.message = Some("switching sessions…".into());
+            }
+            Action::Submit(text) if app.viewed().is_some() => {
+                app.tell_viewed(handles.agents.as_ref(), &text);
             }
             Action::Submit(text) => {
                 if let Err(error) = inbox.push_user(text.clone()) {
@@ -784,18 +962,11 @@ async fn run(
                 // A newer selection wins even before its generation changes.
                 // The host can still save a fork it has already started.
                 pending_fork = None;
-                match inbox.select_session(generation, path) {
-                    link::Selected::Done => app.switching = true,
-                    link::Selected::Changed => {
-                        app.message = Some(
-                            "session changed while the panel was open; reopen it to select".into(),
-                        );
-                    }
-                    link::Selected::Said(message) => app.message = Some(message),
-                }
+                app.selected(inbox.select_session(generation, path));
             }
             Action::BrowserProfile(source) => handles.browser_profile(&mut app, source),
             Action::Browser => {
+                finish_copy(&mut app, &mut copying).await;
                 let Some(view) = opts.browser.clone().map(|view| view.pin()) else {
                     app.message = Some("this session has no browser to show".into());
                     continue;
@@ -806,7 +977,8 @@ async fn run(
                 }
                 browser_graphics.negotiate(&mut keys.reader).await;
                 let mut departure = BrowserDeparture::Back;
-                let result = browser_graphics.show(view.as_ref(), "root", app.mouse, async || {
+                let shown = app.viewed().unwrap_or("root").to_owned();
+                let result = browser_graphics.show(view.as_ref(), &shown, app.mouse, async || {
                     inbox.frame_boundary();
                     let wake = tokio::select! {
                         biased;
@@ -840,17 +1012,15 @@ async fn run(
                             BrowserWake::Redraw
                         }
                         Some(notice) = next_notice(&mut notices) => {
-                            app.diagnostic(notice);
+                            app.diagnostic(Severity::Warning, "runtime", notice);
                             BrowserWake::Redraw
                         }
                     };
                     Ok(wake)
                 }).await;
+                app.browser_returned(result, matches!(departure, BrowserDeparture::Back));
                 match departure {
-                    BrowserDeparture::Back => match result {
-                        Ok(message) => app.message = message,
-                        Err(error) => app.message = Some(format!("Browser: {error:#}")),
-                    },
+                    BrowserDeparture::Back => {}
                     BrowserDeparture::Recovery(recovery) => {
                         apply_recovery(
                             &mut app,
@@ -891,7 +1061,7 @@ async fn run(
             }
             Action::Stop => {
                 if offline() {
-                    app.diagnostic("disconnected · cannot stop".into());
+                    app.say("disconnected · cannot stop");
                 } else {
                     stop(&root, &app);
                 }
@@ -924,18 +1094,13 @@ async fn run(
                 break;
             }
             Action::Copy(text) => {
-                term::copy(&text);
-                let lines = text.lines().count();
-                app.toast(if lines > 1 {
-                    format!("copied {lines} lines")
-                } else {
-                    format!("copied {} chars", text.chars().count())
-                });
+                copying = Some(start_copy(&mut app, text));
             }
             Action::Open(panel) => handles.open(&mut app, panel),
             Action::CycleEffort => {
                 inbox.push_action(link::action(link::ActionKind::CycleEffort(true)));
             }
+            Action::Plugin(line) => handles.plugin(&mut app, &line),
             Action::Command(command) => handles.command(&mut app, command, root.as_ref()),
             Action::Redraw => {
                 let size = terminal.size()?;
@@ -950,11 +1115,13 @@ async fn run(
         }
         if input && app.dirty {
             // A key or a click is drawn at once, not at the next frame.
-            paint(&mut terminal, &mut app)?;
+            handles.paint(&mut terminal, &mut app)?;
             painted = Instant::now();
         }
     }
 
+    finish_copy(&mut app, &mut copying).await;
+    app.view_root();
     drop(pending_fork);
     let name_saves = std::mem::replace(&mut app.name_saves, names::Saves::new(None));
     let (name_errors, selection_errors) =

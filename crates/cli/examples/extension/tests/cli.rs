@@ -210,7 +210,7 @@ providers: {example-echo: {north: {label: 5}}}
             .contains("the gemini provider uses an API key")
     );
     assert!(
-        failure(run(CONFIG, &["providers", "anthropic/default", "logout"]))
-            .contains("provider `anthropic/default` does not support logout")
+        failure(run(CONFIG, &["providers", "anthropic/default", "setup"]))
+            .contains("provider `anthropic/default` does not support setup")
     );
 }

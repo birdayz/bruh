@@ -20,6 +20,17 @@ providers:
       max_request_bytes: 8388608
       extra_headers:
         X-Conversation-Id: "{conversation_id}"
+  codex:
+    default: {}  # Signs in with `bruh providers codex/default login`.
+    gateway:  # The same ChatGPT login, sent through a gateway that wants its own key.
+      base_url: https://gateway.example.com/v1/codex
+      api_key_command: [gateway-cli, print-key]  # Runs without a shell; prints the key.
+      extra_headers:
+        x-gateway-key: "{api_key}"
+  claude-code-sdk:
+    work:  # Run `bruh providers claude-code-sdk/work setup` once.
+      config_dir: /home/you/.claude-work  # Absolute; holds that account's Claude Code login.
+      cache_ttl: 5m  # Or 1h; omitted, Claude Code chooses.
   anthropic:
     direct:
       model: claude-sonnet-4-6  # Reads ANTHROPIC_API_KEY from bruh’s environment.

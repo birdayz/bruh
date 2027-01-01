@@ -1909,7 +1909,7 @@ impl Agent {
         let mut requested = false;
         let mut candidate: Option<CandidateStop> = None;
         let mut step_retry: Option<(crate::retry::RetryPolicy, u32, u64)> = None;
-        let mut retry_after_truncation = false;
+        let mut cut_offs = 0u32;
         if let Some(error) = self.durable_error.take() {
             let _ = tx.send(Event::Error(error));
         }
@@ -2089,7 +2089,7 @@ impl Agent {
                     host: &host,
                     inbox: &self.inbox,
                     waiting: &provider_wait,
-                    retry_after_truncation,
+                    retry_after_truncation: cut_offs > 0,
                     cx,
                 };
                 poll_controls(chain.run(call), &self.inbox, || {
@@ -2141,7 +2141,7 @@ impl Agent {
             let resp = match result {
                 Ok(resp) => {
                     step_retry = None;
-                    retry_after_truncation = false;
+                    cut_offs = 0;
                     resp
                 }
                 Err(err) => {
@@ -2164,13 +2164,14 @@ impl Agent {
                     let err = if silent || resample.is_some() {
                         if silent && !self.state.answer_owed() {
                             step_retry = None;
-                            retry_after_truncation = false;
+                            cut_offs = 0;
                             self.state.provider_silent()?;
                             // Silence answers nothing new: a final already
                             // given in this turn stays its answer.
                             self.announce(tx);
                             continue;
                         }
+                        cut_offs += u32::from(resample == Some(ResampleReason::Truncated));
                         const MAX_STEP_RETRIES: u32 = 2;
                         let (policy, retried, base_ms) =
                             step_retry.unwrap_or((retry, 0, retry.initial_backoff_ms));
@@ -2181,7 +2182,6 @@ impl Agent {
                                 crate::retry::jittered_delay(base_ms, policy.max_backoff_ms);
                             let next_base = base_ms.saturating_mul(2).min(policy.max_backoff_ms);
                             step_retry = Some((policy, attempt, next_base));
-                            retry_after_truncation = resample == Some(ResampleReason::Truncated);
                             let _ = tx.send(Event::Retry {
                                 attempt,
                                 max_retries: step_budget,
@@ -2192,15 +2192,16 @@ impl Agent {
                             self.during_controls(tokio::time::sleep(delay), tx).await?;
                             continue;
                         }
-                        if retried > 0 {
+                        if resample == Some(ResampleReason::Truncated) {
+                            let count = match cut_offs {
+                                1 => "once".to_owned(),
+                                n => format!("{n} times"),
+                            };
+                            err.context(format!("the reply hit the output limit {count}"))
+                        } else if retried > 0 {
                             err.context(format!(
                                 "model returned {} after {retried} {}",
-                                match resample {
-                                    Some(ResampleReason::Truncated) => "a truncated response",
-                                    Some(ResampleReason::WithoutNotice) =>
-                                        "a rejected tool call",
-                                    None => "an empty response",
-                                },
+                                if silent { "an empty response" } else { "a rejected tool call" },
                                 if retried == 1 { "retry" } else { "retries" }
                             ))
                         } else {
@@ -4250,8 +4251,8 @@ impl ModelNext for ModelChain<'_, '_> {
         if self.retry_after_truncation {
             // Append to the request, not the projection committed above.
             sendable.items.push(Item::user_from(
-                "[runtime] Your previous response hit the output limit and was discarded. \
-                 No tool calls from it ran. Continue the task with less reasoning or shorter tool calls.",
+                "[runtime] Your reply was cut off at the output limit and discarded \
+                 without running any tool calls; think less and take smaller steps.",
                 Some(crate::item::MessageOrigin::Runtime),
             ));
         }

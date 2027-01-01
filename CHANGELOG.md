@@ -5,6 +5,13 @@ and versions follow [Semantic Versioning](https://semver.org/). Release process:
 
 ## [Unreleased]
 
+- The `claude-code-sdk` provider (Linux): Claude through the installed Claude Code and the
+  Claude Agent SDK, with Claude Code's own login. `bruh providers claude-code-sdk/default setup`
+  installs the pinned SDK.
+- The `codex` provider: GPT models on a ChatGPT plan through the Codex backend, with ChatGPT
+  sign-in (`bruh providers codex/default login`) or the Codex CLI's `~/.codex/auth.json`.
+  Building from source on Linux now also needs `pkg-config` and OpenSSL's headers.
+
 ## [0.1.0] - unreleased
 
 The first tagged release.

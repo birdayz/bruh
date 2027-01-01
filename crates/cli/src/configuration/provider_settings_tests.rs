@@ -31,7 +31,7 @@ fn config(providers: serde_json::Value) -> Config {
 #[test]
 fn omitted_types_have_explicit_default_instance_identities() {
     let registry = registry(&Config::default()).unwrap();
-    assert_eq!(registry.names().len(), 6);
+    assert_eq!(registry.names().len(), 8);
     for id in registry.names() {
         assert_eq!(id.name, "default");
         let provider = registry.get(&id).unwrap();
@@ -162,10 +162,12 @@ fn all_provider_factories_decode_their_own_settings() {
         "deepseek": {"work": {"base_url": "https://example.invalid", "api_key": "fixture", "model": "deepseek-test"}},
         "openai-compat": {"work": {"base_url": "https://example.invalid/v1", "api_key": "fixture", "model": "local-test"}},
         "google-ai-ultra": {"work": {"auth_path": "/accounts/work/google-ai-ultra.json", "model": "gemini-4-carbon"}},
-        "gemini": {"work": {"api_key": "fixture"}}
+        "gemini": {"work": {"api_key": "fixture"}},
+        "codex": {"work": {"auth_path": "/accounts/work/codex.json", "client": "upstream", "transport": "websocket"}},
+        "claude-code-sdk": {"work": {"config_dir": "/accounts/work/claude", "cache_ttl": "5m"}}
     }));
     let registry = registry(&config).unwrap();
-    assert_eq!(registry.names().len(), 6);
+    assert_eq!(registry.names().len(), 8);
     assert!(registry.names().iter().all(|id| id.name == "work"));
     for (kind, model) in [
         ("anthropic", "claude-test"),
@@ -188,6 +190,8 @@ fn all_provider_factories_decode_their_own_settings() {
         "openai-compat",
         "google-ai-ultra",
         "gemini",
+        "codex",
+        "claude-code-sdk",
     ] {
         let config = self::config(serde_json::json!({kind: {"work": {"not_a_setting": true}}}));
         assert!(
@@ -227,11 +231,14 @@ async fn live_edits_add_rebuild_and_remove_instances_for_every_holder() {
         "keep": base("https://keep.invalid/v1"),
     }}));
     let process = Arc::new(Extensions::default().initialize().unwrap());
-    let live = super::providers::LiveProviders::start(process, &startup, Vec::new()).unwrap();
+    // A stored key belongs to the settings through every edit below.
+    let keep = ProviderId::new("openai-compat", "keep");
+    let keys = bruh_config::StoredKeys::default().with(&keep, Some("stored-key"));
+    let live =
+        super::providers::LiveProviders::start(process, &startup, Vec::new(), Some(keys)).unwrap();
     // A frontend's copy, taken before any edit.
     let registry = live.registry();
     let work = ProviderId::new("openai-compat", "work");
-    let keep = ProviderId::new("openai-compat", "keep");
     let personal = ProviderId::new("openai-compat", "personal");
     let startup_work = registry.get(&work).unwrap();
     let startup_keep = registry.get(&keep).unwrap();
@@ -262,7 +269,7 @@ async fn live_edits_add_rebuild_and_remove_instances_for_every_holder() {
     }
 
     loader.publish(config(serde_json::json!({"openai-compat": {
-        "work": base("https://changed.invalid/v1"),
+        "work": {"base_url": "https://work.invalid/v1", "model": "changed"},
         "keep": base("https://keep.invalid/v1"),
         "personal": {},
     }})));
@@ -272,6 +279,9 @@ async fn live_edits_add_rebuild_and_remove_instances_for_every_holder() {
         diagnostics.try_recv().is_err(),
         "no restart-required diagnostic"
     );
+    let applied = live.applied().current();
+    let settings = &applied.providers["openai-compat"]["keep"];
+    assert_eq!(settings["api_key"], "stored-key");
     // Unchanged settings keep their instance; changed ones are rebuilt.
     assert!(Arc::ptr_eq(&startup_keep, &registry.get(&keep).unwrap()));
     assert!(!Arc::ptr_eq(&startup_work, &registry.get(&work).unwrap()));

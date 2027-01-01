@@ -16,6 +16,7 @@ mod widgets;
 fn web_browser_opts(command: crate::Command) -> Opts {
     Opts {
         attach: false,
+        setup: false,
         socket: None,
         http: false,
         listen: None,
@@ -31,9 +32,10 @@ fn web_browser_opts(command: crate::Command) -> Opts {
         resume: None,
         no_session: false,
         storage: crate::Storage::SqliteJsonl,
+        scratch_dir: crate::default_scratch_dir(),
         think: false,
         plain: false,
-        fullscreen: false,
+        renderer: None,
         goal: false,
         // A known existing binary, never executed by these registration tests.
         browser: Some(std::env::current_exe().unwrap()),
@@ -182,6 +184,8 @@ async fn frontend_factories_advertise_current_browser_catalog_after_resume() {
         let mut opts = web_browser_opts(crate::Command::Web);
         opts.no_browser = disabled;
         let factory = CliFactory {
+            resumed: false,
+            setup: None,
             provider: provider.clone(),
             providers,
             session_plugins: Default::default(),

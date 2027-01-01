@@ -295,24 +295,24 @@ impl Session {
 
     /// Launch without waiting, for tests which act during startup rendering.
     pub fn start_unready(self) -> Pty {
-        self.launch(false)
+        self.launch(Some("--inline"))
     }
 
     /// As [`Self::start_unready`], full screen.
     #[allow(dead_code)]
     pub fn start_fullscreen_unready(self) -> Pty {
-        self.launch(true)
+        self.launch(Some("--fullscreen"))
     }
 
     pub fn start_fullscreen(self) -> Pty {
-        let mut pty = self.launch(true);
+        let mut pty = self.launch(None);
         pty.until_within(std::time::Duration::from_secs(60), |vt| {
             vt.screen().contains("Message bruh") && !vt.screen().contains("opening the session")
         });
         pty
     }
 
-    fn launch(self, fullscreen: bool) -> Pty {
+    fn launch(self, renderer: Option<&str>) -> Pty {
         let dir = Self::directory();
         std::fs::create_dir_all(&dir).expect("scratch dir");
         let script = dir.join("script.json");
@@ -385,8 +385,8 @@ impl Session {
             cmd.env(key, value);
         }
         cmd.arg("--provider").arg("mock/default");
-        if fullscreen {
-            cmd.arg("--fullscreen");
+        if let Some(flag) = renderer {
+            cmd.arg(flag);
         }
         if let Some(storage) = &self.storage {
             cmd.arg("--storage").arg(storage);
@@ -419,6 +419,7 @@ impl Session {
         cmd.env("LANG", "C.UTF-8");
         cmd.env("TERM", self.term);
         cmd.env_remove("NO_COLOR");
+        cmd.env_remove("BRUH_THEME");
 
         let mut pty = Pty::spawn(cmd, self.cols, self.rows).expect("pty");
         pty.vt.kitty = self.kitty;

@@ -1,7 +1,7 @@
 //! The inline terminal's panels as overlays another frontend draws where it
 //! likes: the same panel state, drawing and keys, and the same calls on the
 //! connection, without the inline terminal's alternate-screen loop (which
-//! itself runs the two secret overlays). A
+//! itself runs the two secret overlays and the sign-in). A
 //! full-screen renderer (`--fullscreen`) draws one into a part of its screen,
 //! routes keys to it, and waits on [`Overlay::changed`] beside its other
 //! events.
@@ -20,9 +20,10 @@ use futures_util::stream::FuturesUnordered;
 use ratatui::Frame;
 use ratatui::text::{Line, Span};
 use ratatui::widgets::Paragraph;
-use tokio::sync::watch;
+use tokio::sync::{oneshot, watch};
 
 use crate::command::Places;
+use crate::input::Input;
 use crate::link::{self, ActionKind};
 use crate::{
     BrowserProfile, CatalogLoad, McpControl, McpRuntime, agents, browser_profiles, listed,
@@ -36,6 +37,13 @@ pub enum Step {
     Close,
     /// Close, and say this where the human looks.
     Said(String),
+    /// Say this once the queued setup selection succeeds.
+    Setup {
+        action: u64,
+        greeting: String,
+    },
+    /// Stay open, and put this on the clipboard.
+    Copy(String),
     /// Show this agent's conversation.
     View(String),
     /// Open a saved session from the catalog generation the panel showed.
@@ -53,6 +61,8 @@ pub trait Overlay: Send {
     fn name(&self) -> &'static str;
     fn draw(&mut self, frame: &mut Frame);
     fn key(&mut self, key: KeyEvent) -> Step;
+    /// A resize can invalidate a prompt before the next frame is drawn.
+    fn resized(&mut self) {}
     /// Pasted text, for a panel with a field to put it in.
     fn paste(&mut self, _text: &str) {}
     /// True once each time it puts something new to the human: what was typed
@@ -82,7 +92,11 @@ fn ctrl(key: &KeyEvent, c: char) -> bool {
     key.modifiers.contains(KeyModifiers::CONTROL) && key.code == KeyCode::Char(c)
 }
 
-fn select_action(provider: &ProviderId, model: String, effort: Option<String>) -> pb::ActionSpec {
+pub(crate) fn select_action(
+    provider: &ProviderId,
+    model: String,
+    effort: Option<String>,
+) -> pb::ActionSpec {
     link::action(ActionKind::Select(Box::new(pb::ActionSelect {
         provider: pb::ProviderIdentity {
             r#type: provider.kind.clone(),
@@ -96,7 +110,7 @@ fn select_action(provider: &ProviderId, model: String, effort: Option<String>) -
     })))
 }
 
-const CHANGED: &str = "session changed while the panel was open; reopen it to select";
+pub(crate) const CHANGED: &str = "session changed while the panel was open; reopen it to select";
 
 // ------------------------------------------------------------------ Ctrl-P
 
@@ -110,6 +124,7 @@ pub struct Picker {
     refresh: Option<BoxFuture<'static, anyhow::Result<pb::ListProvidersResponse>>>,
     fetch: FuturesUnordered<BoxFuture<'static, (ProviderId, CatalogLoad)>>,
     quota: quota::Pane,
+    sign_in: Option<(ProviderId, SignIn)>,
 }
 
 impl Picker {
@@ -141,7 +156,28 @@ impl Picker {
             refresh,
             fetch: FuturesUnordered::new(),
             quota: quota::Pane::default(),
+            sign_in: None,
         })
+    }
+
+    /// What the open sign-in's `step` is to the picker: over, it is back.
+    fn signing_in(&mut self, step: Step) -> Step {
+        if !matches!(step, Step::Said(_)) {
+            return step;
+        }
+        if let Some((provider, sign_in)) = self.sign_in.take() {
+            match sign_in.outcome() {
+                Some(Ok(())) => {
+                    self.picker.set_loading(&provider);
+                    let entry = listed(&self.providers.list(), &provider).cloned();
+                    let load = load_catalog(self.providers.clone(), entry, provider);
+                    self.fetch.push(Box::pin(load));
+                }
+                Some(Err(error)) => self.picker.set_login(&provider, Some(error.to_string())),
+                None => self.picker.set_login(&provider, None),
+            }
+        }
+        Step::Stay
     }
 
     fn catalog(&mut self, name: ProviderId, catalog: CatalogLoad) {
@@ -172,7 +208,10 @@ impl Picker {
 
 impl Overlay for Picker {
     fn size(&self) -> (u16, Option<u16>) {
-        (84, Some(10 + self.picker.rows().len() as u16))
+        match &self.sign_in {
+            Some((_, sign_in)) => sign_in.size(),
+            None => (84, Some(10 + self.picker.rows().len() as u16)),
+        }
     }
 
     fn name(&self) -> &'static str {
@@ -180,14 +219,36 @@ impl Overlay for Picker {
     }
 
     fn draw(&mut self, frame: &mut Frame) {
-        if self.quota.is_open() {
+        if let Some((_, sign_in)) = &mut self.sign_in {
+            sign_in.draw(frame);
+        } else if self.quota.is_open() {
             self.quota.draw(frame);
         } else {
             crate::view::picker_panel(frame, &self.picker);
         }
     }
 
+    fn paste(&mut self, text: &str) {
+        if let Some((_, sign_in)) = &mut self.sign_in {
+            sign_in.paste(text);
+        }
+    }
+
+    fn asks(&mut self) -> bool {
+        self.sign_in
+            .as_mut()
+            .is_some_and(|(_, sign_in)| sign_in.asks())
+    }
+
+    fn must_answer(&self) -> bool {
+        self.sign_in.is_some()
+    }
+
     fn key(&mut self, key: KeyEvent) -> Step {
+        if let Some((_, sign_in)) = &mut self.sign_in {
+            let step = sign_in.key(key);
+            return self.signing_in(step);
+        }
         if ctrl(&key, 'c') || ctrl(&key, 'p') {
             return Step::Close;
         }
@@ -218,10 +279,8 @@ impl Overlay for Picker {
                 }
             }
             picker::Outcome::Login { provider } => {
-                self.picker.set_login(
-                    &provider,
-                    Some("sign in from the inline terminal for now (omit --fullscreen)".into()),
-                );
+                let sign_in = SignIn::open(self.providers.clone(), provider.clone());
+                self.sign_in = Some((provider, sign_in));
                 Step::Stay
             }
         }
@@ -230,6 +289,9 @@ impl Overlay for Picker {
     fn changed(&mut self) -> BoxFuture<'_, Step> {
         Box::pin(async move {
             tokio::select! {
+                step = async { self.sign_in.as_mut().unwrap().1.changed().await }, if self.sign_in.is_some() => {
+                    return self.signing_in(step);
+                }
                 result = async { self.refresh.as_mut().expect("refreshing").await }, if self.refresh.is_some() => {
                     self.refresh = None;
                     match result {
@@ -260,6 +322,273 @@ impl Overlay for Picker {
                 // Quota ages advance while it is open.
                 _ = tokio::time::sleep(Duration::from_secs(1)), if self.quota.is_open() => {}
                 else => std::future::pending::<()>().await,
+            }
+            Step::Stay
+        })
+    }
+}
+
+// ------------------------------------------------------------------ sign-in
+
+/// Whether `provider` is out of use until a login the host can run.
+pub fn needs_sign_in(list: &pb::ListProvidersResponse, provider: &ProviderId) -> bool {
+    crate::supports_login(list, provider) && crate::needs_login(list, provider)
+}
+
+/// One provider's browser login. The second factor (a security key, a
+/// passkey) is the browser's business; this only hands over the URL and waits
+/// for the redirect or a pasted code. Once the provider is done it stays
+/// until dismissed: a pasted redirect and Enter may still be on their way,
+/// and belong here, not in the chat. Over, it returns [`Step::Said`], and
+/// [`Self::outcome`] says how it ended.
+pub struct SignIn {
+    provider: ProviderId,
+    notice: Option<String>,
+    /// Dropped, it cancels the attempt.
+    login: Option<BoxFuture<'static, anyhow::Result<()>>>,
+    url_rx: Option<oneshot::Receiver<String>>,
+    url: Option<String>,
+    manual_tx: Option<oneshot::Sender<String>>,
+    authorization: Input,
+    clipboard: Option<&'static str>,
+    asks: bool,
+    outcome: Option<anyhow::Result<()>>,
+}
+
+impl SignIn {
+    pub fn open(providers: Arc<dyn link::Providers>, provider: ProviderId) -> Self {
+        let notice = listed(&providers.list(), &provider)
+            .filter(|entry| entry.interactive_login)
+            .and_then(|entry| entry.login_notice.clone());
+        Self::with_notice(providers, provider, notice)
+    }
+
+    /// Setup has a fresher listing than the conversation's provider cache.
+    pub(crate) fn with_notice(
+        providers: Arc<dyn link::Providers>,
+        provider: ProviderId,
+        notice: Option<String>,
+    ) -> Self {
+        let (url_tx, url_rx) = oneshot::channel();
+        let (manual_tx, manual_rx) = oneshot::channel();
+        SignIn {
+            notice,
+            login: Some(crate::login(providers, provider.clone(), url_tx, manual_rx)),
+            provider,
+            url_rx: Some(url_rx),
+            url: None,
+            manual_tx: Some(manual_tx),
+            authorization: Input::new(),
+            clipboard: None,
+            asks: false,
+            outcome: None,
+        }
+    }
+
+    /// How it ended; `None` when the human cancelled.
+    pub fn outcome(self) -> Option<anyhow::Result<()>> {
+        self.outcome
+    }
+
+    /// The frontend could not take [`Step::Copy`].
+    pub fn not_copied(&mut self) {
+        self.clipboard = Some("Clipboard unavailable; open this URL manually:");
+    }
+
+    /// Takes a pasted code: the URL is out, and none was submitted.
+    fn accepts(&self) -> bool {
+        self.url.is_some() && self.manual_tx.is_some()
+    }
+
+    /// What is shown while it runs. `tight` leaves out what a short screen
+    /// has no room for: the field for a code must stay on it.
+    fn lines(&self, tight: bool) -> Vec<Line<'static>> {
+        let Some(url) = &self.url else {
+            return vec![Line::styled("Starting sign-in…", panel::muted())];
+        };
+        let field = if self.manual_tx.is_some() {
+            let typed = self.authorization.text().chars().count();
+            format!("> {}", "•".repeat(typed))
+        } else {
+            "Code submitted; waiting for the provider…".into()
+        };
+        let clipboard = self
+            .clipboard
+            .unwrap_or("Open this authorization URL (Ctrl-Y copies it):");
+        let mut lines = vec![
+            Line::styled(clipboard, panel::muted()),
+            Line::raw(url.clone()),
+        ];
+        if tight {
+            lines.push(Line::styled(
+                "Or paste the redirect URL or code:",
+                panel::title(),
+            ));
+        } else {
+            lines.insert(
+                0,
+                Line::styled(
+                    "Finish signing in in the browser; a security key or passkey \
+                     prompt appears there.",
+                    panel::muted(),
+                ),
+            );
+            lines.push(Line::raw(""));
+            lines.push(Line::styled(
+                "If the browser is elsewhere, paste the final redirect URL or \
+                 authorization code:",
+                panel::title(),
+            ));
+        }
+        lines.push(Line::raw(field));
+        lines
+    }
+
+    fn forget(&mut self) {
+        self.login = None;
+        self.url_rx = None;
+        self.url = None;
+        self.manual_tx = None;
+        self.authorization.clear();
+    }
+}
+
+impl Overlay for SignIn {
+    fn size(&self) -> (u16, Option<u16>) {
+        // The URL wraps to what width there is, and must be readable whole.
+        (100, None)
+    }
+
+    fn name(&self) -> &'static str {
+        "sign-in"
+    }
+
+    fn draw(&mut self, frame: &mut Frame) {
+        let title = format!("Sign in to {}", self.provider.label());
+        const SUBTITLE: &str = "Model / browser authorization";
+        if let Some(outcome) = &self.outcome {
+            let area = panel::shell(frame, title, SUBTITLE, panel::hints(&[("Esc", "close")]));
+            let status = if outcome.is_ok() {
+                "Sign-in complete"
+            } else {
+                "Sign-in failed"
+            };
+            frame.render_widget(
+                Paragraph::new(vec![Line::raw(status), Line::raw("Press Esc to continue.")]),
+                area,
+            );
+            return;
+        }
+        let area = panel::shell(
+            frame,
+            title,
+            SUBTITLE,
+            panel::hints(&[
+                ("Enter", "submit"),
+                ("Ctrl-Y", "copy URL"),
+                ("Esc", "cancel"),
+            ]),
+        );
+        let text = |tight| {
+            let mut text = self.lines(tight);
+            if let Some(notice) = &self.notice {
+                let gap = (!tight).then(|| Line::raw(""));
+                text.splice(
+                    0..0,
+                    notice
+                        .lines()
+                        .map(|line| Line::raw(line.to_owned()))
+                        .chain(gap),
+                );
+            }
+            text
+        };
+        let rows = |text: &[Line<'static>]| -> usize {
+            let wrap = |line: &Line<'static>| {
+                crate::view::wrap_line(line.clone(), area.width.into()).len()
+            };
+            text.iter().map(wrap).sum()
+        };
+        let mut shown = text(false);
+        if rows(&shown) > usize::from(area.height) {
+            shown = text(true);
+        }
+        frame.render_widget(
+            Paragraph::new(shown).wrap(ratatui::widgets::Wrap { trim: false }),
+            area,
+        );
+    }
+
+    fn key(&mut self, key: KeyEvent) -> Step {
+        // Enter is never dismissal.
+        if key.code == KeyCode::Esc || ctrl(&key, 'c') {
+            self.forget();
+            let provider = self.provider.label();
+            return Step::Said(match &self.outcome {
+                Some(Ok(())) => format!("signed in to {provider}; send a message to continue"),
+                Some(Err(error)) => format!("sign-in to {provider} failed: {error:#}"),
+                None => format!("{provider} sign-in cancelled"),
+            });
+        }
+        if ctrl(&key, 'y') {
+            return self.url.clone().map_or(Step::Stay, |url| {
+                self.clipboard = Some("Clipboard copy requested:");
+                Step::Copy(url)
+            });
+        }
+        match key.code {
+            KeyCode::Enter if self.accepts() && !self.authorization.is_empty() => {
+                if let Some(tx) = self.manual_tx.take() {
+                    let _ = tx.send(self.authorization.text().to_string());
+                    self.authorization.clear();
+                }
+            }
+            KeyCode::Char(c)
+                if !key.modifiers.contains(KeyModifiers::CONTROL) && self.accepts() =>
+            {
+                self.authorization.insert(c);
+            }
+            KeyCode::Backspace => self.authorization.backspace(),
+            KeyCode::Delete => self.authorization.delete(),
+            KeyCode::Left => self.authorization.left(),
+            KeyCode::Right => self.authorization.right(),
+            KeyCode::Home => self.authorization.home(),
+            KeyCode::End => self.authorization.end(),
+            _ => {}
+        }
+        Step::Stay
+    }
+
+    fn paste(&mut self, text: &str) {
+        if self.accepts() {
+            self.authorization.insert_str(text);
+        }
+    }
+
+    fn asks(&mut self) -> bool {
+        std::mem::take(&mut self.asks)
+    }
+
+    fn must_answer(&self) -> bool {
+        true
+    }
+
+    fn changed(&mut self) -> BoxFuture<'_, Step> {
+        Box::pin(async move {
+            let Some(login) = &mut self.login else {
+                return std::future::pending().await;
+            };
+            tokio::select! {
+                result = login => {
+                    self.forget();
+                    self.outcome = Some(result);
+                    self.asks = true;
+                }
+                // Login may finish without ever publishing a URL.
+                url = async { self.url_rx.as_mut().unwrap().await }, if self.url_rx.is_some() => {
+                    self.url_rx = None;
+                    self.url = url.ok();
+                }
             }
             Step::Stay
         })
@@ -716,13 +1045,18 @@ pub struct Agents {
 }
 
 impl Agents {
-    pub fn open(control: Arc<dyn link::AgentTable>, root: pb::AgentStatus, places: Places) -> Self {
+    pub fn open(
+        control: Arc<dyn link::AgentTable>,
+        root: pb::AgentStatus,
+        places: Places,
+        shown: &str,
+    ) -> Self {
         let listed: Vec<_> = std::iter::once(root.clone())
             .chain(control.entries())
             .collect();
         Agents {
             changed: control.subscribe(),
-            panel: agents::Panel::at(&listed, agents::ROOT),
+            panel: agents::Panel::at(&listed, shown),
             control,
             places,
             root,
@@ -882,6 +1216,10 @@ impl Overlay for Outputs {
         Box::pin(std::future::pending())
     }
 }
+
+// ----------------------------------------------------------- :diagnostics
+
+pub use crate::diagnostics::Panel as Diagnostics;
 
 // --------------------------------------------- secret requests and :secrets
 

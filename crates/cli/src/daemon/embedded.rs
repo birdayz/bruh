@@ -15,7 +15,7 @@ use std::sync::Arc;
 use anyhow::{Result, bail};
 use bruh_core::session_store::SessionStore;
 
-use super::{CliFactory, Notice, SPEECH};
+use super::{CliFactory, Notice, SPEECH, Setup};
 use crate::configuration::plugins::ProcessPlugins;
 use crate::configuration::plugins::session::SessionPlugins;
 use crate::{Opts, attach, default_sessions_dir, lifecycle};
@@ -43,12 +43,20 @@ pub(crate) async fn run(opts: Opts, process: &Arc<ProcessPlugins>, start: Start)
         daemon_socket,
     } = start;
     // Fail before the terminal starts, as in process.
-    let live_providers = crate::live_providers(process, &config)?;
+    let live_providers = crate::live_providers(process, &config, &*notice)?;
     let providers = live_providers.registry();
     let provider_login = live_providers.login();
-    let Some(provider) = providers.get(&opts.provider) else {
+    // Setup can replace a removed default. The factory needs an instance to
+    // serve the list, but no conversation is opened until the user picks one.
+    let provider = match providers.get(&opts.provider) {
+        None if opts.setup && !opts.provider_explicit => {
+            providers.names().first().and_then(|id| providers.get(id))
+        }
+        provider => provider,
+    };
+    let Some(provider) = provider else {
         bail!(
-            "unknown provider `{}` (have: {})",
+            "unknown provider `{}` (have: {}); run `bruh --setup` to choose a provider",
             opts.provider,
             providers
                 .names()
@@ -67,29 +75,10 @@ pub(crate) async fn run(opts: Opts, process: &Arc<ProcessPlugins>, start: Start)
                 .expect("sessions has a parent")
                 .to_path_buf();
             let storage = opts.storage;
-            let scratch = crate::scratch_dir(&config);
+            let scratch = opts.scratch_dir.clone();
             tokio::task::spawn_blocking(move || storage.open(&root, Some(&scratch))).await??
         }
     };
-    // The picker can recover an expired sign-in; anything else fails now. A
-    // resumed journal runs on its own provider unless one was named, as in
-    // process, so that is the one that has to be ready.
-    let resumed = match &opts.resume {
-        Some(path) if !opts.provider_explicit => {
-            store.metadata(path).ok().map(|info| info.meta.provider)
-        }
-        _ => None,
-    };
-    let (ready_id, ready) = match resumed.and_then(|id| providers.get(&id).map(|p| (id, p))) {
-        Some((id, provider)) => (id, provider),
-        None => (opts.provider.clone(), provider.clone()),
-    };
-    if !provider_login
-        .as_ref()
-        .is_some_and(|login| login.supports(&ready_id))
-    {
-        ready.ready()?;
-    }
     let cwd = std::env::current_dir()?;
     let mut options = bruh_web::Options::new(
         // Never bound: the host serves only the in-memory channel below.
@@ -127,7 +116,14 @@ pub(crate) async fn run(opts: Opts, process: &Arc<ProcessPlugins>, start: Start)
         opts.only.as_deref(),
     );
     let vault_settings = Arc::new(std::sync::Mutex::new(vault_settings));
+    let setup = Arc::new(Setup::new(
+        live_providers.clone(),
+        hub.handle(),
+        Default::default(),
+    ));
     let factory = Arc::new(CliFactory {
+        resumed: false,
+        setup: Some(setup.clone()),
         provider,
         providers,
         provider_login,
@@ -135,7 +131,16 @@ pub(crate) async fn run(opts: Opts, process: &Arc<ProcessPlugins>, start: Start)
         config: hub.handle(),
         vault_hub,
         vault_settings,
-        opts: opts.clone(),
+        // Only the factory counts an adopted startup selection as chosen.
+        // The attaching terminal still distinguishes an explicit CLI override.
+        opts: Opts {
+            provider_explicit: opts.provider_explicit
+                || config
+                    .selection
+                    .as_ref()
+                    .is_some_and(|saved| saved.provider == opts.provider),
+            ..opts.clone()
+        },
         // Each conversation its own servers.
         host_mcp: None,
         desktop: Arc::default(),
@@ -156,7 +161,6 @@ pub(crate) async fn run(opts: Opts, process: &Arc<ProcessPlugins>, start: Start)
     // How a signal reaches the terminal: it decides whether running turns
     // are suspended or stopped.
     let (exit_tx, exit_rx) = bruh_tui::exit_channel();
-    let selection_path = bruh_config::default_path();
     let embedded = attach::Embedded {
         exit: exit_rx,
         daemon: Arc::new(move || {
@@ -164,14 +168,11 @@ pub(crate) async fn run(opts: Opts, process: &Arc<ProcessPlugins>, start: Start)
             Box::pin(async move { attach::daemon_available(&socket).await })
         }),
         save_selection: Arc::new(move |provider, model, effort| {
-            bruh_config::save_selection(
-                &selection_path,
-                bruh_config::Selection {
-                    provider: provider.clone(),
-                    model: model.to_string(),
-                    effort: effort.map(String::from),
-                },
-            )
+            setup.save_selection(bruh_config::Selection {
+                provider: provider.clone(),
+                model: model.to_string(),
+                effort: effort.map(String::from),
+            })
         }),
         notices,
     };

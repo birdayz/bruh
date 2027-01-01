@@ -108,6 +108,8 @@ pub enum Selected {
     Done,
     /// What to say on the line under the status bar.
     Said(String),
+    /// A rejected switch; keep the full reason in diagnostics.
+    Failed(String),
 }
 
 /// The host's model providers, in the protocol's terms: what Ctrl-P's picker
@@ -149,6 +151,20 @@ pub trait Providers: Send + Sync {
         input_handle: String,
         value: String,
     ) -> BoxFuture<'static, Result<pb::SubmitProviderLoginResponse>>;
+}
+
+/// First-run provider setup (`GetProviderSetup`, `SaveProviderSetup`).
+pub trait Setup: Send + Sync {
+    fn list(&self) -> BoxFuture<'static, Result<pb::GetProviderSetupResponse>>;
+    fn prepare(
+        &self,
+        request: pb::PrepareProviderSetupRequest,
+    ) -> BoxStream<'static, Result<pb::PrepareProviderSetupResponse>>;
+    /// Dropping the check cancels it. A write already started still finishes.
+    fn save(
+        &self,
+        request: pb::SaveProviderSetupRequest,
+    ) -> BoxFuture<'static, Result<pb::SaveProviderSetupResponse>>;
 }
 
 /// The provider `id` names, as the terminal passes providers around.
@@ -416,6 +432,17 @@ pub enum ConnectionState {
 impl ConnectionState {
     pub fn is_connected(&self) -> bool {
         matches!(self, Self::Connected)
+    }
+
+    /// The next attempt has a time, which the terminal counts down to.
+    pub fn counting_down(&self) -> bool {
+        matches!(
+            self,
+            Self::Reconnecting {
+                retry_at: Some(_),
+                ..
+            }
+        )
     }
 }
 

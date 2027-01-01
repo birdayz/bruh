@@ -47,7 +47,7 @@ impl OutputRow {
         self
     }
 
-    pub(crate) fn prepend_span(self, prefix: Span<'static>) -> Self {
+    pub fn prepend_span(self, prefix: Span<'static>) -> Self {
         self.prepend(Line::from(prefix))
     }
 }

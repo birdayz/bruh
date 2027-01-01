@@ -20,6 +20,28 @@ pub mod start_provider_login_response {
         ),
     }
 }
+pub mod save_provider_setup_response {
+    #[allow(unused_imports)]
+    use super::*;
+    #[derive(Clone, Debug)]
+    pub enum Result<'a> {
+        Saved(
+            ::buffa::alloc::boxed::Box<
+                super::super::super::super::__buffa::view::SetupSavedView<'a>,
+            >,
+        ),
+        Problem(
+            ::buffa::alloc::boxed::Box<
+                super::super::super::super::__buffa::view::SetupProblemView<'a>,
+            >,
+        ),
+        ChooseModel(
+            ::buffa::alloc::boxed::Box<
+                super::super::super::super::__buffa::view::SetupModelsView<'a>,
+            >,
+        ),
+    }
+}
 pub mod quota_applicability {
     #[allow(unused_imports)]
     use super::*;

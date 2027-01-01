@@ -7,6 +7,7 @@ use async_trait::async_trait;
 use bruh_core::{Agent, provider::Provider, tool::ToolCtx, tools};
 
 use crate::configuration::plugins::session::SessionPlugins;
+use crate::configuration::providers::Setup;
 use crate::{Opts, classifier, configured_mcp_name, default_sessions_dir};
 use sys::{remove_owned_socket, socket_identity};
 
@@ -52,6 +53,7 @@ pub async fn run(
         && !opts.provider_explicit
     {
         opts.provider = selection.provider.clone();
+        opts.provider_explicit = true;
         if !opts.model_explicit {
             opts.model = Some(selection.model.clone());
             if !opts.effort_explicit {
@@ -59,18 +61,34 @@ pub async fn run(
             }
         }
     }
-    let live_providers = crate::live_providers(process, &config)?;
+    let live_providers = crate::live_providers(process, &config, |message| {
+        eprintln!("{}", crate::render::diagnostic_text(&message));
+    })?;
     let providers = live_providers.registry();
     let provider_login = live_providers.login();
     let provider = providers
         .get(&opts.provider)
         .ok_or_else(|| anyhow::anyhow!("unknown provider `{}`", opts.provider))?;
+    if provider.ready().is_err() {
+        let socket = opts.socket.as_ref().map_or_else(String::new, |path| {
+            format!(
+                " --socket {}",
+                bruh_core::process_run::quote(&path.display().to_string())
+            )
+        });
+        eprintln!(
+            "The default provider is not ready. Run `bruh --setup --attach{socket}` in a terminal."
+        );
+    }
     let root = default_sessions_dir()
         .parent()
         .expect("sessions has a parent")
         .to_path_buf();
     let storage = opts.storage;
-    let scratch = crate::scratch_dir(&config);
+    if let Some(dir) = config.scratchpad.dir() {
+        opts.scratch_dir = dir;
+    }
+    let scratch = opts.scratch_dir.clone();
     let store = tokio::task::spawn_blocking(move || storage.open(&root, Some(&scratch))).await??;
     // SIGTERM, a closed terminal (SIGHUP), Ctrl-C and SIGQUIT end the server
     // the same way: every session closes, its work gets its grace. A second
@@ -128,7 +146,10 @@ pub async fn run(
         live_providers.applied(),
         opts.only.as_deref(),
     );
+    let setup = Setup::new(live_providers.clone(), hub.handle(), Default::default());
     let factory = Arc::new(CliFactory {
+        resumed: false,
+        setup: Some(Arc::new(setup)),
         provider,
         providers,
         provider_login,
@@ -246,6 +267,10 @@ pub(crate) struct CliFactory {
     /// Each conversation forks its own look at the same screen. Not finding
     /// one is not remembered, so a desktop that appears later is found.
     desktop: Arc<tokio::sync::Mutex<Option<bruh_desktop::Desktop>>>,
+    /// It builds a saved conversation, on the provider its journal names.
+    resumed: bool,
+    /// Provider setup, which also knows whether it saved a default.
+    setup: Option<Arc<Setup>>,
     /// Set for an embedded host (RFC 0037): where its terminal shows a
     /// conversation's construction and runtime diagnostics. A daemon logs
     /// them to standard error.
@@ -276,8 +301,39 @@ impl CliFactory {
         found.as_ref().map(bruh_desktop::Desktop::fork)
     }
 
+    /// This factory on its local saved selection, or the startup choice.
+    fn with_saved_selection(&self) -> Result<Self> {
+        let mut factory = self.clone();
+        if let Some(saved) = self.setup.as_ref().and_then(|setup| setup.selected()) {
+            factory.provider = self
+                .providers
+                .get(&saved.provider)
+                .ok_or_else(|| anyhow::anyhow!("unknown provider `{}`", saved.provider))?;
+            factory.opts.provider = saved.provider;
+            factory.opts.provider_explicit = true;
+            factory.opts.model = Some(saved.model);
+            factory.opts.model_explicit = false;
+            factory.opts.effort = saved.effort;
+            factory.opts.effort_explicit = false;
+        }
+        Ok(factory)
+    }
+
+    /// `provider`'s readiness, as the typed refusal setup starts from.
+    fn ensure_ready(&self, provider: &dyn Provider) -> Result<()> {
+        provider.ready().map_err(|error| {
+            bruh_web::ProviderNotReady {
+                provider: provider.id(),
+                reason: format!("{error:#}"),
+                chosen: self.opts.provider_explicit || self.resumed,
+            }
+            .into()
+        })
+    }
+
     fn resume_selection(&self, meta: &bruh_core::session::Meta) -> Result<Self> {
         let mut factory = self.clone();
+        factory.resumed = true;
         factory.provider = self.providers.get(&meta.provider).ok_or_else(|| {
             anyhow::anyhow!("session needs unavailable provider `{}`", meta.provider)
         })?;
@@ -321,6 +377,8 @@ impl CliFactory {
         vault_settings: Arc<std::sync::Mutex<bruh_config::SecretsSettings>>,
     ) -> Self {
         Self {
+            resumed: false,
+            setup: None,
             provider,
             providers,
             provider_login: None,
@@ -577,7 +635,7 @@ impl CliFactory {
             .as_ref()
             .is_some_and(|login| login.supports(&provider.id()))
         {
-            provider.ready()?;
+            self.ensure_ready(&*provider)?;
         }
         let terminal = terminal_notice.is_some();
         // An embedded host shares its terminal's screen: every conversation
@@ -734,7 +792,7 @@ impl CliFactory {
                 context: (!opts.no_context_files).then_some(home),
                 skills: skills_catalog.clone(),
                 computers: Some(catalog.clone()),
-                scratch: Some(crate::scratch_dir(&initial.value)),
+                scratch: Some(opts.scratch_dir.clone()),
             },
             &toolbox,
             components.agent_limits.clone(),
@@ -1248,10 +1306,10 @@ impl Resources for SessionResources {
 #[async_trait]
 impl bruh_web::Factory for CliFactory {
     async fn create(&self, cwd: PathBuf) -> Result<bruh_web::SessionAgent> {
-        self.web_session(cwd, false).await
+        self.with_saved_selection()?.web_session(cwd, false).await
     }
     async fn create_for_fork(&self, cwd: PathBuf) -> Result<bruh_web::SessionAgent> {
-        self.web_session(cwd, true).await
+        self.with_saved_selection()?.web_session(cwd, true).await
     }
     async fn create_for_resume(
         &self,
@@ -1285,7 +1343,17 @@ impl bruh_web::Factory for CliFactory {
         cwd: PathBuf,
         options: &bruh_proto::pb::ConversationOptions,
     ) -> Result<bruh_web::SessionAgent> {
-        self.for_native(options)?
+        let factory = if options
+            .provider
+            .as_option()
+            .is_some_and(|id| !id.r#type.is_empty() && !id.name.is_empty())
+        {
+            self.clone()
+        } else {
+            self.with_saved_selection()?
+        };
+        factory
+            .for_native(options)?
             .native_session(cwd, options.profile.as_known())
             .await
     }
@@ -1320,14 +1388,32 @@ impl bruh_web::Factory for CliFactory {
         Some(Arc::new(host))
     }
     fn provider(&self, id: Option<&bruh_core::provider::ProviderId>) -> Result<Arc<dyn Provider>> {
-        let default = self.provider.id();
-        let id = id.unwrap_or(&default);
+        let default;
+        let id = match id {
+            Some(id) => id,
+            None => {
+                default = self.with_saved_selection()?.provider.id();
+                &default
+            }
+        };
         self.providers
             .get(id)
             .ok_or_else(|| anyhow::anyhow!("Unknown provider `{id}`"))
     }
     fn provider_login(&self) -> Option<Arc<dyn bruh_core::provider::ProviderLogin>> {
         self.provider_login.clone()
+    }
+    fn setup(&self) -> Option<Arc<dyn bruh_web::ProviderSetup>> {
+        Some(self.setup.clone()?)
+    }
+
+    fn first_run(&self, providers: &[bruh_web::ProviderChoice]) -> bool {
+        !self.opts.provider_explicit
+            && !self.resumed
+            && self
+                .setup
+                .as_ref()
+                .is_some_and(|setup| setup.first_run(providers))
     }
 
     fn providers(&self) -> Vec<bruh_web::ProviderChoice> {
