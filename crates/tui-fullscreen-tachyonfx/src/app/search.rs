@@ -65,6 +65,9 @@ impl App {
         };
         match event {
             Event::Key(key) if key.kind != KeyEventKind::Release && key.code == KeyCode::Esc => {
+                if self.panel_overlay {
+                    return false;
+                }
                 self.search = None;
                 self.selection = None;
                 self.focus = Focus::Composer;
@@ -124,8 +127,12 @@ impl App {
                 .iter()
                 .enumerate()
                 .flat_map(|(line, text)| {
-                    text.match_indices(&search.query)
-                        .map(move |(byte, _)| (line, byte))
+                    // A hidden boundary can disqualify one candidate while
+                    // the next, overlapping candidate is fully selectable.
+                    let query = search.query.as_str();
+                    text.char_indices().filter_map(move |(byte, _)| {
+                        text[byte..].starts_with(query).then_some((line, byte))
+                    })
                 })
                 .filter(|&(line, byte)| {
                     step != 0
@@ -143,7 +150,7 @@ impl App {
                     let cell = |offset, end| {
                         let pos = screen_cell(layout, block, line as u32, offset, end)?;
                         let (_, a, b) = layout.piece(pos.row, pos.col, pos.col + 1)?;
-                        (offset == if end { b } else { a }).then_some(pos)
+                        (a < b && offset == if end { b } else { a }).then_some(pos)
                     };
                     Some((
                         (block, line, byte),
@@ -151,7 +158,11 @@ impl App {
                         cell(byte + search.query.len(), true)?,
                     ))
                 });
-            found = if backwards { hits.last() } else { hits.next() };
+            found = if backwards {
+                hits.next_back()
+            } else {
+                hits.next()
+            };
             if found.is_some() {
                 break;
             }

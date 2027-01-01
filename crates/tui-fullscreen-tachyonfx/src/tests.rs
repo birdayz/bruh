@@ -314,6 +314,19 @@ fn find_skips_hidden_wrap_spaces_and_clears_a_disappearing_preview() {
     assert!(app.selection.is_none());
     app.event(key(KeyCode::Esc));
 
+    for (line, query, expected) in [
+        ("1234567 a a b", " a ", " a "),
+        ("        abc", "        abc", ""),
+    ] {
+        app.load(&[user(line)], 1);
+        app.event(key(KeyCode::Tab));
+        app.event(key(KeyCode::Char('/')));
+        app.event(crossterm::event::Event::Paste(query.into()));
+        app.event(key(KeyCode::Enter));
+        assert_eq!(app.selected_text(), expected);
+        app.event(key(KeyCode::Esc));
+    }
+
     app.load(&[], 0);
     app.think_delta("abc");
     app.composer.paste(":find abc");
@@ -1086,6 +1099,11 @@ fn a_narrow_panel_overlays_only_the_transcript_and_dismisses_without_editing() {
     app.composer.paste("keep this draft");
     draw(&mut app, &mut terminal);
     let (transcript, composer) = (app.map.transcript, app.map.composer);
+    app.event(key(KeyCode::Tab));
+    app.event(key(KeyCode::Char('/')));
+    app.event(key(KeyCode::Char('o')));
+    app.event(key(KeyCode::Enter));
+    let first = app.selection.unwrap().anchor;
     toggle_panel(&mut app);
     let shown = draw(&mut app, &mut terminal);
     assert!(shown.contains("keep this draft"));
@@ -1097,6 +1115,10 @@ fn a_narrow_panel_overlays_only_the_transcript_and_dismisses_without_editing() {
     assert!(app.map.sidebar.bottom() <= composer.y);
     app.event(key(KeyCode::Esc));
     assert!(!app.panel_open && !app.panel_overlay);
+    app.event(key(KeyCode::Char('n')));
+    assert!(app.selection.unwrap().anchor.col > first.col);
+    assert_eq!(app.composer.text(), "keep this draft");
+    app.event(key(KeyCode::Esc));
     toggle_panel(&mut app);
     draw(&mut app, &mut terminal);
     app.event(Event::Mouse(MouseEvent {
