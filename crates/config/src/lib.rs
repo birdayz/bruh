@@ -23,17 +23,17 @@ pub use hub::{
 };
 pub use memory::MemoryLoader;
 pub use schema::{
-    AgentSettings, BitwardenVaultSettings, COLORSCHEMES, CatalogTtl, Config,
+    AgentSettings, BitwardenVaultSettings, COLORSCHEMES, CatalogTtl, ClaudeSkillsSettings, Config,
     DEFAULT_MCP_CATALOG_TTL, DEFAULT_MCP_MAX_OUTPUT_BYTES, DEFAULT_SECRETS_TTL_SECS, EditSettings,
     ExposeUsernamesMode, FeatureFlags, Highlight, HttpMcpServer, HttpMcpTransport,
     MAX_SECRETS_TTL_SECS, MarkdownPalette, Mcp, McpServer, OneShotSettings, Palette,
     PromptSettings, ReadSettings, Replaced, ResizeScrollback, Retired, RetryBackoffSettings,
     RetrySettings, Rgb, ScratchpadSettings, ScriptBackgroundSettings, ScriptExecutionSettings,
-    ScriptForegroundSettings, ScriptSettings, SecretsSettings, Selection, SpeechCaptureSettings,
-    SpeechServer, SpeechSettings, SpeechTerminalSettings, StatePalette, StateStylePalette,
-    StatusPalette, StdioMcpServer, SyntaxPalette, ToolMode, ToolsSettings, Tui, TuiColors,
-    TuiRenderer, TuiTheme, TurnPalette, VaultSettings, WriteSettings, default_path, forget_sandbox,
-    load, load_sandboxes, mcp_url, remove_computer_provider, reserve_sandbox,
+    ScriptForegroundSettings, ScriptSettings, SecretsSettings, Selection, SkillsSettings,
+    SpeechCaptureSettings, SpeechServer, SpeechSettings, SpeechTerminalSettings, StatePalette,
+    StateStylePalette, StatusPalette, StdioMcpServer, SyntaxPalette, ToolMode, ToolsSettings, Tui,
+    TuiColors, TuiRenderer, TuiTheme, TurnPalette, VaultSettings, WriteSettings, default_path,
+    forget_sandbox, load, load_sandboxes, mcp_url, remove_computer_provider, reserve_sandbox,
     reserve_sandbox_with_spec, reserve_sandbox_with_spec_and_id, sandboxes_path,
     save_computer_provider, save_mcp_enabled, save_mcp_settings, save_provider_setup,
     save_selection, update_mcp_server, validate,

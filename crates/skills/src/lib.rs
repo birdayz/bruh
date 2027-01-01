@@ -30,9 +30,29 @@ const MAX_VISITED: usize = 4096;
 pub struct Config {
     pub cwd: PathBuf,
     pub home: Option<PathBuf>,
-    /// Enable additional project .bruh/.agents roots; .claude is automatic.
+    /// Enable additional project .bruh/.agents roots; .claude follows `claude`.
     pub project: bool,
+    /// Which Claude Code `.claude/skills` roots are discovered.
+    pub claude: Claude,
     pub extra_roots: Vec<PathBuf>,
+}
+
+/// Claude Code's `.claude/skills` roots (`skills.claude` in configuration).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Claude {
+    /// From the working directory up to the repository root. On by default.
+    pub project: bool,
+    /// `~/.claude/skills`. Off by default: personal Claude Code skills are opt-in.
+    pub home: bool,
+}
+
+impl Default for Claude {
+    fn default() -> Self {
+        Self {
+            project: true,
+            home: false,
+        }
+    }
 }
 
 impl Config {
@@ -41,21 +61,23 @@ impl Config {
             cwd,
             home: std::env::var_os("HOME").map(PathBuf::from),
             project: false,
+            claude: Claude::default(),
             extra_roots: Vec::new(),
         }
     }
     fn roots(&self) -> Vec<PathBuf> {
         let mut roots = Vec::new();
         if let Some(home) = &self.home {
-            roots.extend([
-                home.join(".bruh/skills"),
-                home.join(".agents/skills"),
-                home.join(".claude/skills"),
-            ]);
+            roots.extend([home.join(".bruh/skills"), home.join(".agents/skills")]);
+            if self.claude.home {
+                roots.push(home.join(".claude/skills"));
+            }
         }
         let repo = self.cwd.ancestors().find(|path| path.join(".git").exists());
         for path in self.cwd.ancestors() {
-            roots.push(path.join(".claude/skills"));
+            if self.claude.project {
+                roots.push(path.join(".claude/skills"));
+            }
             if self.project {
                 roots.extend([path.join(".bruh/skills"), path.join(".agents/skills")]);
             }

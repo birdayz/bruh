@@ -50,6 +50,8 @@ pub struct Config {
     pub prompt: PromptSettings,
     #[serde(default, skip_serializing_if = "ScratchpadSettings::is_default")]
     pub scratchpad: ScratchpadSettings,
+    #[serde(default, skip_serializing_if = "SkillsSettings::is_default")]
+    pub skills: SkillsSettings,
 }
 
 impl Default for Config {
@@ -73,13 +75,14 @@ impl Default for Config {
             speech: SpeechSettings::default(),
             prompt: PromptSettings::default(),
             scratchpad: ScratchpadSettings::default(),
+            skills: SkillsSettings::default(),
         }
     }
 }
 
 impl Config {
     /// Keep this exhaustive: adding a field requires assigning an application owner.
-    pub fn sections(&self) -> [&'static str; 17] {
+    pub fn sections(&self) -> [&'static str; 18] {
         let Self {
             version: _,
             selection: _,
@@ -99,6 +102,7 @@ impl Config {
             speech: _,
             prompt: _,
             scratchpad: _,
+            skills: _,
         } = self;
         [
             "version",
@@ -118,6 +122,7 @@ impl Config {
             "speech",
             "prompt",
             "scratchpad",
+            "skills",
         ]
     }
 }
@@ -346,6 +351,43 @@ impl ScratchpadSettings {
             ));
         }
         Ok(())
+    }
+}
+
+/// `skills`: where skills are discovered (`docs/specs/plugins.md`).
+/// Read when a session discovers its skills, at startup.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct SkillsSettings {
+    pub claude: ClaudeSkillsSettings,
+}
+
+impl SkillsSettings {
+    fn is_default(&self) -> bool {
+        *self == Self::default()
+    }
+}
+
+/// `skills.claude`: Claude Code's `.claude/skills` folders.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct ClaudeSkillsSettings {
+    /// `.claude/skills` from the working directory up to the repository
+    /// root. On by default.
+    #[serde(with = "on_off")]
+    pub project: bool,
+    /// `~/.claude/skills`. Off by default: personal Claude Code skills are
+    /// loaded only when opted in.
+    #[serde(with = "on_off")]
+    pub home: bool,
+}
+
+impl Default for ClaudeSkillsSettings {
+    fn default() -> Self {
+        Self {
+            project: true,
+            home: false,
+        }
     }
 }
 
@@ -3091,6 +3133,37 @@ mod tests {
     use super::*;
 
     #[test]
+    fn claude_skills_default_to_project_only_and_are_saved_only_when_changed() {
+        let defaults = Config::default();
+        assert!(defaults.skills.claude.project);
+        assert!(!defaults.skills.claude.home);
+        assert!(defaults.sections().contains(&"skills"));
+        for (yaml, project, home) in [
+            ("version: 1\n", true, false),
+            ("skills: {claude: {home: on}}\n", true, true),
+            ("skills: {claude: {project: off}}\n", false, false),
+            (
+                "skills: {claude: {project: false, home: true}}\n",
+                false,
+                true,
+            ),
+        ] {
+            let config: Config = serde_yaml::from_str(yaml).unwrap();
+            assert_eq!(config.skills.claude.project, project, "{yaml}");
+            assert_eq!(config.skills.claude.home, home, "{yaml}");
+        }
+        assert!(serde_yaml::from_str::<Config>("skills: {claude: {home: maybe}}\n").is_err());
+        assert!(serde_yaml::from_str::<Config>("skills: {claude: {user: on}}\n").is_err());
+        let saved = serde_yaml::to_string(&defaults).unwrap();
+        assert!(!saved.contains("skills"), "{saved}");
+        let mut opted = Config::default();
+        opted.skills.claude.home = true;
+        let saved = serde_yaml::to_string(&opted).unwrap();
+        let back: Config = serde_yaml::from_str(&saved).unwrap();
+        assert_eq!(back.skills, opted.skills, "{saved}");
+    }
+
+    #[test]
     fn prompt_integrity_is_a_switch_off_by_default_and_saved_only_when_set() {
         assert!(!Config::default().prompt.integrity);
         assert!(Config::default().sections().contains(&"prompt"));
@@ -4515,6 +4588,7 @@ mod tests {
                 "speech",
                 "prompt",
                 "scratchpad",
+                "skills",
             ]
         );
         let unique: std::collections::BTreeSet<_> = sections.iter().copied().collect();

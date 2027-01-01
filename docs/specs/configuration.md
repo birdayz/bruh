@@ -281,6 +281,14 @@ scratchpad in place of `~/.bruh/scratch`, absolute or starting with `~/`
 agents use that same directory until the host restarts. Changing the setting
 does not move existing roots.
 
+`skills.claude` chooses which Claude Code skill folders are discovered
+([skills](plugins.md#skills-reference-plugin)). `skills.claude.project` (`on`
+by default) discovers `.claude/skills` from the working directory up to the
+repository root; `skills.claude.home` (`off` by default) adds
+`~/.claude/skills`. Both are `on`/`off` or a boolean, and only a change from
+the defaults is saved. Skills are discovered when a session starts, so a change
+to `skills` requires a restart.
+
 The `featureflags` section holds boolean switches for behaviour being rolled
 out; an unknown flag is a validation error, not silently ignored. Each flag has
 one consumer. `tools_mcp_only` (default `true`) selects MCP tool exposure; the

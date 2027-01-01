@@ -108,6 +108,7 @@ fn catalog(root: &Path) -> Catalog {
         cwd: root.into(),
         home: None,
         project: false,
+        claude: Default::default(),
         extra_roots: vec![root.into()],
     })
 }
@@ -755,6 +756,7 @@ fn bounded_discovery_respects_trust_duplicates_and_invocation_flags() {
         cwd: dir.path().into(),
         home: None,
         project: false,
+        claude: Default::default(),
         extra_roots: vec![],
     };
     assert!(Catalog::discover(&config).skills.is_empty());
@@ -770,7 +772,7 @@ fn bounded_discovery_respects_trust_duplicates_and_invocation_flags() {
 }
 
 #[test]
-fn claude_skills_are_discovered_by_default_in_home_and_project_ancestors() {
+fn claude_skills_are_discovered_in_project_ancestors_and_in_home_only_when_opted_in() {
     let dir = tempfile::tempdir().unwrap();
     let home = dir.path().join("home");
     let repo = dir.path().join("project");
@@ -805,14 +807,25 @@ fn claude_skills_are_discovered_by_default_in_home_and_project_ancestors() {
         "",
         "not this project",
     );
-    let catalog = Catalog::discover(&Config {
+    let mut config = Config {
         cwd: nested,
         home: Some(home),
         project: false,
+        claude: Default::default(),
         extra_roots: vec![],
-    });
+    };
+    let catalog = Catalog::discover(&config);
     assert!(catalog.diagnostics.is_empty(), "{:?}", catalog.diagnostics);
-    assert_eq!(catalog.skills.len(), 3);
+    assert_eq!(catalog.skills.len(), 2);
+    assert!(catalog.resolve("personal", false).is_err());
+    config.claude.home = true;
+    let opted = Catalog::discover(&config);
+    assert_eq!(opted.skills.len(), 3);
+    assert!(opted.resolve("personal", false).is_ok());
+    config.claude.project = false;
+    let home_only = Catalog::discover(&config);
+    assert_eq!(home_only.skills.len(), 1);
+    assert!(home_only.resolve("personal", false).is_ok());
     let plain = catalog.resolve("perf-grind", false).unwrap();
     assert_eq!(plain.description, "Help improve query performance.");
     assert_eq!(
@@ -1011,6 +1024,7 @@ fn native_observer_ignores_idle_and_unrelated_files_and_follows_directory_replac
         cwd: dir.path().into(),
         home: None,
         project: false,
+        claude: Default::default(),
         extra_roots: vec![root.clone()],
     };
     let initial = Catalog::discover(&config);
@@ -1090,6 +1104,7 @@ async fn missing_relative_extra_roots_are_watched_under_the_configured_working_d
         cwd: dir.path().into(),
         home: None,
         project: false,
+        claude: Default::default(),
         extra_roots: vec![PathBuf::from("extra/skills")],
     };
     let a = agent(Arc::new(Script::default()), Catalog::discover(&config));
