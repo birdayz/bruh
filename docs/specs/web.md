@@ -646,13 +646,15 @@ Chats are retained on disk; destructive deletion is not offered.
 
 ### Provider setup
 
-[Provider setup](setup.md) replaces the projects on an empty workspace when
-the host's default provider isn't ready. Saving there starts the first
-conversation. **Set up** under Providers opens the same picker in a dialog to
-change the default without starting a conversation. A `ProviderNotReady`
-detail on `CreateConversation` opens the dialog too; after saving, retry that
-creation once, in the same directory. Dismissing setup drops any entered key
-and cancels pending requests.
+[Provider setup](setup.md) replaces the projects on an empty workspace only
+when `ListProviders.first_run` is true. Saving there starts the first conversation.
+**Set up** under Providers always opens the picker deliberately to change the
+default without starting a conversation. If `CreateConversation` returns an
+unchosen `ProviderNotReady` detail, check `ListProviders` for the same first-run
+permission before offering the picker. Otherwise show the error and point to
+**Set up**. A failed or missing check cannot open setup. After a first-run save,
+retry that creation once, in the same directory. Dismissing setup drops any
+entered key and cancels pending requests.
 
 ### Provider sign-in
 

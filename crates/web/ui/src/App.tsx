@@ -281,6 +281,18 @@ const overlayOpen = () =>
 /** An input method is composing text; its keys are its own. */
 const composing = (e: KeyboardEvent) => e.isComposing || e.keyCode === 229;
 
+/** Only a fresh host can turn an unchosen refusal into setup (no error to show). */
+async function creationError(error: unknown, signal?: AbortSignal): Promise<string | undefined> {
+  const detail = providerNotReady(error);
+  if (!detail) return errorMessage(error);
+  if (!detail.chosen) {
+    try {
+      if ((await client.listProviders({}, { signal })).firstRun === true) return undefined;
+    } catch { /* Keep the original refusal when the host cannot confirm first run. */ }
+  }
+  return `${errorMessage(error)} Open Home → Providers → Set up to choose a provider.`;
+}
+
 export default function App() {
   const [auth, setAuth] = useState<"loading" | "in" | "out">("loading");
   const signedOut = auth === "out";
@@ -398,7 +410,7 @@ export default function App() {
   const [uploading, setUploading] = useState(false);
   const [creating, setCreating] = useState(false);
   // When cwd is present, retry creation in that same directory after setup.
-  const [setup, setSetup] = useState<{ start?: ProviderId; cwd?: string } | null>(null);
+  const [setup, setSetup] = useState<{ cwd?: string } | null>(null);
   const [setupRevision, setSetupRevision] = useState(0);
   const [setupNotice, setSetupNotice] = useState<{ id: string; summary: string }>();
   const openSetup = useCallback(() => setSetup({}), []);
@@ -831,6 +843,7 @@ export default function App() {
           if (isCode(e, Code.NotFound) && createdInThisTab(conversation)) {
             flush();
             let id: string | null = null;
+            let failure: string | undefined;
             const cwd = picked.current ?? "";
             try {
               ({ id } = await client.createConversation(
@@ -839,12 +852,14 @@ export default function App() {
               ));
               rememberCreated(id);
             } catch (error) {
-              const detail = providerNotReady(error);
-              if (detail && !signal.aborted) setSetup({ cwd, start: detail.chosen ? detail.provider : undefined });
+              if (signal.aborted) return;
+              failure = await creationError(error, signal);
+              if (failure === undefined && !signal.aborted) setSetup({ cwd });
             }
             if (signal.aborted) return;
             replaceAddress.current = true;
             dispatch([{ type: "opening", id }]);
+            if (failure !== undefined) notify(failure);
             setConversation(id);
             return;
           }
@@ -976,9 +991,10 @@ export default function App() {
       if (afterSetup) setSetupNotice({ id, summary: afterSetup });
       openChat(id);
     } catch (e) {
-      const detail = providerNotReady(e);
-      if (detail && !afterSetup) setSetup({ cwd, start: detail.chosen ? detail.provider : undefined });
-      else notify(errorMessage(e));
+      const failure = afterSetup ? errorMessage(e) : await creationError(e);
+      if (authRef.current !== "in") return;
+      if (failure === undefined) setSetup({ cwd });
+      else notify(failure);
     } finally {
       setCreating(false);
     }
@@ -2096,14 +2112,9 @@ export default function App() {
         <DialogContent className="setup-dialog">
           <DialogHeader>
             <DialogTitle>Set up a provider</DialogTitle>
-            <DialogDescription>{setup?.start ? "Reconnect this provider or choose a new default." : "Choose the default for new conversations."}</DialogDescription>
+            <DialogDescription>Choose the default for new conversations.</DialogDescription>
           </DialogHeader>
-          {setup && (
-            <ProviderSetup
-              start={setup.start}
-              onSaved={(summary) => setupSaved(summary, setup.cwd)}
-            />
-          )}
+          {setup && <ProviderSetup onSaved={(summary) => setupSaved(summary, setup.cwd)} />}
         </DialogContent>
       </Dialog>
       <Dialog open={!!forkSource} onOpenChange={(open) => { if (!open && !forking) setForkSource(null); }}>

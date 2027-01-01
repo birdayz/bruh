@@ -12,7 +12,7 @@ import {
 } from "@/gen/bruh/web/v1/web_pb";
 import { client } from "@/lib/rpc";
 import { useProviderQuota } from "@/lib/provider-quota";
-import { providerKey, providerLabel, sameProvider, type ProviderId } from "@/lib/provider";
+import { providerKey, providerLabel, type ProviderId } from "@/lib/provider";
 import { ProviderSignIn } from "./provider-sign-in";
 import { McpServerDialog, McpSettingsDialog, NewMcpServerDialog } from "./mcp-manager";
 import "./home-status.css";
@@ -20,7 +20,7 @@ import "./home-status.css";
 type SetupProps = {
   onSetUp?: () => void;
   setupRevision?: number;
-  onDefaultUnavailable?: (unavailable: boolean) => void;
+  onFirstRun?: (firstRun: boolean) => void;
 };
 
 /**
@@ -49,7 +49,7 @@ export const HomeStatus = memo(function HomeStatus({ mcp, mcpSettings, ...setup 
 const MANY_ROWS = 21;
 const MANY_SERVERS = 16;
 
-function Providers({ onSetUp, setupRevision, onDefaultUnavailable }: SetupProps) {
+function Providers({ onSetUp, setupRevision, onFirstRun }: SetupProps) {
   const [providers, setProviders] = useState<Provider[] | null>(null);
   const [failed, setFailed] = useState(false);
   const [refresh, setRefresh] = useState(0);
@@ -61,16 +61,18 @@ function Providers({ onSetUp, setupRevision, onDefaultUnavailable }: SetupProps)
       .then((response) => {
         if (!abort.signal.aborted) {
           setProviders(response?.providers ?? []);
-          onDefaultUnavailable?.(!!response?.defaultProvider && !response.providers.some((p) =>
-            sameProvider(p.id, response.defaultProvider) && p.available));
+          onFirstRun?.(response?.firstRun === true);
           setFailed(false);
         }
       })
       .catch(() => {
-        if (!abort.signal.aborted) setFailed(true);
+        if (!abort.signal.aborted) {
+          onFirstRun?.(false);
+          setFailed(true);
+        }
       });
     return () => abort.abort();
-  }, [providerRevision, setupRevision, onDefaultUnavailable]);
+  }, [providerRevision, setupRevision, onFirstRun]);
   // Usage first: unavailable providers follow as single rows, each group in the
   // order the server lists it, so they never push readings down.
   const ready = providers?.filter((p) => p.available) ?? [];

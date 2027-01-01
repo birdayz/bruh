@@ -120,12 +120,13 @@ const providers = [
   ] : []),
 ].map((p) => ({ ...p, type: kind(p.type) }));
 // What provider setup offers (?first shows it as a first start).
+let firstRun = firstStart;
 const setupProviders = [
-  { type: "meridian", label: "Meridian", heading: "Ready", ready: true, found: "key in MERIDIAN_API_KEY", takesKey: true, keyFound: "key in MERIDIAN_API_KEY" },
+  { type: "fennel-local", label: "OpenAI-compatible server", heading: "Ready", ready: true, found: "running, 1 model", takesKey: true, address: "http://127.0.0.1:11434/v1" },
   { type: "aurora-plan", label: "Aurora", heading: "Coding subscription", summary: "sign in with your plan", interactiveLogin: true },
   { type: "tern-api", label: "Tern", heading: "API key", summary: "Tern models", takesKey: true, keyUrl: "https://example.com/keys" },
   { type: "cobalt", label: "Cobalt", heading: "API key", summary: "Cobalt models", takesKey: true, keyUrl: "https://example.com/keys" },
-  { type: "fennel-local", label: "OpenAI-compatible server", heading: "Local or custom server", summary: "a server of your own or a gateway", takesKey: true, address: "http://127.0.0.1:11434/v1" },
+  { type: "meridian", label: "Meridian", heading: "API key", summary: "Meridian models", takesKey: true },
 ].map(({ type, ...provider }) => ({ id: { type, name: "default" }, ...provider }));
 const servers = (empty ? [] : [
   "files", "repo", "calendar", "playlist", "wiki", "weather", "database", "design",
@@ -1324,10 +1325,12 @@ const host: Partial<ServiceImpl<typeof BruhService>> = {
   removeMcpServer: () => ({}),
   saveMcpSettings: () => ({}),
   listProviders: () => ({
-    providers: firstStart
+    firstRun,
+    providers: firstRun
       ? [{ id: setupProviders[2].id, defaultModel: "tern-3-large", available: false }]
+      : firstStart ? [{ id: picked.provider, defaultModel: picked.model, available: true }]
       : empty ? [] : providers.map(({ type, models, off }) => ({ id: { type, name: "default" }, defaultModel: models[0], available: !off })),
-    defaultProvider: firstStart ? setupProviders[2].id : empty ? undefined : picked.provider,
+    defaultProvider: firstRun ? setupProviders[2].id : empty && !firstStart ? undefined : picked.provider,
   }),
   getProviderSetup: () => ({
     providers: setupProviders, credentialsPath: `${home}.bruh/credentials.json`, configPath: `${home}.bruh/config.yaml`,
@@ -1338,6 +1341,7 @@ const host: Partial<ServiceImpl<typeof BruhService>> = {
     if (!unchecked && key?.startsWith("bad")) return { result: { case: "problem", value: { message: "401: the API key was refused" } } };
     const model = providers.find((p) => p.type === provider?.type)?.models[0] ?? "fennel-8b:q4";
     if (provider) Object.assign(picked, { provider, model, effort: "" });
+    firstRun = false;
     return { result: { case: "saved", value: { model } } };
   },
   getProviderQuota: ({ provider }) => ({ report: providers.find((p) => p.type === provider?.type)?.quota?.() }),

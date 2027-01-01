@@ -98,7 +98,10 @@ it("grows with ?many, empties with ?empty and signs out with ?login", async () =
   expect((await empty.listProviders({})).providers).toHaveLength(0);
   expect((await empty.listProviders({})).defaultProvider).toBeUndefined();
   const first = await open("?first");
-  expect((await first.listProviders({})).defaultProvider).toBeDefined();
+  expect((await first.listProviders({})).firstRun).toBe(true);
+  const [server] = (await first.getProviderSetup({})).providers;
+  await first.saveProviderSetup({ provider: server.id, select: true });
+  expect((await first.listProviders({})).firstRun).toBe(false);
   const login = await open("?login");
   await expect(login.getAccount({})).rejects.toMatchObject({ code: Code.Unauthenticated });
 });

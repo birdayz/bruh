@@ -68,8 +68,8 @@ export function HomePage({
   onDismissError: () => void;
 }) {
   const projectsId = useId();
-  const [unready, setUnready] = useState(false);
-  const firstStart = noConversations && unready && onFirstSetup;
+  const [firstRun, setFirstRun] = useState(false);
+  const firstStart = noConversations && firstRun && onFirstSetup;
   return (
     <main className="main-panel home-panel" inert={inert}>
       {inBar(bar, <header className="topbar home-topbar">
@@ -116,7 +116,7 @@ export function HomePage({
             </section>
           )}
           <HomeStatus mcp={mcp} mcpSettings={mcpSettings} onSetUp={firstStart ? undefined : onSetUp}
-            setupRevision={setupRevision} onDefaultUnavailable={setUnready} />
+            setupRevision={setupRevision} onFirstRun={setFirstRun} />
           <ProjectSchedules onOpen={onOpen} />
         </section>
       </div>

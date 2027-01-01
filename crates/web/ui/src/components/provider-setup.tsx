@@ -17,15 +17,14 @@ export function unencrypted({ protocol, hostname }: Pick<Location, "protocol" | 
 }
 
 /** One list in the host's order; no provider knowledge in the browser. */
-export function ProviderSetup({ start, onSaved }: {
-  start?: ProviderId;
+export function ProviderSetup({ onSaved }: {
   onSaved: (summary: string) => void;
 }) {
   const [setup, setSetup] = useState<GetProviderSetupResponse>();
   const [failed, setFailed] = useState("");
   const [revision, setRevision] = useState(0);
   const [choice, setChoice] = useState<{ provider: SetupProvider; useReady?: boolean }>();
-  const focus = useRef(start);
+  const focus = useRef<ProviderId | undefined>(undefined);
   useEffect(() => {
     const abort = new AbortController();
     client.getProviderSetup({}, { signal: abort.signal }).then((response) => {
@@ -60,7 +59,7 @@ export function ProviderSetup({ start, onSaved }: {
         <ArrowLeft size={15} aria-hidden="true" /> All providers
       </button>
       <strong>{choice.provider.label}</strong>
-      <Connect {...choice} setup={setup} select={!sameProvider(start, choice.provider.id)}
+      <Connect {...choice} setup={setup}
         onReload={reload} onSaved={onSaved} />
     </div>
   );
@@ -105,10 +104,9 @@ export function ProviderSetup({ start, onSaved }: {
   );
 }
 
-function Connect({ provider, setup, select, useReady, onReload, onSaved }: {
+function Connect({ provider, setup, useReady, onReload, onSaved }: {
   provider: SetupProvider;
   setup: GetProviderSetupResponse;
-  select: boolean;
   useReady?: boolean;
   onReload: () => void;
   onSaved: (summary: string) => void;
@@ -169,7 +167,7 @@ function Connect({ provider, setup, select, useReady, onReload, onSaved }: {
         // A changed address with no new key drops the stored key on the host.
         address: moved || (server && key.trim()) ? address.trim() : undefined,
         model,
-        select,
+        select: true,
         unchecked: action === "unchecked",
       }, { signal: abort.signal, timeoutMs: 60000 });
       if (abort.signal.aborted) return;

@@ -106,8 +106,9 @@ still frames over the same HTTP connection instead.
   fork request** explicitly clears that browser key; confirm **Fork and open**
   again to choose a new cutoff. The earlier request may already have created a
   saved fork, so this is not an automatic retry.
-- On first start, if there are no conversations and the default provider is not
-  ready, Home (`/`) shows provider setup instead of projects. Choose a provider
+- When nothing is set up and there are no conversations, Home (`/`) shows
+  provider setup instead of projects. If a configured provider stops working,
+  bruh shows the error instead of reopening setup. Choose a provider
   to open the first conversation. Press Enter to accept a detected provider.
   Later, use **Providers → Set up** on Home to change the default. Keys entered
   here are stored on the host in `~/.bruh/credentials.json`, not in the browser.
