@@ -47,7 +47,9 @@ fn gated_server(
             }
             let mut body = vec![0; length];
             reader.read_exact(&mut body).unwrap();
-            let (status, kind, answer) = if !open && !head.contains(GOOD) {
+            let (status, kind, answer) = if (!open && !head.contains(GOOD))
+                || (head.starts_with("POST") && head.contains(BAD))
+            {
                 let refusal = r#"{"error":{"message":"this key was revoked"}}"#;
                 ("401 Unauthorized", "application/json", refusal.to_string())
             } else if head.starts_with("GET") {
@@ -481,6 +483,40 @@ fn a_resume_can_only_repair_the_journals_provider_and_copies_it_just_once() {
     shows(&mut pty, "DeepSeek · chosen-model");
     assert!(home.path().join("copy.jsonl").exists());
     finish(&mut pty);
+}
+
+#[test]
+fn changing_model_on_the_same_provider_keeps_the_first_chat_retry_hint() {
+    // The list is public; only the chat checks the key.
+    let base = server(true);
+    for renderer in ["--inline", "--fullscreen"] {
+        let home = tempfile::tempdir().unwrap();
+        let mut pty = start(
+            home.path(),
+            &[("DEEPSEEK_BASE_URL", &base)],
+            &[
+                renderer,
+                "--provider",
+                "deepseek/default",
+                "--model",
+                "initial-model",
+            ],
+        );
+        shows(&mut pty, "Stored in ~/.bruh/credentials.json");
+        pty.send(&key::paste(BAD));
+        pty.send(key::ENTER);
+        shows(&mut pty, "DeepSeek · initial-model");
+        pty.send(key::CTRL_P);
+        shows(&mut pty, "Choose model");
+        pty.send(key::ENTER);
+        shows(&mut pty, MODEL);
+        pty.send(key::ENTER);
+        shows(&mut pty, "effort · deepseek/deepseek-flash");
+        pty.send(key::ENTER);
+        shows(&mut pty, "switched to deepseek/deepseek-flash");
+        ask(&mut pty, "Use :setup to check or change your provider.");
+        finish(&mut pty);
+    }
 }
 
 #[test]

@@ -2215,6 +2215,8 @@ impl Ui {
     /// Replace the projection; only a session switch changes editor or focus.
     fn recover(&mut self, mut recovery: link::Recovery, width: usize) -> Result<()> {
         if let Some(previous) = recovery.switch_from.take() {
+            self.pending_setup = None;
+            self.opts.greeting = None;
             let next_input = self
                 .inbox
                 .session_path()
@@ -2301,6 +2303,9 @@ impl Ui {
                 .and_then(|call| call.id.clone())
                 .filter(|id| !id.is_empty()),
         };
+        if self.status.provider != settings.provider {
+            self.opts.greeting = None;
+        }
         let same_model =
             self.status.provider == settings.provider && self.status.model == settings.model;
         let window = same_model.then_some(self.status.window).flatten();
@@ -4832,6 +4837,9 @@ impl Ui {
             if self.seen.settings.as_ref() != Some(&next) {
                 self.seen.settings = Some(next.clone());
                 let (provider, model, effort) = next;
+                if provider != self.status.provider {
+                    self.opts.greeting = None;
+                }
                 self.status.provider = provider.clone();
                 self.status.model = model.clone();
                 self.status.effort = effort.clone().unwrap_or_else(|| "default".into());
@@ -4934,9 +4942,9 @@ impl Ui {
             }
             Finished::Selection(selection) => {
                 self.selected(selection);
-                self.opts.greeting = greeting;
-                if let Some(line) = &self.opts.greeting {
-                    self.message = Some(line.clone());
+                if let Some(line) = greeting {
+                    self.opts.greeting = Some(line.clone());
+                    self.message = Some(line);
                 } else {
                     self.message = Some(format!(
                         "switched to {}/{} · effort {} — cache is cold",
@@ -9200,6 +9208,8 @@ mod tests {
         ui.input.left();
         let a_cursor = ui.input.cursor();
         ui.message = Some("old session feedback".into());
+        ui.opts.greeting = Some("A is ready".into());
+        ui.pending_setup = Some((1, "A selected".into()));
         ui.previous_dir = Some("/old/previous".into());
 
         let switch = |previous| {
@@ -9214,6 +9224,8 @@ mod tests {
         assert!(ui.input.is_empty());
         assert!(ui.message.is_none());
         assert!(ui.previous_dir.is_none());
+        assert!(ui.opts.greeting.is_none());
+        assert!(ui.pending_setup.is_none(), "B can reuse action ID 1");
         ui.input.history_prev();
         assert!(ui.input.is_empty(), "A's editor history leaked into B");
         ui.input.insert_str("submitted in B");

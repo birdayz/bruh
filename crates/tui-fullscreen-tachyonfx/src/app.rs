@@ -709,6 +709,8 @@ impl App {
     pub fn recover(&mut self, recovery: &link::Recovery, path: Option<&Path>) {
         if let Some(previous) = &recovery.switch_from {
             self.lost_view();
+            self.pending_setup = None;
+            self.setup_greeting = None;
             self.previous_dir = None;
             self.sidebar.reset();
             let next = path
@@ -911,7 +913,11 @@ impl App {
             self.status.window = Some(window);
         }
         if let Some(id) = status.provider.as_option() {
-            self.status.provider = link::provider_id(id);
+            let provider = link::provider_id(id);
+            if provider != self.status.provider {
+                self.setup_greeting = None;
+            }
+            self.status.provider = provider;
             self.status.model = status.model.clone();
             self.status.effort = if status.effort.is_empty() {
                 "default".into()
@@ -999,14 +1005,16 @@ impl App {
                 if let Some(window) = selection.context_window {
                     self.status.window = Some(window);
                 }
-                self.setup_greeting = greeting;
-                self.setup_greeting.clone().unwrap_or_else(|| {
+                if let Some(line) = greeting {
+                    self.setup_greeting = Some(line.clone());
+                    line
+                } else {
                     format!(
                         "switched to {}/{}",
                         self.status.provider.label(),
                         self.status.model
                     )
-                })
+                }
             }
             Finished::Name(name) if name.is_empty() => "session name cleared".into(),
             Finished::Name(name) => format!("session named: {name}"),

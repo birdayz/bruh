@@ -1755,9 +1755,37 @@ fn what_was_sent_is_recalled_in_its_own_session() {
         earlier: None,
     };
     let mut app = app();
+    app.setup_greeting = Some("First session".into());
+    app.overlay_step(bruh_tui::overlays::Step::Setup {
+        action: 1,
+        greeting: "First session selected".into(),
+    });
     app.composer.paste("only here");
     app.event(key(KeyCode::Enter));
     app.recover(&switch(first), Some(second));
+    assert!(app.setup_greeting.is_none());
+    // The second session can reuse the first session's action ID.
+    app.status_update(
+        &pb::AgentStatus {
+            action_finished: pb::ActionFinishedUpdate {
+                action: pb::PendingActionInfo {
+                    id: 1,
+                    ..Default::default()
+                }
+                .into(),
+                result: Some(
+                    pb::__buffa::oneof::action_finished_update::Result::Selection(
+                        Default::default(),
+                    ),
+                ),
+                ..Default::default()
+            }
+            .into(),
+            ..Default::default()
+        },
+        true,
+    );
+    assert!(app.setup_greeting.is_none());
     app.event(key(KeyCode::Up));
     assert!(app.composer.is_empty());
     app.recover(&switch(second), Some(first));

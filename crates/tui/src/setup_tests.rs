@@ -323,6 +323,30 @@ async fn a_server_gets_an_address_and_only_its_own_key() {
 }
 
 #[tokio::test]
+async fn a_server_move_waiting_for_restart_offers_only_a_recheck() {
+    let mut host = host(Vec::new());
+    let row = &mut Arc::get_mut(&mut host).unwrap().offer.providers[4];
+    row.address = None;
+    row.takes_key = false;
+    row.problem = "Server address changed. Restart this host to use the new settings.".into();
+    let mut setup = open(&host, Some("server")).await;
+    let screen = drawn(&mut setup, 80, 24);
+    assert!(
+        screen.contains("Restart this host") && screen.contains("check again"),
+        "{screen}"
+    );
+    assert!(
+        !screen.contains("Address") && !screen.contains("API key"),
+        "{screen}"
+    );
+    control(&mut setup, 's');
+    press(&mut setup, KeyCode::Enter);
+    assert_eq!(advance(&mut setup).await, Step::Stay);
+    assert!(drawn(&mut setup, 80, 24).contains("› Any OpenAI-compatible server"));
+    assert!(host.saves.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
 async fn requirements_need_confirmation_then_retry_and_continue_automatically() {
     let mut host = host(vec![saved("m")]);
     Arc::get_mut(&mut host)
