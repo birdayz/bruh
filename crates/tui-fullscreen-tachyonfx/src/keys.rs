@@ -111,6 +111,10 @@ pub fn typed(bytes: &[u8]) -> Vec<Event> {
                     Some('[') => {
                         chars.find(|c| ('@'..='~').contains(c));
                     }
+                    // F1 to F4, and arrows in application mode.
+                    Some('O') => {
+                        chars.next();
+                    }
                     // Ended by BEL or ESC \, whose \ is left.
                     Some(']') if chars.find(|c| matches!(c, '\x07' | '\x1b')) == Some('\x1b') => {
                         chars.next();
@@ -182,7 +186,7 @@ mod tests {
 
     #[test]
     fn keys_typed_around_the_replies_are_kept() {
-        let typed = typed("hé\x1b]11;rgb:10/10/10\x1b\\l\x1b[?62;22clo\x7f\r\x03".as_bytes());
+        let typed = typed("h\x1bOPé\x1b]11;rgb:10/10/10\x1b\\l\x1b[?62;22clo\x7f\r\x03".as_bytes());
         let codes: Vec<_> = typed
             .iter()
             .map(|event| match event {

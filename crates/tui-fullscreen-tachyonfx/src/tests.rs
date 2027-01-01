@@ -1446,6 +1446,12 @@ fn the_composer_edits_and_recalls_as_the_inline_terminal_does() {
     app.event(key(KeyCode::Down));
     assert_eq!(app.composer.text(), "draft");
 
+    // A wheel without mouse reporting arrives as arrows, and recalls nothing.
+    app.mouse = false;
+    app.event(key(KeyCode::Up));
+    assert_eq!(app.composer.text(), "draft");
+    app.mouse = true;
+
     // Ctrl-D does not throw a draft away, Ctrl-H is Backspace, Ctrl-U
     // deletes up to the caret.
     assert_eq!(app.event(ctrl('d')), Action::None);
@@ -1470,4 +1476,38 @@ fn a_panel_that_opens_during_a_drag_ends_it() {
     app.autoscroll = 1;
     app.open_overlay(Box::new(bruh_tui::overlays::Help::open(Vec::new())));
     assert_eq!(app.autoscroll, 0);
+}
+
+#[test]
+fn what_was_sent_is_recalled_in_its_own_session() {
+    use crossterm::event::KeyCode;
+    use std::path::Path;
+    let (first, second) = (Path::new("/s/first.jsonl"), Path::new("/s/second.jsonl"));
+    let switch = |from: &Path| bruh_tui::link::Recovery {
+        switch_from: Some(from.into()),
+        switched_to: None,
+        reloaded: false,
+        items: vec![],
+        human_turns: 0,
+        status: pb::AgentStatus::default(),
+        context_files: vec![],
+        context_measured: true,
+        running_turn: None,
+        streaming_text: String::new(),
+        streaming_reasoning: String::new(),
+        title: None,
+        title_revision: 0,
+        applied: None,
+        reconnected: None,
+        earlier: None,
+    };
+    let mut app = app();
+    app.composer.paste("only here");
+    app.event(key(KeyCode::Enter));
+    app.recover(&switch(first), Some(second));
+    app.event(key(KeyCode::Up));
+    assert!(app.composer.is_empty());
+    app.recover(&switch(second), Some(first));
+    app.event(key(KeyCode::Up));
+    assert_eq!(app.composer.text(), "only here");
 }

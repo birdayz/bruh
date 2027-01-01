@@ -119,3 +119,12 @@ fn fullscreen_paints_over_what_another_program_wrote() {
         });
     }
 }
+
+#[test]
+fn fullscreen_does_not_type_a_late_background_reply() {
+    let mut pty = Session::new(&says("ok")).start_fullscreen();
+    pty.send(b"\x1b]11;rgb:1e1e/2020/2a2a\x1b\\");
+    pty.type_text("after");
+    pty.until_volatile_within(WAIT, |vt| vt.screen().contains("after"));
+    assert!(!pty.vt.screen().contains("11;"));
+}

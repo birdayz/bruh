@@ -2195,9 +2195,18 @@ impl App {
             KeyCode::Char('e') if ctrl => self.composer.go(Input::end),
             KeyCode::Char('u') if ctrl => self.composer.edit(Input::kill_to_start),
             KeyCode::Char('w') if ctrl => self.composer.delete_word(),
-            // A wheel with mouse reporting off arrives as arrows.
-            KeyCode::Up if self.composer.is_empty() && !self.mouse => self.scroll_by(-NOTCH),
-            KeyCode::Down if self.composer.is_empty() && !self.mouse => self.scroll_by(NOTCH),
+            // A wheel with mouse reporting off arrives as arrows: past the
+            // draft's lines they scroll, and recall nothing into it.
+            KeyCode::Up if !self.mouse => {
+                if !self.composer.go(Input::up) {
+                    self.scroll_by(-NOTCH);
+                }
+            }
+            KeyCode::Down if !self.mouse => {
+                if !self.composer.go(Input::down) {
+                    self.scroll_by(NOTCH);
+                }
+            }
             KeyCode::Up => {
                 if !self.composer.up() && !self.blocks.is_empty() {
                     self.focus = Focus::Transcript;

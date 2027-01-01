@@ -159,7 +159,7 @@ Dropping it restores the terminal even if startup fails.
 | ↑ / ↓ in the composer | a line up or down, then through the messages sent |
 | Tab, then j/k, Enter, y, c, g/G | keyboard focus in the transcript |
 | Shift + drag | the terminal's own selection |
-| Alt-M | mouse reporting off (native selection and scrolling) and on |
+| Alt-M | mouse reporting off (native selection and scrolling; ↑/↓ scroll instead of recalling) and on |
 | Ctrl-L, `:redraw` | paint the whole screen again |
 | Esc | clear the selection, stop the turn |
 | Ctrl-C / Ctrl-D | clear the composer or quit / quit when it is empty |
