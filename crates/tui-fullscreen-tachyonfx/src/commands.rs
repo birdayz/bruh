@@ -142,7 +142,7 @@ pub fn help(plugins: &[String]) -> Vec<(String, Vec<(String, String)>)> {
         section(
             "Panels",
             &[
-                ("Ctrl-F  (:fork)", "fork the conversation and open the fork"),
+                ("Ctrl-F  (:fork)", "fork and open the conversation at :root"),
                 ("Ctrl-N  (:browser)", "view the browser"),
                 ("Ctrl-G  (:panel)", "toggle the session panel"),
                 ("Alt-↑/↓", "scroll the session panel"),

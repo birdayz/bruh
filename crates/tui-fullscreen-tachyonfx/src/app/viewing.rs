@@ -51,7 +51,7 @@ impl App {
     // was addressed to the child. Never let it submit to the root instead.
     pub(super) fn lost_view(&mut self) {
         if self.viewing.is_some() {
-            self.confirm_root_send = !self.composer.is_empty() || self.dictation.is_some();
+            self.composer.confirm_root_send = !self.composer.is_empty() || self.dictation.is_some();
             if let Some(dictation) = &mut self.dictation {
                 dictation.send = false;
             }
@@ -82,7 +82,7 @@ impl App {
             return;
         }
         self.view_root();
-        self.confirm_root_send = false;
+        self.composer.confirm_root_send = false;
         self.viewing = Some(Viewing {
             name: name.into(),
             root: std::mem::take(&mut self.blocks),

@@ -223,7 +223,6 @@ mod viewing;
 
 pub struct App {
     viewing: Option<viewing::Viewing>,
-    confirm_root_send: bool,
     pub blocks: Vec<Block>,
     next_id: u64,
     /// Tool calls' blocks, by call id.
@@ -409,7 +408,6 @@ impl App {
         };
         let mut app = App {
             viewing: None,
-            confirm_root_send: false,
             blocks: Vec::new(),
             next_id: 0,
             tools: HashMap::new(),
@@ -2357,7 +2355,7 @@ impl App {
                         Action::None
                     };
                 }
-                if std::mem::take(&mut self.confirm_root_send) {
+                if std::mem::take(&mut self.composer.confirm_root_send) {
                     self.say("recipient changed · Enter again to send to root");
                     return Action::None;
                 }

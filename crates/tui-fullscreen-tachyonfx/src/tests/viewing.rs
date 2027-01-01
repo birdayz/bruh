@@ -87,6 +87,69 @@ fn a_lost_recipient_cannot_redirect_a_queued_enter_to_root() {
     );
 }
 
+fn switch() -> bruh_tui::link::Recovery {
+    bruh_tui::link::Recovery {
+        switch_from: Some("/sessions/source.jsonl".into()),
+        switched_to: None,
+        reloaded: false,
+        items: vec![],
+        human_turns: 0,
+        status: pb::AgentStatus::default(),
+        context_files: vec![],
+        context_measured: true,
+        running_turn: None,
+        streaming_text: String::new(),
+        streaming_reasoning: String::new(),
+        title: None,
+        title_revision: 0,
+        applied: None,
+        reconnected: None,
+        earlier: None,
+    }
+}
+
+#[test]
+fn a_lost_recipient_warning_follows_the_draft_across_local_switches() {
+    use std::path::Path;
+    let mut app = app();
+    let table = Arc::new(Table::default());
+    *table.items.lock().unwrap() = Some(AgentTranscript {
+        revision: 1,
+        items: vec![],
+    });
+    let agents: Agents = table;
+    for discard in [false, true] {
+        app.view_agent(Some(&agents), "worker");
+        app.composer.paste("private");
+        let mut recovery = switch();
+        let source = recovery.switch_from.clone().unwrap();
+        let other = Path::new("/sessions/other.jsonl");
+        app.recover(&recovery, Some(other));
+        app.composer.paste("unrelated");
+        assert_eq!(
+            app.event(key(KeyCode::Enter)),
+            Action::Submit("unrelated".into())
+        );
+        recovery.switch_from = Some(other.into());
+        app.recover(&recovery, Some(&source));
+        assert_eq!(app.composer.text(), "private");
+        if discard {
+            app.key(KeyEvent::new(KeyCode::Char('c'), KeyModifiers::CONTROL));
+            app.composer.paste("fresh");
+            assert_eq!(
+                app.event(key(KeyCode::Enter)),
+                Action::Submit("fresh".into())
+            );
+        } else {
+            assert_eq!(app.event(key(KeyCode::Enter)), Action::None);
+            assert_eq!(
+                app.event(key(KeyCode::Enter)),
+                Action::Submit("private".into())
+            );
+        }
+    }
+}
+
 #[test]
 fn switching_sessions_disarms_a_pending_child_dictation() {
     let mut app = app();
@@ -105,27 +168,9 @@ fn switching_sessions_disarms_a_pending_child_dictation() {
     ));
     app.event(key(KeyCode::Enter));
     assert!(app.dictation.as_ref().unwrap().send);
-    app.recover(
-        &bruh_tui::link::Recovery {
-            switch_from: Some("/sessions/source.jsonl".into()),
-            switched_to: Some("target".into()),
-            reloaded: false,
-            items: vec![],
-            human_turns: 0,
-            status: pb::AgentStatus::default(),
-            context_files: vec![],
-            context_measured: true,
-            running_turn: None,
-            streaming_text: String::new(),
-            streaming_reasoning: String::new(),
-            title: None,
-            title_revision: 0,
-            applied: None,
-            reconnected: None,
-            earlier: None,
-        },
-        None,
-    );
+    let mut recovery = switch();
+    recovery.switched_to = Some("target".into());
+    app.recover(&recovery, None);
     assert!(app.viewed().is_none());
     let done = bruh_speech::Event::Done("only for worker".into());
     assert_eq!(
