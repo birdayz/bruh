@@ -1884,6 +1884,7 @@ async fn app(extensions: Extensions) -> Result<()> {
     if !opts.no_skills {
         let mut skills = bruh_skills::Config::new(cwd.clone());
         skills.project = opts.project_skills;
+        skills.claude = configuration::claude_skills(&components.skills);
         skills.extra_roots = opts.skills_dirs.clone();
         let catalog = bruh_skills::Catalog::discover(&skills);
         for diagnostic in &catalog.diagnostics {

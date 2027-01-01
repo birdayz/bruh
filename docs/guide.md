@@ -299,10 +299,12 @@ support (currently Anthropic and OpenAI-compatible routes); unsupported routes p
 explicitly rather than claiming success. See [the goal contract](specs/goal.md).
 
 Ctrl-K shows available and loaded skills. Load one with `:skill <name> [task]`,
-and stop using it with `:skill unload <name>`. Bruh finds `~/.claude/skills` and
-project `.claude/skills` automatically, alongside personal `~/.bruh/skills` and
-`~/.agents/skills`. `--project-skills` enables project `.bruh/skills` and
-`.agents/skills`; `--skills-dir <folder>` adds another folder. `--no-skills`
+and stop using it with `:skill unload <name>`. Bruh finds project `.claude/skills`
+automatically, alongside personal `~/.bruh/skills` and `~/.agents/skills`.
+Personal `~/.claude/skills` is not loaded unless you opt in with
+`skills: {claude: {home: on}}` in `~/.bruh/config.yaml`;
+`skills: {claude: {project: off}}` stops loading the project's.
+`--project-skills` enables project `.bruh/skills` and `.agents/skills`; `--skills-dir <folder>` adds another folder. `--no-skills`
 disables the plugin. Each skill lives in `<name>/SKILL.md`; YAML metadata is optional.
 New, changed, and deleted files appear automatically, including while Ctrl-S is
 open. Enter shows a skill's full description and file path. Instructions already

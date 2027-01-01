@@ -24,6 +24,8 @@ pub struct Components {
     pub speech: tokio::sync::watch::Receiver<bruh_speech::Settings>,
     /// `prompt` as it was at startup: the system prompt is composed once.
     pub prompt: bruh_config::PromptSettings,
+    /// `skills` as it was at startup: skills are discovered once.
+    pub skills: bruh_config::SkillsSettings,
     /// Live `computer_providers`. Sandbox templates are read at lifecycle
     /// operation boundaries; a frontend with computers revokes a changed or
     /// removed SSH provider's computer through it.
@@ -35,6 +37,7 @@ impl Components {
     pub async fn new(config: Config) -> Result<Self> {
         let sections = config.sections();
         let prompt = config.prompt.clone();
+        let skills = config.skills.clone();
         let mut runtime = Runtime::new(config, sections);
         let compactor = runtime
             .register(
@@ -120,6 +123,11 @@ impl Components {
             |c| c.prompt.clone(),
             "the system prompt is composed at startup; restart to change it",
         )?;
+        runtime.restart_required(
+            "skills",
+            |c| c.skills.clone(),
+            "skills are discovered at startup; restart to change where",
+        )?;
         // The process's `LiveProviders` reconciles `providers` once for every
         // session; a session's components only acknowledge the owner.
         runtime.project("providers", |_| (), |()| ())?;
@@ -143,7 +151,16 @@ impl Components {
             computer_providers,
             speech,
             prompt,
+            skills,
         })
+    }
+}
+
+/// `skills.claude` for skill discovery.
+pub fn claude_skills(settings: &bruh_config::SkillsSettings) -> bruh_skills::Claude {
+    bruh_skills::Claude {
+        project: settings.claude.project,
+        home: settings.claude.home,
     }
 }
 

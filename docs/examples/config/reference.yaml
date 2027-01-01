@@ -115,6 +115,11 @@ speech:  # Dictation settings.
 prompt:  # Optional system-prompt sections, read at session startup.
   integrity: "off"  # Do not add the instruction on solving tasks from requirements.
 
+skills:  # Where skills are discovered, read at session startup.
+  claude:  # Claude Code's .claude/skills folders.
+    project: "on"  # .claude/skills from the working directory up to the repository root.
+    home: "off"  # Not ~/.claude/skills; turn on to load personal Claude Code skills too.
+
 #> # Named provider selection, a vault, and speech authentication from the environment.
 #> providers:  # Configured instances by provider type; own settings vary by type.
 #>   anthropic:  # An explicit map replaces this type's built-in default instance.
