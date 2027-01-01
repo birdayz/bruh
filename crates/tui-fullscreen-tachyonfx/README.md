@@ -120,7 +120,8 @@ transcript; Tab completes and the composer's last row lists what fits.
 Enter in the agents panel or `:agent NAME` shows that agent’s conversation.
 The row above the composer names the recipient and its remote computer, if
 any. Enter sends to that agent. Esc or `:root` returns to the root without
-stopping its turn.
+stopping its turn. If the agent disappears, press Enter again to confirm
+sending a remaining draft to the root.
 
 Ctrl-P signs in to a provider that wants a login, and a turn that fails for
 want of one offers it. The sign-in stays until Esc; a click outside does not
@@ -130,7 +131,7 @@ A secret approval or vault unlock an agent waits for opens its prompt by
 itself, once no other panel is open. It stays until it is answered; the draft
 is kept.
 
-Ctrl-F or `:fork` saves a new conversation with the root’s history and
+At the root, Ctrl-F or `:fork` saves a new conversation with its history and
 opens it. The original conversation can keep running. When you return
 to it with Ctrl-S, its unsent draft is restored.
 

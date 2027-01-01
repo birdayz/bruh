@@ -223,6 +223,7 @@ mod viewing;
 
 pub struct App {
     viewing: Option<viewing::Viewing>,
+    confirm_root_send: bool,
     pub blocks: Vec<Block>,
     next_id: u64,
     /// Tool calls' blocks, by call id.
@@ -408,6 +409,7 @@ impl App {
         };
         let mut app = App {
             viewing: None,
+            confirm_root_send: false,
             blocks: Vec::new(),
             next_id: 0,
             tools: HashMap::new(),
@@ -679,7 +681,7 @@ impl App {
     /// A replacement snapshot: after falling behind, a reconnect, a switch.
     pub fn recover(&mut self, recovery: &link::Recovery, path: Option<&Path>) {
         if let Some(previous) = &recovery.switch_from {
-            self.view_root();
+            self.lost_view();
             self.previous_dir = None;
             self.sidebar.reset();
             let next = path
@@ -2200,7 +2202,7 @@ impl App {
             KeyCode::Char('b') if ctrl => return Action::Open(Panel::Tasks),
             KeyCode::Char('t') if ctrl => return Action::Open(Panel::Agents),
             KeyCode::Char('r') if ctrl => return Action::Open(Panel::Outputs),
-            KeyCode::Char('f') if ctrl => return Action::Fork,
+            KeyCode::Char('f') if ctrl => return self.fork(),
             KeyCode::Char('n') if ctrl => return Action::Browser,
             KeyCode::F(1) => return Action::Open(Panel::Help),
             KeyCode::Char('?') if self.composer.is_empty() || self.focus == Focus::Transcript => {
@@ -2355,6 +2357,10 @@ impl App {
                         Action::None
                     };
                 }
+                if std::mem::take(&mut self.confirm_root_send) {
+                    self.say("recipient changed · Enter again to send to root");
+                    return Action::None;
+                }
                 self.composer.edit(Input::submit);
                 if kit::is_command(&text) {
                     if commands::is_plugins(&text, &self.beside.commands) {
@@ -2362,7 +2368,7 @@ impl App {
                     }
                     return match commands::parse(&text) {
                         Command::Quit => Action::Quit,
-                        Command::Fork => Action::Fork,
+                        Command::Fork => self.fork(),
                         Command::TogglePanel => {
                             self.toggle_panel();
                             Action::None

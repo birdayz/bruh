@@ -47,6 +47,27 @@ impl App {
         }
     }
 
+    // An Enter already queued, or pending the final words of a dictation,
+    // was addressed to the child. Never let it submit to the root instead.
+    pub(super) fn lost_view(&mut self) {
+        if self.viewing.is_some() {
+            self.confirm_root_send = !self.composer.is_empty() || self.dictation.is_some();
+            if let Some(dictation) = &mut self.dictation {
+                dictation.send = false;
+            }
+            self.view_root();
+        }
+    }
+
+    pub(super) fn fork(&mut self) -> Action {
+        if self.viewing.is_some() {
+            self.say("return to :root to fork the conversation");
+            Action::None
+        } else {
+            Action::Fork
+        }
+    }
+
     pub fn view_agent(&mut self, agents: Option<&link::Agents>, name: &str) {
         if name == "root" {
             self.view_root();
@@ -61,6 +82,7 @@ impl App {
             return;
         }
         self.view_root();
+        self.confirm_root_send = false;
         self.viewing = Some(Viewing {
             name: name.into(),
             root: std::mem::take(&mut self.blocks),
@@ -76,13 +98,9 @@ impl App {
             return;
         };
         let Some(entry) = agents.entry(&view.name) else {
-            // Enter during dictation promised to send to this child, not root.
-            if let Some(dictation) = &mut self.dictation {
-                dictation.send = false;
-            }
-            self.blocks = view.root;
-            self.reset_view();
             self.say(&format!("{} is gone; back to root", view.name));
+            self.viewing = Some(view);
+            self.lost_view();
             return;
         };
         let cached = agents.transcript(&view.name);

@@ -59,6 +59,83 @@ impl AgentTable for Table {
 }
 
 #[test]
+fn a_lost_recipient_cannot_redirect_a_queued_enter_to_root() {
+    let mut app = app();
+    let table = Arc::new(Table::default());
+    *table.items.lock().unwrap() = Some(AgentTranscript {
+        revision: 1,
+        items: vec![],
+    });
+    let agents: Agents = table.clone();
+    app.view_agent(Some(&agents), "worker");
+    assert_eq!(
+        app.key(KeyEvent::new(KeyCode::Char('f'), KeyModifiers::CONTROL)),
+        Action::None
+    );
+    app.composer.paste(":fork");
+    assert_eq!(app.event(key(KeyCode::Enter)), Action::None);
+    assert!(app.message.as_ref().unwrap().contains(":root"));
+    app.composer.paste("for the worker");
+    *table.items.lock().unwrap() = None;
+    app.refresh_view(&agents);
+    assert_eq!(app.event(key(KeyCode::Enter)), Action::None);
+    assert_eq!(app.composer.text(), "for the worker");
+    assert!(app.message.as_ref().unwrap().contains("Enter again"));
+    assert_eq!(
+        app.event(key(KeyCode::Enter)),
+        Action::Submit("for the worker".into())
+    );
+}
+
+#[test]
+fn switching_sessions_disarms_a_pending_child_dictation() {
+    let mut app = app();
+    let table = Arc::new(Table::default());
+    *table.items.lock().unwrap() = Some(AgentTranscript {
+        revision: 1,
+        items: vec![],
+    });
+    let agents: Agents = table;
+    app.view_agent(Some(&agents), "worker");
+    let (session, _far) = bruh_speech::Dictation::channel();
+    app.dictation = Some(bruh_tui::dictation::Dictating::with(
+        session,
+        None,
+        &app.composer,
+    ));
+    app.event(key(KeyCode::Enter));
+    assert!(app.dictation.as_ref().unwrap().send);
+    app.recover(
+        &bruh_tui::link::Recovery {
+            switch_from: Some("/sessions/source.jsonl".into()),
+            switched_to: Some("target".into()),
+            reloaded: false,
+            items: vec![],
+            human_turns: 0,
+            status: pb::AgentStatus::default(),
+            context_files: vec![],
+            context_measured: true,
+            running_turn: None,
+            streaming_text: String::new(),
+            streaming_reasoning: String::new(),
+            title: None,
+            title_revision: 0,
+            applied: None,
+            reconnected: None,
+            earlier: None,
+        },
+        None,
+    );
+    assert!(app.viewed().is_none());
+    let done = bruh_speech::Event::Done("only for worker".into());
+    assert_eq!(
+        app.dictation_news(Some(bruh_tui::dictation::News::Speech(done))),
+        Action::None
+    );
+    assert_eq!(app.composer.text(), "only for worker");
+}
+
+#[test]
 fn view_and_message_a_child_while_the_root_keeps_streaming() {
     let mut app = app();
     app.load(&[user("root question")], 1);
