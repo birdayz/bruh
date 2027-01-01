@@ -72,14 +72,34 @@ pub(crate) fn bridge_path() -> Result<PathBuf> {
 }
 
 fn bridge_at(home: &Path) -> Result<PathBuf> {
-    let root = managed_root(home, false)
-        .context("claude-code-sdk: run `bruh providers claude-code-sdk/<name> setup` first")?;
-    let installations = root.join("installations");
-    directory(&installations, false, true)?;
-    let installed = installations.join(content_hash(&SOURCES));
+    find_bridge(home)?
+        .context("claude-code-sdk: run `bruh providers claude-code-sdk/<name> setup` first")
+}
+
+/// Absence is installable. Once the destination exists, a missing file inside
+/// it is a verification failure, never an invitation to install over it.
+fn find_bridge(home: &Path) -> Result<Option<PathBuf>> {
+    let destination = || -> Result<PathBuf> {
+        let installations = managed_root(home, false)?.join("installations");
+        directory(&installations, false, true)?;
+        let installed = installations.join(content_hash(&SOURCES));
+        std::fs::symlink_metadata(&installed)
+            .context("claude-code-sdk: inspect SDK installation")?;
+        Ok(installed)
+    };
+    let installed = match destination() {
+        Err(error)
+            if error
+                .downcast_ref::<io::Error>()
+                .is_some_and(|e| e.kind() == io::ErrorKind::NotFound) =>
+        {
+            return Ok(None);
+        }
+        result => result?,
+    };
     verify_installation(&installed)
-        .context("claude-code-sdk: installation is unavailable or changed; run setup or inspect the existing installation")?;
-    Ok(installed.join("bridge.mjs"))
+        .context("claude-code-sdk: existing installation is incomplete or changed")?;
+    Ok(Some(installed.join("bridge.mjs")))
 }
 
 /// Private parent for Actor-owned temporary session directories. This performs

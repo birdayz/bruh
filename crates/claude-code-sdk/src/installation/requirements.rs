@@ -73,6 +73,7 @@ pub(crate) fn ready() -> Result<()> {
 
 async fn check_claude(provider: &ClaudeCodeSdk) -> Result<()> {
     let mut command = Command::new(claude()?);
+    command.current_dir(workspace_root()?);
     crate::process::native_environment(&mut command, provider.config_dir.as_deref())?;
     let bytes = version_line(command)
         .await
@@ -117,12 +118,12 @@ pub async fn requirements(settings: Settings, install: bool) -> Result<Vec<Requi
         verify_node_version().await,
     );
     let home = home()?;
-    let installed = bridge_at(&home).is_ok();
+    let bridge = find_bridge(&home);
     let npm = on_path("npm");
     let package_manager = Requirement::check(
         "npm for installation",
         "Install npm with Node.js",
-        if installed {
+        if !matches!(bridge, Ok(None)) {
             Ok(())
         } else {
             npm.as_ref().map(|_| ()).context("npm is not on PATH")
@@ -130,12 +131,15 @@ pub async fn requirements(settings: Settings, install: bool) -> Result<Vec<Requi
     );
     let mut sdk = Requirement {
         text: format!("Claude Agent SDK {}", pinned_sdk_version()?),
-        met: installed,
+        met: matches!(bridge, Ok(Some(_))),
         action: String::new(),
         installable: false,
         error: String::new(),
     };
-    if !installed
+    if let Err(error) = bridge {
+        sdk.error = error.to_string();
+        sdk.action = "Inspect the installation under ~/.bruh/claude-code-sdk".into();
+    } else if !sdk.met
         && claude.met
         && node.met
         && let Some(npm) = npm
@@ -156,9 +160,19 @@ pub async fn requirements(settings: Settings, install: bool) -> Result<Vec<Requi
     } else {
         Err(anyhow::anyhow!("Check Claude Code first"))
     };
+    let config = if provider.config_dir.is_some() {
+        "CLAUDE_CONFIG_DIR=/path/to/config "
+    } else {
+        ""
+    };
+    let program = if std::env::var_os("BRUH_CLAUDE_PATH").is_some() {
+        "\"$BRUH_CLAUDE_PATH\""
+    } else {
+        "claude"
+    };
     let login = Requirement::check(
         "Claude Code sign-in",
-        "Run `claude auth login` for this Claude configuration",
+        &format!("Run `{config}{program} auth login`"),
         status,
     );
     Ok(vec![platform, claude, node, package_manager, sdk, login])
@@ -190,23 +204,27 @@ mod tests {
                 .block_on(checks());
             return;
         }
-        let home = tempfile::tempdir().unwrap();
-        let root = home.path().canonicalize().unwrap();
-        let result = std::process::Command::new(std::env::current_exe().unwrap())
-            .args([
-                "--exact",
-                "installation::requirements::tests::setup_checks_and_explicit_install",
-            ])
-            .env_clear()
-            .env("HOME", &root)
-            .env("PATH", &root)
-            .env("BRUH_CLAUDE_PATH", root.join("selected"))
-            .env("ANTHROPIC_API_KEY", "must-not-be-used")
-            .env("BRUH_SDK_SETUP_FIXTURE", &root)
-            .output()
-            .unwrap();
-        assert!(result.status.success(), "{result:?}");
-        assert!(home.path().join("installed").is_file());
+        for use_override in [false, true] {
+            let home = tempfile::tempdir().unwrap();
+            let root = home.path().canonicalize().unwrap();
+            let mut child = std::process::Command::new(std::env::current_exe().unwrap());
+            child
+                .args([
+                    "--exact",
+                    "installation::requirements::tests::setup_checks_and_explicit_install",
+                ])
+                .env_clear()
+                .env("HOME", &root)
+                .env("PATH", &root)
+                .env("ANTHROPIC_API_KEY", "must-not-be-used")
+                .env("BRUH_SDK_SETUP_FIXTURE", &root);
+            if use_override {
+                child.env("BRUH_CLAUDE_PATH", root.join("selected"));
+            }
+            let result = child.output().unwrap();
+            assert!(result.status.success(), "{result:?}");
+            assert!(home.path().join("installed").is_file());
+        }
     }
 
     async fn checks() {
@@ -215,21 +233,34 @@ mod tests {
             config_dir: Some(home.join("selected-account")),
             ..Default::default()
         };
-        let claude = home.join("selected");
+        let use_override = std::env::var_os("BRUH_CLAUDE_PATH").is_some();
+        let claude = home.join(if use_override { "selected" } else { "claude" });
         let npm = home.join("npm");
         let node = home.join("node");
         let installed = home.join("installed");
         // A missing override must not fall through to the PATH executable.
-        script(&home.join("claude"), "echo '2.1.292 (Claude Code)'");
+        if use_override {
+            script(&home.join("claude"), "echo '2.1.292 (Claude Code)'");
+        }
+        let valid_node = "echo node >> \"$HOME/probes\"; echo v20.0.0";
+        let failing_npm = "echo called > \"$HOME/installed\"; echo private >&2; exit 1";
+        script(&node, valid_node);
+        script(&npm, failing_npm);
         assert!(!requirements(settings(), true).await.unwrap()[1].met);
-        script(&claude, "echo '2.1.291 (Claude Code)'");
-        assert!(!requirements(settings(), false).await.unwrap()[1].met);
+        script(
+            &claude,
+            "[ \"$1\" = --version ] || echo called > \"$HOME/auth\"; echo '2.1.291 (Claude Code)'",
+        );
+        let rows = requirements(settings(), true).await.unwrap();
+        assert!(!rows[1].met && rows[2].met && rows[3].met && !rows[4].installable);
+        assert!(!installed.exists() && !home.join("auth").exists());
         script(
             &claude,
             r#"
+echo called >> "$HOME/probes"
+[ "$PWD" = "$HOME/.bruh/claude-code-sdk/workspace" ]
 [ "$CLAUDE_CONFIG_DIR" = "$HOME/selected-account" ]
 [ -z "${ANTHROPIC_API_KEY:-}" ]
-echo called >> "$HOME/probes"
 case "$*" in
   --version) echo '2.1.292 (Claude Code)' ;;
   'auth status --json')
@@ -238,19 +269,19 @@ case "$*" in
   *) exit 1 ;;
 esac"#,
         );
+        fs::remove_file(&npm).unwrap();
+        let rows = requirements(settings(), true).await.unwrap();
+        assert!(rows[1].met && rows[2].met && !rows[3].met && !rows[4].installable);
+        script(&npm, failing_npm);
         script(&node, "echo v19.0.0");
-        let rows = requirements(settings(), false).await.unwrap();
-        assert!(rows[1].met && !rows[2].met && !rows[3].met);
-        assert!(!rows[4].installable);
-        script(
-            &npm,
-            "echo called > \"$HOME/installed\"; echo private >&2; exit 1",
-        );
-        assert!(!requirements(settings(), true).await.unwrap()[4].installable);
-        script(&node, "echo v20.0.0");
+        let rows = requirements(settings(), true).await.unwrap();
+        assert!(!rows[2].met && !rows[4].installable);
+        script(&node, valid_node);
         let rows = requirements(settings(), false).await.unwrap();
         assert!(rows[4].installable && rows[4].action.contains("npm"));
-        assert!(!rows[5].met && rows[5].action.contains("claude auth login"));
+        assert!(!rows[5].met && rows[5].action.contains("CLAUDE_CONFIG_DIR="));
+        assert_eq!(rows[5].action.contains("BRUH_CLAUDE_PATH"), use_override);
+        assert!(rows[5].action.contains("auth login"));
         assert!(!installed.exists());
         let rows = requirements(settings(), true).await.unwrap();
         assert!(installed.exists());
@@ -296,7 +327,7 @@ echo 'export default null;' > node_modules/@anthropic-ai/claude-agent-sdk/sdk.mj
             "{rows:?}"
         );
         assert!(!format!("{rows:?}").contains("private"));
-        fs::remove_file(npm).unwrap();
+        fs::remove_file(&npm).unwrap();
         assert!(
             requirements(settings(), false)
                 .await
@@ -308,7 +339,27 @@ echo 'export default null;' > node_modules/@anthropic-ai/claude-agent-sdk/sdk.mj
         let provider = ClaudeCodeSdk::from_settings(settings()).unwrap();
         provider.ready().unwrap();
         assert!(!home.join("probes").exists());
+        fs::set_permissions(&node, fs::Permissions::from_mode(0o600)).unwrap();
+        assert!(
+            provider
+                .ready()
+                .unwrap_err()
+                .to_string()
+                .contains("Node.js")
+        );
+        fs::set_permissions(&node, fs::Permissions::from_mode(0o700)).unwrap();
         fs::set_permissions(&claude, fs::Permissions::from_mode(0o600)).unwrap();
         assert!(provider.ready().is_err());
+        assert!(!home.join("probes").exists());
+        fs::set_permissions(&claude, fs::Permissions::from_mode(0o700)).unwrap();
+        fs::remove_file(bridge_at(&home).unwrap().with_file_name(COMPLETE)).unwrap();
+        for with_npm in [false, true] {
+            if with_npm {
+                script(&npm, failing_npm);
+            }
+            let rows = requirements(settings(), true).await.unwrap();
+            assert!(rows[3].met && !rows[4].installable && !rows[4].met);
+            assert!(rows[4].error.contains("incomplete") && rows[4].action.contains("Inspect"));
+        }
     }
 }
