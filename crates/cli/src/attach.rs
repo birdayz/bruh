@@ -259,6 +259,7 @@ impl std::error::Error for NotReady {}
 async fn first_setup(
     client: &BruhServiceClient<Transport>,
     not_ready: &NotReady,
+    resuming: bool,
     exit: Option<watch::Receiver<Option<bruh_tui::ExitRequest>>>,
 ) -> Result<Option<bruh_tui::setup::Done>> {
     // The calls of a conversation's link, with none behind it.
@@ -270,7 +271,8 @@ async fn first_setup(
     let chosen = Some(&not_ready.0).filter(|not_ready| not_ready.chosen);
     let start = chosen.and_then(|not_ready| not_ready.provider.as_option());
     let start = start.map(bruh_tui::link::provider_id);
-    bruh_tui::set_up(bruh_tui::setup::Setup::open(link.clone(), link, start), exit).await
+    let setup = bruh_tui::setup::Setup::open(link.clone(), link, start).resuming(resuming);
+    bruh_tui::set_up(setup, exit).await
 }
 
 async fn run_on(
@@ -360,18 +362,20 @@ async fn run_on(
         };
         // Setup has a screen of its own.
         drop(screen.take());
-        let Some(done) = first_setup(&client, &not_ready, exit).await? else {
+        let Some(done) = first_setup(&client, &not_ready, opts.resume.is_some(), exit).await? else {
             return Err(not_ready.into());
         };
         if done.selected {
-            opts.provider = done.provider;
+            opts.provider = done.provider.clone();
             opts.provider_explicit = true;
-            opts.model = Some(done.model);
-            opts.model_explicit = true;
             opts.effort = None;
             opts.effort_explicit = false;
         }
-        greeting = Some(done.line);
+        if done.selected || (opts.resume.is_none() && opts.provider_explicit && !opts.model_explicit) {
+            opts.model = Some(done.model.clone());
+            opts.model_explicit = true;
+        }
+        greeting = Some(done);
         screen = early_frame()?;
     };
 
@@ -420,7 +424,7 @@ async fn run_on(
         },
     )?;
     let mut options = startup.options(&view, &config);
-    options.greeting = greeting;
+    options.greeting = greeting.map(|done| done.greeting(&view.start.model));
     let View {
         start,
         root,

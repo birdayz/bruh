@@ -350,10 +350,10 @@ impl Fixture {
 
 /// A host whose one provider signs in when the test says: with an
 /// authorization URL first, or none.
-struct LoginOnly {
-    url: Option<&'static str>,
-    submitted: Mutex<Vec<String>>,
-    completion: Mutex<Option<tokio::sync::oneshot::Receiver<()>>>,
+pub(crate) struct LoginOnly {
+    pub(crate) url: Option<&'static str>,
+    pub(crate) submitted: Mutex<Vec<String>>,
+    pub(crate) completion: Mutex<Option<tokio::sync::oneshot::Receiver<()>>>,
 }
 
 impl link::Providers for LoginOnly {

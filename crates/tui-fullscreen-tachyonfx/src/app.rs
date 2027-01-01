@@ -305,6 +305,7 @@ pub struct App {
     pub quit: Quit,
     /// A turn failed: whether its provider wants a login is still to ask.
     pub sign_in_due: bool,
+    pub after_setup: bool,
     /// Human turns this terminal sent, for the exit summary.
     pub sent: usize,
     /// The panel open over the transcript.
@@ -496,6 +497,7 @@ impl App {
             live: false,
             quit: Quit::default(),
             sign_in_due: false,
+            after_setup: false,
             sent: 0,
             overlay: None,
             speech: None,
@@ -1446,16 +1448,21 @@ impl App {
         let stopped = ended.reason.as_known() == Some(pb::turn_ended::Reason::REASON_STOPPED);
         let failed = !ended.error.is_empty()
             || ended.reason.as_known() == Some(pb::turn_ended::Reason::REASON_FAILED);
+        let after_setup = std::mem::take(&mut self.after_setup);
         if !ended.error.is_empty() {
             self.sign_in_due = !stopped;
             self.root_error(ended.error);
         }
         if let Some(error) = self.turn_failed.take().filter(|_| failed && !stopped) {
+            let mut rows = vec![Line::styled(
+                format!("✘ {error}"),
+                Style::default().fg(theme::ERR),
+            )];
+            if after_setup {
+                rows.push(Line::raw(bruh_tui::setup::RETRY_HINT));
+            }
             self.push(Kind::Note {
-                rows: vec![Line::styled(
-                    format!("✘ {error}"),
-                    Style::default().fg(theme::ERR),
-                )],
+                rows,
                 gap: true,
             });
         }
@@ -2102,6 +2109,9 @@ impl App {
             Step::Close => self.close_overlay(),
             Step::Copy(text) => return Action::Copy(text),
             Step::Said(said) => {
+                if self.overlay.as_ref().is_some_and(|overlay| overlay.panel.name() == "setup") {
+                    self.after_setup = true;
+                }
                 self.close_overlay();
                 self.message = Some(said);
             }

@@ -23,6 +23,8 @@ use crate::input::Input;
 use crate::overlays::{CHANGED, Overlay, SignIn, Step, select_action};
 use crate::{link, panel, view};
 
+pub const RETRY_HINT: &str = "Use :setup to check or change your provider.";
+
 /// What a save changed.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Done {
@@ -30,8 +32,18 @@ pub struct Done {
     pub model: String,
     /// The host's default for new conversations is now this provider.
     pub selected: bool,
-    /// What to say where the conversation opens.
-    pub line: String,
+    label: String,
+    stored: String,
+}
+
+impl Done {
+    /// A resume or explicit model can override the one offered by setup.
+    pub fn greeting(&self, model: &str) -> String {
+        format!(
+            "{} · {model}{} · Ctrl-P changes the model",
+            self.label, self.stored
+        )
+    }
 }
 
 pub struct Setup {
@@ -40,6 +52,7 @@ pub struct Setup {
     /// The provider a conversation needs: it opens first, and setting it up
     /// leaves the selection alone.
     start: Option<ProviderId>,
+    pinned: bool,
     offer: pb::GetProviderSetupResponse,
     cursor: usize,
     view: View,
@@ -107,6 +120,7 @@ impl Setup {
             host,
             providers,
             start,
+            pinned: false,
             offer: Default::default(),
             cursor: 0,
             view: View::List,
@@ -115,6 +129,12 @@ impl Setup {
             done: None,
             conversation: None,
         }
+    }
+
+    /// A resumed journal can only reopen on its own provider.
+    pub fn resuming(mut self, resuming: bool) -> Self {
+        self.pinned = resuming;
+        self
     }
 
     /// Select what it saves in the conversation of `inbox`.
@@ -169,6 +189,14 @@ impl Setup {
         let wanted = self.id().or_else(|| self.start.clone());
         let first = self.offer.providers.is_empty();
         self.offer = offer;
+        if self.pinned {
+            self.offer
+                .providers
+                .retain(|row| row.id.as_option().map(link::provider_id) == self.start);
+            if self.offer.providers.is_empty() {
+                self.problem = Some("The session’s provider is no longer available".into());
+            }
+        }
         let found = self.offer.providers.iter().position(|row| {
             row.id.as_option().map(link::provider_id).as_ref() == wanted.as_ref()
                 && wanted.is_some()
@@ -245,7 +273,7 @@ impl Setup {
         let key = form.map(|form| form.key.text().trim()).unwrap_or_default();
         let address = form
             .map(|form| form.address.text().trim())
-            .filter(|address| row.address.as_deref().is_some_and(|used| used != *address));
+            .filter(|address| row.address.as_deref().is_some_and(|used| !key.is_empty() || used != *address));
         let request = pb::SaveProviderSetupRequest {
             provider: row.id.clone(),
             // Left empty, the key in use stays, unless it is another address's.
@@ -286,22 +314,22 @@ impl Setup {
                     }
                     _ => String::new(),
                 };
-                let line = format!(
-                    "{} · {}{stored} · Ctrl-P changes the model",
-                    row.label, saved.model
-                );
+
                 if let Some((inbox, generation)) = &self.conversation {
                     let action = select_action(&provider, saved.model.clone(), None);
                     if inbox.push_action_for(*generation, action).is_none() {
                         return Step::Said(CHANGED.into());
                     }
                 }
-                self.done = Some(Done {
+                let done = Done {
                     provider,
                     model: saved.model,
                     selected: self.selects(),
-                    line: line.clone(),
-                });
+                    label: row.label.clone(),
+                    stored,
+                };
+                let line = done.greeting(&done.model);
+                self.done = Some(done);
                 return Step::Said(line);
             }
             Ok(Some(Saved::ChooseModel(models))) => {
@@ -356,13 +384,16 @@ impl Setup {
         Step::Stay
     }
 
+    fn can_save_anyway(&self) -> bool {
+        self.problem.is_some() && matches!(self.view, View::Connect(_) | View::Models(_))
+    }
+
     fn editable(&self) -> bool {
         self.row()
             .is_some_and(|row| row.takes_key || row.address.is_some())
     }
 
     fn connect_key(&mut self, key: KeyEvent) -> Step {
-        let control = key.modifiers.contains(KeyModifiers::CONTROL);
         let (asked, both, ready) = self.row().map_or((false, false, false), |row| {
             let address = row.address.is_some();
             (
@@ -380,21 +411,19 @@ impl Setup {
                 self.view = View::List;
                 return Step::Stay;
             }
-            KeyCode::Char('s') if control && self.problem.is_some() && asked => {
-                self.save(true);
-                return Step::Stay;
-            }
             KeyCode::Tab | KeyCode::BackTab | KeyCode::Up | KeyCode::Down if both => {
                 form.on_address = !form.on_address;
                 return Step::Stay;
             }
-            KeyCode::Enter if !asked => {
+            KeyCode::Enter if !asked && self.problem.is_none() => {
                 // Nothing to enter: whether it works by now.
                 self.view = View::List;
                 self.work = Some(Work::List(self.host.list()));
                 return Step::Stay;
             }
-            KeyCode::Enter if ready || form.on_address || both || !form.key.is_empty() => {
+            KeyCode::Enter
+                if !asked || ready || form.on_address || both || !form.key.is_empty() =>
+            {
                 self.save(false);
                 return Step::Stay;
             }
@@ -418,6 +447,7 @@ impl Setup {
         let last = models.shown().len().saturating_sub(1);
         match key.code {
             KeyCode::Esc => {
+                self.problem = None;
                 let form = std::mem::take(&mut models.form);
                 self.view = View::Connect(form);
             }
@@ -609,7 +639,7 @@ impl Overlay for Setup {
         }
         let label = self.row().map(|row| row.label.clone()).unwrap_or_default();
         let busy = matches!(self.work, Some(Work::Save(..) | Work::Prepare { .. }));
-        let hints = match &self.view {
+        let mut hints = match &self.view {
             _ if busy => vec![("Esc", "cancel")],
             View::List | View::SignIn(_) => {
                 let mut hints = vec![("↑↓", "choose"), ("Enter", "use")];
@@ -646,13 +676,20 @@ impl Overlay for Setup {
                 {
                     hints.push(("Tab", "next field"));
                 }
-                if self.problem.is_some() {
-                    hints.push(("Ctrl-S", "save anyway"));
-                }
                 hints.push(("Esc", "back"));
                 hints
             }
         };
+        if self.pinned
+            && !busy
+            && !matches!(self.view, View::Models(_))
+            && let Some(last) = hints.last_mut()
+        {
+            *last = ("Esc", "quit");
+        }
+        if self.can_save_anyway() {
+            hints.insert(1, ("Ctrl-S", "save anyway"));
+        }
         let (title, subtitle) = match &self.view {
             View::List | View::SignIn(_) => ("Set up a provider".to_string(), ""),
             View::Connect(_) => (label, "Set up a provider"),
@@ -737,6 +774,13 @@ impl Overlay for Setup {
             }
             return Step::Stay;
         }
+        if self.pinned && key.code == KeyCode::Esc && !matches!(self.view, View::Models(_)) {
+            return Step::Close;
+        }
+        if control && key.code == KeyCode::Char('s') && self.can_save_anyway() {
+            self.save(true);
+            return Step::Stay;
+        }
         match &self.view {
             View::List => self.list_key(key),
             View::Connect(_) => self.connect_key(key),
@@ -763,10 +807,10 @@ impl Overlay for Setup {
     }
 
     fn paste(&mut self, text: &str) {
-        let busy = self.work.is_some();
+        let editable = self.work.is_none() && self.editable();
         match &mut self.view {
             View::SignIn(sign_in) => sign_in.paste(text),
-            View::Connect(form) if !busy => {
+            View::Connect(form) if editable => {
                 let field = if form.on_address {
                     &mut form.address
                 } else {
@@ -794,11 +838,7 @@ impl Overlay for Setup {
     fn changed(&mut self) -> BoxFuture<'_, Step> {
         Box::pin(async move {
             if let View::SignIn(sign_in) = &mut self.view {
-                let step = sign_in.changed().await;
-                if sign_in.finished() {
-                    return self.signed_in(Step::Said(String::new()));
-                }
-                return self.signed_in(step);
+                return sign_in.changed().await;
             }
             match &mut self.work {
                 None => std::future::pending().await,

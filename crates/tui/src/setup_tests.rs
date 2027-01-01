@@ -14,6 +14,7 @@ struct Host {
     answers: Mutex<VecDeque<Saved>>,
     saves: Mutex<Vec<pb::SaveProviderSetupRequest>>,
     preparations: Mutex<Vec<bool>>,
+    pending: Mutex<Option<tokio::sync::oneshot::Sender<()>>>,
 }
 
 impl link::Setup for Host {
@@ -52,8 +53,10 @@ impl link::Setup for Host {
     ) -> BoxFuture<'static, Result<pb::SaveProviderSetupResponse>> {
         self.saves.lock().unwrap().push(request);
         let answer = self.answers.lock().unwrap().pop_front();
+        let pending = self.pending.lock().unwrap().take();
         Box::pin(async move {
             let Some(answer) = answer else {
+                let _guard = pending;
                 return std::future::pending().await;
             };
             Ok(pb::SaveProviderSetupResponse {
@@ -132,8 +135,14 @@ async fn open(host: &Arc<Host>, start: Option<&str>) -> Setup {
     let providers = Arc::new(LocalProviders(bruh_core::provider::Providers::new()));
     let start = start.map(ProviderId::default_instance);
     let mut setup = Setup::open(host.clone(), providers, start);
-    assert_eq!(setup.changed().await, Step::Stay);
+    assert_eq!(advance(&mut setup).await, Step::Stay);
     setup
+}
+
+async fn advance(setup: &mut Setup) -> Step {
+    tokio::time::timeout(Duration::from_secs(3), setup.changed())
+        .await
+        .expect("expected setup to advance")
 }
 
 fn drawn(setup: &mut Setup, width: u16, height: u16) -> String {
@@ -208,8 +217,15 @@ async fn one_screen_groups_providers_and_one_enter_takes_what_was_found() {
     let mut setup = setup.selecting(inbox.clone());
     press(&mut setup, KeyCode::Enter);
     let line = "Gemini API · gemini-flash · Ctrl-P changes the model";
-    assert_eq!(setup.changed().await, Step::Said(line.into()));
-    assert_eq!(inbox.inbox.lock().unwrap().actions.len(), 1);
+    assert_eq!(advance(&mut setup).await, Step::Said(line.into()));
+    assert_eq!(
+        inbox.inbox.lock().unwrap().actions[0].action.as_option(),
+        Some(&select_action(
+            &ProviderId::default_instance("gemini"),
+            "gemini-flash".into(),
+            None
+        ))
+    );
     let done = setup.done().unwrap();
     assert_eq!(done.provider, ProviderId::default_instance("gemini"));
     assert!(done.selected);
@@ -235,7 +251,7 @@ async fn a_key_is_masked_kept_after_a_refusal_and_can_be_saved_anyway() {
     setup.paste(&format!("{KEY}\n"));
     press(&mut setup, KeyCode::Enter);
     assert!(drawn(&mut setup, 80, 24).contains("Checking DeepSeek API"));
-    assert_eq!(setup.changed().await, Step::Stay);
+    assert_eq!(advance(&mut setup).await, Step::Stay);
     for (width, height) in [(80, 24), (40, 16)] {
         let shown = drawn(&mut setup, width, height);
         assert!(shown.contains("✗ 401: this key"), "{shown}");
@@ -245,7 +261,7 @@ async fn a_key_is_masked_kept_after_a_refusal_and_can_be_saved_anyway() {
     }
     assert!(drawn(&mut setup, 80, 24).contains("Ctrl-S save anyway"));
     control(&mut setup, 's');
-    let Step::Said(line) = setup.changed().await else {
+    let Step::Said(line) = advance(&mut setup).await else {
         panic!("not saved");
     };
     assert!(line.contains("key in ~/.bruh/credentials.json"), "{line}");
@@ -264,7 +280,7 @@ async fn a_server_gets_an_address_and_only_its_own_key() {
         models: vec!["llama".into(), "qwen-small".into(), "qwen-big".into()],
         ..Default::default()
     }));
-    let host = host(vec![choice, saved("qwen-big")]);
+    let host = host(vec![choice, problem("network down"), saved("qwen-big")]);
     let mut setup = open(&host, Some("server")).await;
     let shown = drawn(&mut setup, 80, 24);
     assert!(shown.contains("http://127.0.0.1:11434/v1"), "{shown}");
@@ -272,7 +288,7 @@ async fn a_server_gets_an_address_and_only_its_own_key() {
     control(&mut setup, 'u');
     setup.paste("https://new.example/v1");
     press(&mut setup, KeyCode::Enter);
-    assert_eq!(setup.changed().await, Step::Stay);
+    assert_eq!(advance(&mut setup).await, Step::Stay);
     for c in "qwen".chars() {
         press(&mut setup, KeyCode::Char(c));
     }
@@ -283,8 +299,13 @@ async fn a_server_gets_an_address_and_only_its_own_key() {
         "{shown}"
     );
     press(&mut setup, KeyCode::Enter);
-    assert!(matches!(setup.changed().await, Step::Said(_)));
+    assert_eq!(advance(&mut setup).await, Step::Stay);
+    assert!(drawn(&mut setup, 80, 24).contains("Ctrl-S save anyway"));
+    control(&mut setup, 's');
+    assert!(matches!(advance(&mut setup).await, Step::Said(_)));
     let saves = host.saves.lock().unwrap();
+    assert_eq!(saves[2].model, "qwen-big");
+    assert!(saves[2].unchecked);
     for save in saves.iter() {
         assert_eq!(save.address.as_deref(), Some("https://new.example/v1"));
         assert_eq!(save.key.as_deref(), Some(""), "no key, said out loud");
@@ -306,32 +327,155 @@ async fn requirements_need_confirmation_then_retry_and_continue_automatically() 
         .unwrap()
         .requirements = true;
     let mut setup = open(&host, Some("plugin")).await;
-    assert_eq!(setup.changed().await, Step::Stay);
+    assert_eq!(advance(&mut setup).await, Step::Stay);
     assert!(drawn(&mut setup, 80, 24).contains("Download from npm"));
     assert_eq!(*host.preparations.lock().unwrap(), [false]);
     assert!(setup.asks());
     press(&mut setup, KeyCode::Enter);
-    assert_eq!(setup.changed().await, Step::Stay);
+    assert_eq!(advance(&mut setup).await, Step::Stay);
     assert!(drawn(&mut setup, 40, 16).contains("Download failed"));
     assert!(setup.asks());
     press(&mut setup, KeyCode::Enter);
-    assert_eq!(setup.changed().await, Step::Stay);
-    assert!(matches!(setup.changed().await, Step::Said(_)));
+    assert_eq!(advance(&mut setup).await, Step::Stay);
+    assert!(matches!(advance(&mut setup).await, Step::Said(_)));
     assert_eq!(*host.preparations.lock().unwrap(), [false, true, true]);
+}
+
+#[tokio::test]
+async fn a_selection_cannot_land_in_a_different_session() {
+    let host = host(vec![saved("m")]);
+    let inbox = Arc::new(fake::Queue::new());
+    let mut setup = open(&host, None).await.selecting(inbox.clone());
+    press(&mut setup, KeyCode::Enter);
+    inbox.inbox.lock().unwrap().generation += 1;
+    assert_eq!(advance(&mut setup).await, Step::Said(CHANGED.into()));
+    assert!(inbox.inbox.lock().unwrap().actions.is_empty());
+}
+
+#[tokio::test]
+async fn a_new_server_key_always_names_the_address_shown() {
+    let mut host = host(vec![saved("m")]);
+    Arc::get_mut(&mut host).unwrap().offer.providers[4].ready = true;
+    let mut setup = open(&host, None).await;
+    press(&mut setup, KeyCode::End);
+    press(&mut setup, KeyCode::Up);
+    press(&mut setup, KeyCode::Char('e'));
+    press(&mut setup, KeyCode::Tab);
+    setup.paste(KEY);
+    let shown = drawn(&mut setup, 80, 24);
+    assert!(!shown.contains(KEY) && shown.contains(&"•".repeat(KEY.len())));
+    press(&mut setup, KeyCode::Enter);
+    assert!(matches!(advance(&mut setup).await, Step::Said(_)));
+    let saves = host.saves.lock().unwrap();
+    assert_eq!(saves[0].key.as_deref(), Some(KEY));
+    assert_eq!(
+        saves[0].address.as_deref(),
+        Some("http://127.0.0.1:11434/v1")
+    );
+}
+
+#[tokio::test]
+async fn a_ready_provider_without_fields_can_retry_and_save_anyway() {
+    let mut host = host(vec![problem("offline"), problem("offline"), saved("m")]);
+    Arc::get_mut(&mut host).unwrap().offer.providers[0].takes_key = false;
+    let mut setup = open(&host, None).await;
+    for _ in 0..2 {
+        press(&mut setup, KeyCode::Enter);
+        assert_eq!(advance(&mut setup).await, Step::Stay);
+        assert!(drawn(&mut setup, 80, 24).contains("Ctrl-S save anyway"));
+    }
+    control(&mut setup, 's');
+    assert!(matches!(advance(&mut setup).await, Step::Said(_)));
+    let saves = host.saves.lock().unwrap();
+    assert_eq!(saves.len(), 3);
+    assert!(!saves[1].unchecked && saves[2].unchecked);
+}
+
+#[tokio::test]
+async fn sign_in_saves_only_after_success_and_dismissal() {
+    use crate::tests::provider_dispatch::LoginOnly;
+    for outcome in [None, Some(false), Some(true)] {
+        let (complete, completion) = tokio::sync::oneshot::channel();
+        let login = Arc::new(LoginOnly {
+            url: Some("https://login.invalid/authorize"),
+            submitted: Mutex::default(),
+            completion: Mutex::new(Some(completion)),
+        });
+        let mut host = host(vec![saved("m")]);
+        let provider = ProviderId::new("dispatch", "work");
+        let id = pb::ProviderIdentity {
+            name: "work".into(),
+            ..identity("dispatch")
+        };
+        Arc::get_mut(&mut host).unwrap().offer.providers = vec![pb::SetupProvider {
+            id: id.clone().into(),
+            interactive_login: true,
+            ..row("dispatch", "Dispatch", "Other", "")
+        }];
+        let mut setup = Setup::open(host.clone(), login.clone(), Some(provider));
+        assert_eq!(advance(&mut setup).await, Step::Stay);
+        assert_eq!(advance(&mut setup).await, Step::Stay);
+        setup.paste(KEY);
+        let shown = drawn(&mut setup, 80, 24);
+        assert!(
+            shown.contains("login.invalid")
+                && shown.contains(&"•".repeat(KEY.len()))
+                && !shown.contains(KEY),
+            "{shown}"
+        );
+        if let Some(success) = outcome {
+            press(&mut setup, KeyCode::Enter);
+            assert!(futures_util::poll!(setup.changed()).is_pending());
+            assert_eq!(login.submitted.lock().unwrap().as_slice(), [KEY]);
+            if success {
+                complete.send(()).unwrap();
+            } else {
+                drop(complete);
+            }
+            assert_eq!(advance(&mut setup).await, Step::Stay);
+            let status = if success {
+                "Sign-in complete"
+            } else {
+                "Sign-in failed"
+            };
+            assert!(drawn(&mut setup, 80, 24).contains(status));
+        }
+        assert!(host.saves.lock().unwrap().is_empty());
+        press(&mut setup, KeyCode::Esc);
+        if outcome == Some(true) {
+            assert!(matches!(advance(&mut setup).await, Step::Said(_)));
+            let saves = host.saves.lock().unwrap();
+            assert_eq!(saves.len(), 1);
+            assert_eq!(saves[0].provider.as_option(), Some(&id));
+            assert!(saves[0].key.is_none());
+        } else {
+            assert!(host.saves.lock().unwrap().is_empty());
+            assert!(setup.work.is_none());
+        }
+    }
 }
 
 #[tokio::test]
 async fn leaving_drops_the_call_and_saves_nothing() {
     let host = host(Vec::new());
+    let (guard, dropped) = tokio::sync::oneshot::channel();
+    *host.pending.lock().unwrap() = Some(guard);
     let mut setup = open(&host, Some("anthropic")).await;
     setup.paste(KEY);
     press(&mut setup, KeyCode::Enter);
+    assert!(futures_util::poll!(setup.changed()).is_pending());
     // What is typed while it checks is no change to what is checked.
     press(&mut setup, KeyCode::Char('x'));
     assert_eq!(press(&mut setup, KeyCode::Esc), Step::Stay);
     let shown = drawn(&mut setup, 80, 24);
+    assert!(
+        tokio::time::timeout(Duration::from_secs(1), dropped)
+            .await
+            .unwrap()
+            .is_err()
+    );
     assert!(!shown.contains("Checking"), "{shown}");
-    assert!(shown.contains(&"•".repeat(KEY.len())), "{shown}");
+    assert_eq!(shown.matches('•').count(), KEY.len());
     assert_eq!(press(&mut setup, KeyCode::Esc), Step::Stay);
     assert!(drawn(&mut setup, 80, 24).contains("› Anthropic API"));
     assert_eq!(press(&mut setup, KeyCode::Esc), Step::Close);

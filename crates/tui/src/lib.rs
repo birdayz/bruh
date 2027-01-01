@@ -2405,7 +2405,11 @@ impl Ui {
         self.finish_turn_work(label)?;
         self.cost = ended.cost.as_option().cloned().unwrap_or_default();
         self.status.set_cost(&self.cost);
+        let after_setup = self.opts.greeting.take().is_some();
         if failed && !interrupted {
+            if after_setup {
+                self.emit_bruh(vec![view::error(setup::RETRY_HINT)]);
+            }
             self.sign_in_due = true;
         }
         Ok(())
@@ -3649,6 +3653,7 @@ impl Ui {
                         }
                     }
                     Step::Said(line) => {
+                        self.opts.greeting = Some(line.clone());
                         self.message = Some(line);
                         break;
                     }
@@ -6066,7 +6071,7 @@ mod tests {
     pub(crate) use local_providers::LocalProviders;
     mod local_sessions;
     pub(crate) use local_sessions::LocalSessions;
-    mod provider_dispatch;
+    pub(crate) mod provider_dispatch;
     mod restored_history;
     mod terminal_loss;
     mod terminal_rules;
