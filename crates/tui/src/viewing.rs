@@ -28,6 +28,60 @@ pub(crate) struct Viewing {
     pub pending: frame::Pending,
 }
 
+/// The line a viewed conversation opens with: who, on what, where.
+pub fn view_heading(
+    entry: &pb::AgentStatus,
+    palette: &view::AgentPalette,
+    home: Option<&std::path::Path>,
+) -> Line<'static> {
+    Line::from(vec![
+        Span::styled("agent    ", view::dim()),
+        Span::styled(entry.name.clone(), palette.style(&entry.name)),
+        Span::styled(
+            format!(
+                " · {}/{} · {} · created by {}",
+                crate::agents::provider(entry.provider.as_option()),
+                entry.model,
+                view::pwd(std::path::Path::new(&entry.cwd), home),
+                entry.parent
+            ),
+            view::dim(),
+        ),
+    ])
+}
+
+/// The message destination stays visible above the draft while viewing a child.
+pub fn view_banner(
+    name: &str,
+    entry: Option<&pb::AgentStatus>,
+    palette: &view::AgentPalette,
+    places: &crate::kit::Places,
+    root: &str,
+    width: usize,
+) -> Line<'static> {
+    let mut spans = vec![
+        Span::styled("⇄ viewing ", view::dim()),
+        Span::styled(name.to_string(), palette.style(name)),
+    ];
+    if let Some(computer) = entry.and_then(|entry| entry.execution.as_option()) {
+        spans.push(Span::styled(
+            format!(" {}", crate::computers::badge(computer)),
+            crate::computers::style(computer),
+        ));
+    }
+    if let Some(entry) = entry {
+        spans.push(Span::styled(" (", view::dim()));
+        spans.extend(crate::agents::banner_spans(entry, places));
+        spans.push(Span::styled(")", view::dim()));
+    }
+    spans.extend([
+        Span::styled(" · you are typing to it · ", view::dim()),
+        Span::styled(crate::agents::ROOT, palette.style(crate::agents::ROOT)),
+        Span::styled(format!(" {root} · Esc returns"), view::dim()),
+    ]);
+    view::clip_line(Line::from(spans), width)
+}
+
 impl Ui {
     /// Show `name`'s conversation instead of the root's.
     pub(crate) fn view_agent(&mut self, name: &str) {
@@ -133,23 +187,7 @@ impl Ui {
     /// The line a viewed conversation opens with: who, on what, where.
     fn view_heading(&mut self, entry: &bruh_proto::pb::AgentStatus) {
         let palette = self.palette.borrow().agents.clone();
-        let line = Line::from(vec![
-            Span::styled("agent    ", view::dim()),
-            Span::styled(entry.name.clone(), palette.style(&entry.name)),
-            Span::styled(
-                format!(
-                    " · {}/{} · {} · created by {}",
-                    crate::agents::provider(entry.provider.as_option()),
-                    entry.model,
-                    view::pwd(
-                        std::path::Path::new(&entry.cwd),
-                        self.places.home.as_deref()
-                    ),
-                    entry.parent
-                ),
-                view::dim(),
-            ),
-        ]);
+        let line = view_heading(entry, &palette, self.places.home.as_deref());
         self.with_view(|ui| ui.emit(vec![line]));
     }
 
@@ -208,27 +246,14 @@ impl Ui {
             pb::Phase::Idle => "idle",
             _ => "working",
         };
-        let mut spans = vec![
-            Span::styled("⇄ viewing ", view::dim()),
-            Span::styled(viewing.name.clone(), palette.style(&viewing.name)),
-        ];
-        if let Some(computer) = self.attached_computer(&viewing.name) {
-            spans.push(Span::styled(
-                format!(" {}", crate::computers::badge(&computer)),
-                crate::computers::style(&computer),
-            ));
-        }
-        if let Some(entry) = entry {
-            spans.push(Span::styled(" (", view::dim()));
-            spans.extend(crate::agents::banner_spans(&entry, &self.places));
-            spans.push(Span::styled(")", view::dim()));
-        }
-        spans.extend([
-            Span::styled(" · you are typing to it · ", view::dim()),
-            Span::styled(crate::agents::ROOT, palette.style(crate::agents::ROOT)),
-            Span::styled(format!(" {root} · Esc returns"), view::dim()),
-        ]);
-        Some(view::clip_line(Line::from(spans), width))
+        Some(view_banner(
+            &viewing.name,
+            entry.as_ref(),
+            &palette,
+            &self.places,
+            root,
+            width,
+        ))
     }
 
     /// The rows not yet in scrollback for whatever is on screen.

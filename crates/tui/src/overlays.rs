@@ -1024,13 +1024,18 @@ pub struct Agents {
 }
 
 impl Agents {
-    pub fn open(control: Arc<dyn link::AgentTable>, root: pb::AgentStatus, places: Places) -> Self {
+    pub fn open(
+        control: Arc<dyn link::AgentTable>,
+        root: pb::AgentStatus,
+        places: Places,
+        shown: &str,
+    ) -> Self {
         let listed: Vec<_> = std::iter::once(root.clone())
             .chain(control.entries())
             .collect();
         Agents {
             changed: control.subscribe(),
-            panel: agents::Panel::at(&listed, agents::ROOT),
+            panel: agents::Panel::at(&listed, shown),
             control,
             places,
             root,

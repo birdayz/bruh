@@ -406,7 +406,7 @@ impl App {
             buf.set_string(
                 text_x,
                 area.y + 1,
-                "Message bruh",
+                format!("Message {}", self.viewed().unwrap_or("bruh")),
                 Style::default().fg(theme::DIM),
             );
         }
@@ -442,6 +442,22 @@ impl App {
     fn beside_rows(&self, width: usize, room: usize) -> Vec<Line<'static>> {
         use bruh_tui::kit;
         let beside = &self.beside;
+        if let Some(name) = self.viewed() {
+            let entry = beside.agents.iter().find(|agent| agent.name == name);
+            let root = if self.running_turn.is_some() {
+                "working"
+            } else {
+                "idle"
+            };
+            return vec![kit::view_banner(
+                name,
+                entry,
+                &self.look.palette.agents,
+                &self.look.places,
+                root,
+                width,
+            )];
+        }
         let mut rows = kit::agent_rows(&beside.agents, self.frame, &self.look.places, width, room);
         let room = room - rows.len();
         let pending = beside.inbox.pending.clone();
@@ -514,7 +530,7 @@ impl App {
                 bruh_tui::clip_columns(&line, area.width as usize),
                 Style::default().fg(theme::WARN),
             ));
-        } else if self.running_turn.is_some() {
+        } else if self.viewed().is_none() && self.running_turn.is_some() {
             // A pulse moving through blocks, as OpenCode's working indicator.
             let head = (self.frame % 14) as f32;
             let head = if head > 7.0 { 14.0 - head } else { head };

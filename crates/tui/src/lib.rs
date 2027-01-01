@@ -85,6 +85,7 @@ pub mod kit {
         agent_parts, browser_activity_lines, md_lines_with_palette, phase, plugin_label, pwd,
         step_usage, stop_evaluated, tool_exchange_lines, turn_footer,
     };
+    pub use crate::viewing::{view_banner, view_heading};
 
     /// A terminal task update, with the same result fallback as inline.
     pub fn task_completion(update: &pb::TaskUpdate) -> Option<(String, Option<pb::ToolResult>)> {

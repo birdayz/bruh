@@ -199,6 +199,39 @@ fn fullscreen_shows_an_agent_at_work() {
 }
 
 #[test]
+fn fullscreen_sends_to_the_child_selected_in_ctrl_t() {
+    let spawn = json!({ "source": "agents.spawn({name:'helper'});" });
+    let script = json!({ "steps": [
+        { "calls": [{ "id": "c1", "name": "script", "args": spawn.to_string() }] },
+        { "text": "Root parked." },
+        { "agent": "helper", "text": "Child only answer." }
+    ] });
+    let mut pty = Session::new(&script.to_string())
+        .size(120, 30)
+        .start_fullscreen();
+    pty.type_text("delegate");
+    pty.send(key::ENTER);
+    pty.until_volatile_within(WAIT, |vt| vt.screen().contains("Root parked."));
+    pty.send(b"\x14");
+    pty.until_volatile_within(WAIT, |vt| vt.screen().contains("Enter view"));
+    pty.send(key::DOWN);
+    pty.send(key::ENTER);
+    pty.until_volatile_within(WAIT, |vt| vt.screen().contains("⇄ viewing helper"));
+    pty.type_text("private question");
+    pty.send(key::ENTER);
+    pty.until_volatile_within(WAIT, |vt| vt.screen().contains("Child only answer."));
+    pty.type_text(":root");
+    pty.send(key::ENTER);
+    pty.until_volatile_within(WAIT, |vt| vt.screen().contains("Root parked."));
+    assert!(!pty.vt.screen().contains("private question"));
+    pty.type_text(":agent helper");
+    pty.send(key::ENTER);
+    pty.until_volatile_within(WAIT, |vt| {
+        vt.screen().contains("private question") && vt.screen().contains("Child only answer.")
+    });
+}
+
+#[test]
 fn fullscreen_runs_a_plugins_command() {
     let mut pty = Session::new(&says("ok")).start_fullscreen();
     pty.type_text(":goal");

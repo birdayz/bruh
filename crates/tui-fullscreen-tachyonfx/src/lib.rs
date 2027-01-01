@@ -374,6 +374,7 @@ impl Handles {
                     agents,
                     app.root_status(),
                     app.look.places.clone(),
+                    app.viewed().unwrap_or("root"),
                 )),
                 None => return app.message = Some("agents are unavailable in this session".into()),
             },
@@ -432,6 +433,7 @@ impl Handles {
         use link::ActionKind;
         let queue = |kind| self.inbox.push_action(link::action(kind));
         match command {
+            Command::View(name) => app.view_agent(self.agents.as_ref(), &name),
             Command::Compact => {
                 queue(ActionKind::Compact(true));
                 app.message = Some("compacting…".into());
@@ -760,8 +762,16 @@ async fn run(
             Some(state) = next_connection(&mut connection_watch) => {
                 // Also wakes a quit that was waiting for a turn end.
                 app.connection_changed(state);
+                if app.connection.is_connected() && let Some(agents) = &handles.agents {
+                    app.refresh_view(agents);
+                }
             }
-            Some(()) = next_change(&mut agents_watch) => app.dirty = true,
+            Some(()) = next_change(&mut agents_watch) => {
+                if !offline() && let Some(agents) = &handles.agents {
+                    app.refresh_view(agents);
+                }
+                app.dirty = true;
+            }
             Some(()) = next_change(&mut plugins_watch) => app.dirty = true,
             Ok(()) = tasks_watch.changed() => app.dirty = true,
             // The next turn of the loop asks.
@@ -859,6 +869,9 @@ async fn run(
                 app.composer.paste(&text);
                 app.message = Some("switching sessions…".into());
             }
+            Action::Submit(text) if app.viewed().is_some() => {
+                app.tell_viewed(handles.agents.as_ref(), &text);
+            }
             Action::Submit(text) => {
                 if let Err(error) = inbox.push_user(text.clone()) {
                     app.composer.paste(&text);
@@ -898,7 +911,8 @@ async fn run(
                 }
                 browser_graphics.negotiate(&mut keys.reader).await;
                 let mut departure = BrowserDeparture::Back;
-                let result = browser_graphics.show(view.as_ref(), "root", app.mouse, async || {
+                let shown = app.viewed().unwrap_or("root").to_owned();
+                let result = browser_graphics.show(view.as_ref(), &shown, app.mouse, async || {
                     inbox.frame_boundary();
                     let wake = tokio::select! {
                         biased;
@@ -1046,6 +1060,7 @@ async fn run(
         }
     }
 
+    app.view_root();
     drop(pending_fork);
     let name_saves = std::mem::replace(&mut app.name_saves, names::Saves::new(None));
     let (name_errors, selection_errors) =

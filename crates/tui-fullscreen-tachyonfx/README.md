@@ -107,7 +107,7 @@ moves through a panel's rows.
 | Ctrl-K | skills |
 | Ctrl-M, `:mcp` | MCP servers |
 | Ctrl-B | background tasks |
-| Ctrl-T | agents |
+| Ctrl-T | agents; Enter opens the selected conversation |
 | Ctrl-R | tool outputs |
 | Ctrl-W in an empty composer, `:diagnostics` | diagnostics: notices, retries and errors in full, counted on the status bar |
 | F1, `?` in an empty composer | keys |
@@ -117,6 +117,12 @@ moves through a panel's rows.
 `:secrets`, `:q`) and the plugins' (`:goal`), whose answer goes into the
 transcript; Tab completes and the composer's last row lists what fits.
 
+Enter in the agents panel or `:agent NAME` shows that agent’s conversation.
+The row above the composer names the recipient and its remote computer, if
+any. Enter sends to that agent. Esc or `:root` returns to the root without
+stopping its turn. If the agent disappears, press Enter again to confirm
+sending a remaining draft to the root.
+
 Ctrl-P signs in to a provider that wants a login, and a turn that fails for
 want of one offers it. The sign-in stays until Esc; a click outside does not
 close it.
@@ -125,7 +131,7 @@ A secret approval or vault unlock an agent waits for opens its prompt by
 itself, once no other panel is open. It stays until it is answered; the draft
 is kept.
 
-Ctrl-F or `:fork` saves a new conversation with the current history and
+At the root, Ctrl-F or `:fork` saves a new conversation with its history and
 opens it. The original conversation can keep running. When you return
 to it with Ctrl-S, its unsent draft is restored.
 
@@ -147,7 +153,7 @@ Every row earns its place: the transcript, one blank row, the composer card
 (a padding row, the text, and a last row that only says something while
 dictating: the clock and its keys; while the daemon is not reached: the wait
 for the next attempt; while a turn runs: a pulse, its time, the running tool,
-Esc interrupt; or while typing a `:` command: what fits), and the status bar.
+Esc interrupt at the root; or while typing a `:` command: what fits), and the status bar.
 Above the composer, as inline: a row for each of up to three agents at work,
 then up to three messages and settings that wait for the running turn. The
 status bar names every agent with its state, or counts them, and counts
@@ -178,7 +184,7 @@ Dropping it restores the terminal even if startup fails.
 | Shift + drag | the terminal's own selection |
 | Alt-M | mouse reporting off (native selection and scrolling; ↑/↓ scroll instead of recalling) and on |
 | Ctrl-L, `:redraw` | paint the whole screen again |
-| Esc | clear the selection, stop the turn |
+| Esc | clear the selection, return from a child, or stop the root turn |
 | Ctrl-C / Ctrl-D | clear the composer or quit / quit when it is empty |
 
 On exit the transcript's last 2,000 rows are written to the normal screen
@@ -186,7 +192,7 @@ On exit the transcript's last 2,000 rows are written to the normal screen
 
 ## Not here
 
-Viewing another agent's conversation, `--think` expansion, status palette
+`--think` expansion, status palette
 customization,
 `:delivery`, `:scripts`, images, the script call log past what a result itemized
 (`ListExecutionCalls`).

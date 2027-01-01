@@ -219,7 +219,10 @@ struct Clicks {
     count: u8,
 }
 
+mod viewing;
+
 pub struct App {
+    viewing: Option<viewing::Viewing>,
     pub blocks: Vec<Block>,
     next_id: u64,
     /// Tool calls' blocks, by call id.
@@ -404,6 +407,7 @@ impl App {
             markdown: seed.palette.markdown.clone(),
         };
         let mut app = App {
+            viewing: None,
             blocks: Vec::new(),
             next_id: 0,
             tools: HashMap::new(),
@@ -511,11 +515,26 @@ impl App {
         items: &[pb::Entry],
         first_turn: usize,
         live_tail: bool,
+        speaker: Option<&pb::AgentStatus>,
     ) -> (Vec<Block>, HashMap<String, usize>, usize) {
         let mut out: Vec<Block> = Vec::new();
         let mut tools: HashMap<String, usize> = HashMap::new();
         let mut turn = first_turn;
         let mut tail_start = 0;
+        if let Some(agent) = speaker {
+            let heading = kit::view_heading(
+                agent,
+                &self.look.palette.agents,
+                self.look.places.home.as_deref(),
+            );
+            out.push(Block::new(
+                self.id(),
+                Kind::Note {
+                    rows: vec![heading],
+                    gap: false,
+                },
+            ));
+        }
         for entry in items {
             if entry.failed_attempt == Some(true) {
                 continue;
@@ -524,6 +543,16 @@ impl App {
                 Some(link_kind::Message(m)) if is_assistant(m) => {
                     if m.text.trim().is_empty() {
                         continue;
+                    }
+                    if let Some(agent) = speaker {
+                        let style = self.look.palette.agents.style(&agent.name);
+                        out.push(Block::new(
+                            self.id(),
+                            Kind::Note {
+                                rows: vec![Line::styled(agent.name.clone(), style)],
+                                gap: true,
+                            },
+                        ));
                     }
                     Kind::Assistant {
                         text: m.text.clone(),
@@ -594,10 +623,10 @@ impl App {
         let shown = items.iter().filter(|e| is_human(e)).count();
         self.window_turn = human_turns.saturating_sub(shown);
         let (blocks, tools, turn) =
-            self.build(items, self.window_turn, self.running_turn.is_some());
+            self.build(items, self.window_turn, self.running_turn.is_some(), None);
         self.map = FrameMap::default();
         self.focus = Focus::Composer;
-        self.blocks = blocks;
+        *self.root_blocks() = blocks;
         self.tools = tools;
         self.turn = turn;
         self.streaming = None;
@@ -612,7 +641,7 @@ impl App {
     pub fn prepend(&mut self, items: &[pb::Entry]) {
         let human = items.iter().filter(|e| is_human(e)).count();
         let first = self.window_turn.saturating_sub(human);
-        let (mut blocks, tools, _) = self.build(items, first, false);
+        let (mut blocks, tools, _) = self.build(items, first, false, None);
         self.window_turn = first;
         let shift = blocks.len();
         if shift == 0 {
@@ -629,6 +658,11 @@ impl App {
         };
         bump(&mut self.streaming);
         bump(&mut self.thinking);
+        blocks.append(self.root_blocks());
+        *self.root_blocks() = blocks;
+        if self.viewing.is_some() {
+            return;
+        }
         bump(&mut self.focused);
         bump(&mut self.hover);
         if let Scroll::At(b, r) = self.scroll {
@@ -639,21 +673,22 @@ impl App {
         self.selection = None;
         self.press = None;
         self.map = FrameMap::default();
-        blocks.append(&mut self.blocks);
-        self.blocks = blocks;
         self.dirty = true;
     }
 
     /// A replacement snapshot: after falling behind, a reconnect, a switch.
     pub fn recover(&mut self, recovery: &link::Recovery, path: Option<&Path>) {
         if let Some(previous) = &recovery.switch_from {
+            self.lost_view();
             self.previous_dir = None;
             self.sidebar.reset();
             let next = path
                 .and_then(|path| self.session_drafts.remove(path))
                 .unwrap_or_default();
             let left = std::mem::replace(&mut self.composer, next);
-            if recovery.switched_to.is_some() && !left.is_empty() {
+            // An active splice belongs to the same editor even before the
+            // first words arrive, including its recipient warning.
+            if self.dictation.is_some() || (recovery.switched_to.is_some() && !left.is_empty()) {
                 // A host-run switch carries the editor along. A draft already
                 // kept for the target waits until the next time it is opened.
                 let kept = std::mem::replace(&mut self.composer, left);
@@ -733,8 +768,8 @@ impl App {
 
     fn push(&mut self, kind: Kind) -> usize {
         let id = self.id();
-        self.blocks.push(Block::new(id, kind));
-        if self.live {
+        self.root_blocks().push(Block::new(id, kind));
+        if self.live && self.viewing.is_none() {
             self.anims.push(Anim {
                 target: Target::Block {
                     id,
@@ -744,10 +779,10 @@ impl App {
                 effect: fx::fade_from_fg(theme::DIM, (260, Interpolation::QuadOut)),
             });
         }
-        if matches!(self.scroll, Scroll::At(..)) {
+        if self.viewing.is_none() && matches!(self.scroll, Scroll::At(..)) {
             self.unseen = true;
         }
-        self.blocks.len() - 1
+        self.root_blocks().len() - 1
     }
 
     pub fn news(&mut self, news: News, selected: impl FnOnce() -> pb::InboxSnapshot) {
@@ -807,7 +842,7 @@ impl App {
             }
             Change::NestedCall(call) => {
                 if let Some(&at) = self.tools.get(&call.id)
-                    && let Kind::Tool(tool) = &mut self.blocks[at].kind
+                    && let Kind::Tool(tool) = &mut self.root_blocks()[at].kind
                 {
                     let index = call.index as usize;
                     if index >= tool.nested.len() {
@@ -829,7 +864,7 @@ impl App {
                     } else {
                         nested.started = Instant::now();
                     }
-                    self.blocks[at].invalidate();
+                    self.root_blocks()[at].invalidate();
                 }
             }
             Change::TurnEnded(ended) => self.turn_ended(*ended),
@@ -1013,11 +1048,11 @@ impl App {
 
     fn pause_block(&mut self, at: usize) {
         if let Kind::Assistant { streaming, .. } | Kind::Reasoning { streaming, .. } =
-            &mut self.blocks[at].kind
+            &mut self.root_blocks()[at].kind
             && *streaming
         {
             *streaming = false;
-            self.blocks[at].invalidate();
+            self.root_blocks()[at].invalidate();
         }
     }
 
@@ -1050,12 +1085,12 @@ impl App {
                 at
             }
         };
-        if let Kind::Assistant { text: t, streaming } = &mut self.blocks[at].kind {
+        if let Kind::Assistant { text: t, streaming } = &mut self.root_blocks()[at].kind {
             t.push_str(text);
             *streaming = true;
         }
-        self.blocks[at].invalidate();
-        if matches!(self.scroll, Scroll::At(..)) {
+        self.root_blocks()[at].invalidate();
+        if self.viewing.is_none() && matches!(self.scroll, Scroll::At(..)) {
             self.unseen = true;
         }
     }
@@ -1075,12 +1110,12 @@ impl App {
         };
         if let Kind::Reasoning {
             text: t, streaming, ..
-        } = &mut self.blocks[at].kind
+        } = &mut self.root_blocks()[at].kind
         {
             t.push_str(text);
             *streaming = true;
         }
-        self.blocks[at].invalidate();
+        self.root_blocks()[at].invalidate();
     }
 
     fn entry(&mut self, entry: pb::Entry) {
@@ -1090,7 +1125,7 @@ impl App {
         match entry.kind {
             Some(link_kind::Message(m)) if is_assistant(&m) => {
                 if let Some(at) = self.streaming.take() {
-                    self.blocks[at].kind = if m.text.trim().is_empty() {
+                    self.root_blocks()[at].kind = if m.text.trim().is_empty() {
                         Kind::Note {
                             rows: Vec::new(),
                             gap: false,
@@ -1101,7 +1136,7 @@ impl App {
                             streaming: false,
                         }
                     };
-                    self.blocks[at].invalidate();
+                    self.root_blocks()[at].invalidate();
                 } else if !m.text.trim().is_empty() {
                     self.push(Kind::Assistant {
                         text: m.text,
@@ -1126,19 +1161,19 @@ impl App {
                     activity,
                 });
                 // What the human sent is where they look next.
-                if origin.is_none() {
+                if self.viewing.is_none() && origin.is_none() {
                     self.scroll = Scroll::Tail;
                     self.unseen = false;
                 }
             }
             Some(link_kind::Reasoning(r)) => {
                 if let Some(at) = self.thinking.take() {
-                    self.blocks[at].kind = Kind::Reasoning {
+                    self.root_blocks()[at].kind = Kind::Reasoning {
                         text: r.text,
                         streaming: false,
                         ms: r.thinking_ms,
                     };
-                    self.blocks[at].invalidate();
+                    self.root_blocks()[at].invalidate();
                 } else if !r.text.trim().is_empty() {
                     self.push(Kind::Reasoning {
                         text: r.text,
@@ -1150,11 +1185,11 @@ impl App {
             Some(link_kind::ToolCall(call)) => {
                 self.pause_stream();
                 if let Some(&at) = self.tools.get(&call.id) {
-                    if let Kind::Tool(tool) = &mut self.blocks[at].kind {
+                    if let Kind::Tool(tool) = &mut self.root_blocks()[at].kind {
                         tool.name = call.name.clone();
                         tool.args = call.args.clone();
                     }
-                    self.blocks[at].invalidate();
+                    self.root_blocks()[at].invalidate();
                 } else {
                     let at = self.push(Kind::Tool(Box::new(Tool::new(
                         call.name.clone(),
@@ -1177,10 +1212,10 @@ impl App {
     fn attach_result(&mut self, result: pb::ToolResult) {
         self.turn_tools += 1;
         if let Some(&at) = self.tools.get(&result.id)
-            && let Kind::Tool(tool) = &mut self.blocks[at].kind
+            && let Kind::Tool(tool) = &mut self.root_blocks()[at].kind
         {
             tool.result = Some(result);
-            self.blocks[at].invalidate();
+            self.root_blocks()[at].invalidate();
             return;
         }
         let mut tool = Tool::new("tool".into(), String::new());
@@ -1268,7 +1303,11 @@ impl App {
                     .collect(),
                 gap: true,
             });
-            self.follow_tail();
+            if self.viewing.is_none() {
+                self.follow_tail();
+            } else {
+                self.say(&format!("in :root · {text}"));
+            }
         }
         self.dirty = true;
     }
@@ -1361,14 +1400,14 @@ impl App {
         for entry in &ended.interrupted {
             if let Some(link_kind::ToolResult(result)) = &entry.kind
                 && let Some(&at) = self.tools.get(&result.id)
-                && let Kind::Tool(tool) = &mut self.blocks[at].kind
+                && let Kind::Tool(tool) = &mut self.root_blocks()[at].kind
             {
                 tool.result = Some((**result).clone());
-                self.blocks[at].invalidate();
+                self.root_blocks()[at].invalidate();
             }
         }
-        let recent = self.blocks.len().saturating_sub(64);
-        for block in &mut self.blocks[recent..] {
+        let recent = self.root_blocks().len().saturating_sub(64);
+        for block in &mut self.root_blocks()[recent..] {
             if let Kind::Tool(tool) = &mut block.kind
                 && tool.result.is_none()
                 && !tool.stopped
@@ -2062,9 +2101,7 @@ impl App {
             }
             Step::View(name) => {
                 self.close_overlay();
-                self.message = Some(format!(
-                    "viewing {name}'s conversation is not in the full-screen renderer yet"
-                ));
+                return Action::Command(Command::View(name));
             }
         }
         Action::None
@@ -2165,7 +2202,7 @@ impl App {
             KeyCode::Char('b') if ctrl => return Action::Open(Panel::Tasks),
             KeyCode::Char('t') if ctrl => return Action::Open(Panel::Agents),
             KeyCode::Char('r') if ctrl => return Action::Open(Panel::Outputs),
-            KeyCode::Char('f') if ctrl => return Action::Fork,
+            KeyCode::Char('f') if ctrl => return self.fork(),
             KeyCode::Char('n') if ctrl => return Action::Browser,
             KeyCode::F(1) => return Action::Open(Panel::Help),
             KeyCode::Char('?') if self.composer.is_empty() || self.focus == Focus::Transcript => {
@@ -2198,6 +2235,10 @@ impl App {
             }
             KeyCode::Esc => {
                 if self.selection.take().is_some() {
+                    return Action::None;
+                }
+                if self.viewing.is_some() {
+                    self.view_root();
                     return Action::None;
                 }
                 if self.running_turn.is_some() {
@@ -2251,7 +2292,7 @@ impl App {
             KeyCode::Char(' ') if ctrl => dictating.stop(),
             KeyCode::Esc => dictating.stop(),
             KeyCode::Enter => {
-                dictating.send = true;
+                dictating.send = !self.composer.confirm_root_send;
                 dictating.stop();
             }
             _ => {}
@@ -2268,9 +2309,12 @@ impl App {
         self.dirty = true;
         match news {
             Some(News::Speech(bruh_speech::Event::Text(text))) => {
+                // An empty interim update doesn't discard the draft.
+                let confirm = self.composer.confirm_root_send;
                 dictating
                     .splice
                     .show(&mut self.composer, &text.committed, &text.tentative);
+                self.composer.confirm_root_send = confirm;
                 Action::None
             }
             Some(News::Speech(bruh_speech::Event::Done(text))) => {
@@ -2289,12 +2333,14 @@ impl App {
                 }
             }
             Some(News::Speech(bruh_speech::Event::Failed(error)) | News::Recorder(error)) => {
-                self.dictation = None;
                 self.message = Some(format!("dictation: {error}"));
+                self.dictation = None;
+                self.composer.confirm_root_send &= !self.composer.is_empty();
                 Action::None
             }
             None => {
                 self.dictation = None;
+                self.composer.confirm_root_send &= !self.composer.is_empty();
                 Action::None
             }
         }
@@ -2316,6 +2362,10 @@ impl App {
                         Action::None
                     };
                 }
+                if std::mem::take(&mut self.composer.confirm_root_send) {
+                    self.say("recipient changed · Enter again to send to root");
+                    return Action::None;
+                }
                 self.composer.edit(Input::submit);
                 if kit::is_command(&text) {
                     if commands::is_plugins(&text, &self.beside.commands) {
@@ -2323,7 +2373,7 @@ impl App {
                     }
                     return match commands::parse(&text) {
                         Command::Quit => Action::Quit,
-                        Command::Fork => Action::Fork,
+                        Command::Fork => self.fork(),
                         Command::TogglePanel => {
                             self.toggle_panel();
                             Action::None

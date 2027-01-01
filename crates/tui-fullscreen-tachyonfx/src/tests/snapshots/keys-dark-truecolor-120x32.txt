@@ -6,7 +6,7 @@
                   Enter                            send (queued behind a running turn)
                   Shift-/Alt-/Ctrl-Enter, Ctrl-J   new line
                   Ctrl-Space                       dictate (Enter sends, Esc stops)
-                  Esc                              stop the running turn
+                  Esc                              root view / stop turn
                   ↑/↓                              move a line, then earlier messages
                   Ctrl-U / Ctrl-W                  delete to the start / a word
                   Ctrl-C                           clear, or quit when empty
@@ -14,7 +14,7 @@
                   Shift-Tab                        next reasoning effort
                   :                                command line; Tab completes
                 Panels
-                  Ctrl-F  (:fork)                  fork the conversation and open the fork
+                  Ctrl-F  (:fork)                  fork and open the conversation at :root
                   Ctrl-N  (:browser)               view the browser
                   Ctrl-G  (:panel)                 toggle the session panel
                   Alt-↑/↓                          scroll the session panel
