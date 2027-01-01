@@ -133,9 +133,12 @@ fn immediate_refusals_keep_the_full_error_after_the_next_key() {
     assert_eq!(app.message.as_deref(), Some("profile refused"));
     handles.browser_profile(&mut app, None);
     assert_eq!(app.message.as_deref(), Some("list failed"));
-    app.browser_returned(Err(anyhow::anyhow!(
-        "could not hand the browser back: refused\nrelease details"
-    )));
+    app.browser_returned(
+        Err(anyhow::anyhow!(
+            "could not hand the browser back: refused\nrelease details"
+        )),
+        false,
+    );
     assert_eq!(
         app.message.as_deref(),
         Some("Browser: could not hand the browser back: refused")

@@ -1310,9 +1310,10 @@ impl App {
         self.dirty = true;
     }
 
-    pub fn browser_returned(&mut self, result: anyhow::Result<Option<String>>) {
+    pub fn browser_returned(&mut self, result: anyhow::Result<Option<String>>, back: bool) {
         match result {
-            Ok(message) => self.message = message,
+            Ok(message) if back => self.message = message,
+            Ok(_) => {}
             Err(error) => self.command_error(format!("Browser: {error:#}")),
         }
     }

@@ -938,9 +938,7 @@ async fn run(
                     };
                     Ok(wake)
                 }).await;
-                if result.is_err() || matches!(departure, BrowserDeparture::Back) {
-                    app.browser_returned(result);
-                }
+                app.browser_returned(result, matches!(departure, BrowserDeparture::Back));
                 match departure {
                     BrowserDeparture::Back => {}
                     BrowserDeparture::Recovery(recovery) => {

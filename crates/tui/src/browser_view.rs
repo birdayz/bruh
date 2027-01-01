@@ -961,6 +961,10 @@ impl Ui {
             .await
         };
         self.refit_with_keys(screen, keys).await?;
+        self.browser_returned(result)
+    }
+
+    fn browser_returned(&mut self, result: Result<Option<Result<String>>>) -> Result<()> {
         if let Some(message) = result? {
             self.message = Some(message.unwrap_or_else(|error| error.to_string()));
         }
@@ -1028,6 +1032,14 @@ async fn show_browser(
     if caps.protocol == Protocol::Kitty {
         let _ = write_picture(&graphics::kitty_delete());
     }
+    finish_browser(outcome, view, &panel).await
+}
+
+async fn finish_browser(
+    outcome: Result<()>,
+    view: &dyn BrowserView,
+    panel: &Panel,
+) -> Result<Option<Result<String>>> {
     // A human who closed the view is not still driving a page they cannot
     // see. Release only this view's takeover, not another viewer's.
     let message = if (panel.took || panel.mode != Mode::Watching)
