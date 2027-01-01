@@ -100,8 +100,8 @@ Options:
       --no-session        Do not write a session file
       --think             Show reasoning summaries
       --plain             Stream to stdout instead of the terminal UI
-      --inline            Use native terminal scrollback (default)
-      --fullscreen        Use the alternate screen (TERM=dumb stays inline)
+      --inline            Use native terminal scrollback
+      --fullscreen        Use the alternate screen (default; TERM=dumb stays inline)
       --prompt-stdin      Read one UTF-8 prompt from stdin through EOF, not argv
       --goal              With a prompt: once it is answered, check it as the
                           session goal (see :goal) and keep working until

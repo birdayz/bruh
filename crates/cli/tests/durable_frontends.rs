@@ -243,6 +243,7 @@ fn quitting_mid_turn_without_a_daemon_stops_it_as_before() {
 fn beside_a_daemon(daemon: &Daemon) -> Pty {
     let mut cmd = Command::new(env!("CARGO_BIN_EXE_bruh"));
     cmd.args([
+        "--inline",
         "--provider",
         "mock/default",
         "--storage",

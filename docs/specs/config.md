@@ -212,8 +212,8 @@ then uses the last-known-good palette. Selection writes preserve the palette.
 
 ### Terminal renderer
 
-`tui.renderer` chooses the interactive terminal's display at startup: `inline`
-(the default) uses native scrollback; `fullscreen` uses an alternate screen.
+`tui.renderer` chooses the interactive terminal's display at startup: `fullscreen`
+(the default) uses an alternate screen; `inline` uses native scrollback.
 `--inline` and `--fullscreen` override it for one invocation. The last flag
 wins. With `TERM=dumb` the terminal always uses inline. Neither setting nor
 flags change plain or one-shot output.

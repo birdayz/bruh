@@ -120,9 +120,9 @@ impl Daemon {
         self.child = Self::spawn(&self.dir, &self.socket);
     }
 
-    /// `bruh --attach` on a pty, with its prompt up.
+    /// `bruh --attach --inline` on a pty, with its prompt up.
     pub fn attach(&self, extra: &[&str]) -> Pty {
-        let mut pty = self.terminal(extra);
+        let mut pty = self.terminal(&[&["--inline"][..], extra].concat());
         pty.until_within(Duration::from_secs(60), |vt| vt.prompt().is_some());
         pty
     }
