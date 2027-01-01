@@ -122,10 +122,10 @@ fn shows(pty: &mut Pty, text: &str) {
 #[test]
 fn a_new_user_enters_a_key_and_gets_an_answer_in_both_terminals() {
     let server = server(false);
-    for args in [&[][..], &["--fullscreen"]] {
+    for renderer in ["--inline", "--fullscreen"] {
         let home = tempfile::tempdir().unwrap();
         let env = [("DEEPSEEK_BASE_URL", server.as_str())];
-        let mut pty = start(home.path(), &env, args);
+        let mut pty = start(home.path(), &env, &[renderer]);
         shows(&mut pty, "Set up a provider");
         shows(&mut pty, "Coding subscription");
         choose_deepseek(&mut pty);
@@ -161,7 +161,7 @@ fn a_new_user_enters_a_key_and_gets_an_answer_in_both_terminals() {
         assert_eq!(found.lines().collect::<Vec<_>>(), [keys.to_str().unwrap()]);
 
         // The next start asks nothing.
-        let mut pty = start(home.path(), &env, args);
+        let mut pty = start(home.path(), &env, &[renderer]);
         shows(&mut pty, MODEL);
         assert!(!pty.written().contains("Set up a provider"));
         pty.send(key::CTRL_D);
@@ -210,13 +210,13 @@ fn finish(pty: &mut Pty) {
 fn one_enter_uses_a_local_server_then_setup_switches_the_live_conversation() {
     let url = format!("{}/v1", server(true));
     let keyed = server(false);
-    for args in [&[][..], &["--fullscreen"]] {
+    for renderer in ["--inline", "--fullscreen"] {
         let home = tempfile::tempdir().unwrap();
         let env = [
             ("OPENAI_BASE_URL", url.as_str()),
             ("DEEPSEEK_BASE_URL", keyed.as_str()),
         ];
-        let mut pty = start(home.path(), &env, &[args, &["--setup"]].concat());
+        let mut pty = start(home.path(), &env, &[renderer, "--setup"]);
         shows(&mut pty, "running, 1 model");
         pty.send(key::ENTER);
         shows(&mut pty, "Ctrl-P: model");
@@ -244,11 +244,11 @@ fn one_enter_uses_a_local_server_then_setup_switches_the_live_conversation() {
 #[test]
 fn the_next_providers_retry_hint_survives_a_switch_during_or_after_a_reply() {
     let keyed = server(false);
-    for (args, busy) in [
-        (&[][..], false),
-        (&[][..], true),
-        (&["--fullscreen"][..], false),
-        (&["--fullscreen"][..], true),
+    for (renderer, busy) in [
+        ("--inline", false),
+        ("--inline", true),
+        ("--fullscreen", false),
+        ("--fullscreen", true),
     ] {
         let (started, request) = mpsc::channel();
         let (release, wait) = mpsc::channel();
@@ -258,7 +258,7 @@ fn the_next_providers_retry_hint_survives_a_switch_during_or_after_a_reply() {
             ("OPENAI_BASE_URL", url.as_str()),
             ("DEEPSEEK_BASE_URL", keyed.as_str()),
         ];
-        let mut pty = start(home.path(), &env, &[args, &["--setup"]].concat());
+        let mut pty = start(home.path(), &env, &[renderer, "--setup"]);
         shows(&mut pty, "running, 1 model");
         pty.send(key::ENTER);
         shows(&mut pty, "Ctrl-P: model");
@@ -371,7 +371,7 @@ fn cancel(pty: &mut Pty) {
 #[test]
 fn leaving_setup_says_how_to_go_on_without_it() {
     let home = tempfile::tempdir().unwrap();
-    let mut pty = start(home.path(), &[], &[]);
+    let mut pty = start(home.path(), &[], &["--inline"]);
     shows(&mut pty, "Set up a provider");
     cancel(&mut pty);
     assert!(!home.path().join(".bruh/credentials.json").exists());
@@ -390,7 +390,7 @@ fn an_attached_terminal_can_cancel_then_repair_an_explicit_provider() {
     );
     shows(&mut daemon, "The default provider is not ready");
     shows(&mut daemon, "bruh daemon:");
-    let args = ["--attach", "--socket", socket];
+    let args = ["--inline", "--attach", "--socket", socket];
     let mut pty = start(home.path(), &[], &args);
     shows(&mut pty, "Coding subscription");
     pty.send(key::ESC);
@@ -429,13 +429,14 @@ fn a_daemon_provider_can_be_repaired_with_an_explicit_attach_model() {
         ],
     );
     shows(&mut daemon, "bruh daemon:");
-    let mut pty = start(home.path(), &[], &["--socket", socket]);
+    let mut pty = start(home.path(), &[], &["--fullscreen", "--socket", socket]);
     refused(&mut pty, "bruh --setup --attach");
     // Auto-attach: the server, not this shell, knows the provider URL.
     let mut pty = start(
         home.path(),
         &[],
         &[
+            "--fullscreen",
             "--setup",
             "--socket",
             socket,
@@ -496,7 +497,7 @@ fn choosing_the_builtin_provider_keeps_the_explicit_model() {
     let mut pty = start(
         home.path(),
         &[("ANTHROPIC_BASE_URL", &base)],
-        &["--model", "chosen-model"],
+        &["--inline", "--model", "chosen-model"],
     );
     shows(&mut pty, "Coding subscription");
     choose_key(&mut pty, "› Anthropic");
@@ -514,6 +515,7 @@ fn switching_away_from_an_explicit_provider_drops_its_model_and_effort() {
         home.path(),
         &[("OPENAI_BASE_URL", &url)],
         &[
+            "--inline",
             "--setup",
             "--provider",
             "deepseek/default",
@@ -543,6 +545,7 @@ fn a_broken_resume_leaves_the_journal_and_destination_alone_until_setup_runs_sep
         home.path(),
         &env,
         &[
+            "--inline",
             "--setup",
             "--provider",
             "deepseek/default",
@@ -561,7 +564,13 @@ fn a_broken_resume_leaves_the_journal_and_destination_alone_until_setup_runs_sep
     std::fs::remove_file(home.path().join(".bruh/credentials.json")).unwrap();
     let original = home.path().join("original.jsonl");
     let before = std::fs::read(&original).unwrap();
-    let args = ["--resume", "original.jsonl", "--session", "copy.jsonl"];
+    let args = [
+        "--inline",
+        "--resume",
+        "original.jsonl",
+        "--session",
+        "copy.jsonl",
+    ];
     for (flags, hint) in [
         (&[][..], "bruh --setup"),
         (&["--setup"], "separately, then use --resume"),
@@ -574,7 +583,7 @@ fn a_broken_resume_leaves_the_journal_and_destination_alone_until_setup_runs_sep
     let mut pty = start(
         home.path(),
         &env,
-        &["--setup", "--provider", "deepseek/default"],
+        &["--inline", "--setup", "--provider", "deepseek/default"],
     );
     shows(&mut pty, "platform.deepseek.com");
     pty.send(&key::paste(GOOD));
@@ -626,9 +635,9 @@ fn changing_model_on_the_same_provider_keeps_the_first_chat_retry_hint() {
 #[test]
 fn an_unchecked_key_refused_on_the_first_turn_points_back_to_setup() {
     let base = server(false);
-    for args in [&[][..], &["--fullscreen"]] {
+    for renderer in ["--inline", "--fullscreen"] {
         let home = tempfile::tempdir().unwrap();
-        let mut pty = start(home.path(), &[("DEEPSEEK_BASE_URL", &base)], args);
+        let mut pty = start(home.path(), &[("DEEPSEEK_BASE_URL", &base)], &[renderer]);
         shows(&mut pty, "Coding subscription");
         choose_deepseek(&mut pty);
         pty.send(&key::paste(BAD));
