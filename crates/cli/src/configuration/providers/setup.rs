@@ -151,7 +151,7 @@ impl Setup {
         };
         let setup = row.kind.setup();
         let (rank, heading) = match (&found, setup.pay) {
-            (Some(_), _) => (0, "Works on this machine"),
+            (Some(_), _) => (0, "Ready"),
             (None, Some(Pay::Subscription)) => (1, "Coding subscription"),
             (None, Some(Pay::Key)) => (2, "API key"),
             (None, Some(Pay::Server)) => (3, "Local or custom server"),

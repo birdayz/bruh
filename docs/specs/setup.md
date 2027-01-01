@@ -41,7 +41,7 @@ exits with status 1 and the [headless message](#without-a-terminal).
 **1. Provider.** One list under headings that say how a person pays, with no
 question before it. Empty headings are left out:
 
-1. **Works on this machine:** a key in the environment or stored, a sign-in
+1. **Ready:** a key in the environment or stored, a sign-in
    another tool left behind that the provider reads anyway, a local server that
    answers. A provider listed here is not repeated below.
 2. **Coding subscription:** a plan paid by the month, however it is proven. So a

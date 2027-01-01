@@ -288,9 +288,9 @@ async fn providers_are_listed_by_how_people_pay_and_what_works_comes_first() {
     assert_eq!(
         rows(&list),
         [
-            ("Works on this machine", "Den", "running, 3 models"),
-            ("Works on this machine", "Shop", "stored key"),
-            ("Works on this machine", "Club (mine)", "key in config.yaml"),
+            ("Ready", "Den", "running, 3 models"),
+            ("Ready", "Shop", "stored key"),
+            ("Ready", "Club (mine)", "key in config.yaml"),
             ("Coding subscription", "Club (other)", ""),
             ("Other", "plain", ""),
         ]

@@ -26,7 +26,12 @@ pub(crate) fn register(extensions: &mut ProcessPluginHost<'_>) -> Result<()> {
             bruh_codex::Codex::from_settings(settings)
         })
         .with_default_instance()
-        .with_interactive_login(codex_login),
+        .with_interactive_login(codex_login)
+        .with_setup(ProviderSetup::new(
+            "ChatGPT / Codex",
+            "Sign in with ChatGPT",
+            Pay::Subscription,
+        )),
     )?;
     extensions.register_provider(
         ProviderKind::new("kimi-code", |_, settings| {
