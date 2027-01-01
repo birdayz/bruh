@@ -819,8 +819,11 @@ it("replaces projects only on first run and accepts a detected server only on co
   await act(async () => button("Detected").click());
   await settle();
   expect(live().map((s) => s.id)).toEqual(["new-1"]);
-  await snapshot([{ status: status("root", { model: "m1" }) }]);
+  const provider = { type: "detected", name: "default" };
+  await snapshot([{ status: status("root", { provider, model: "m1" }) }]);
   expect(container.textContent).toContain("Detected · m1");
+  await snapshot([{ status: status("root", { provider: { ...provider, name: "work" }, model: "other" }) }]);
+  expect(container.textContent).not.toContain("Change in Model settings");
 });
 
 it.each([false, true])("deliberate setup saves without creating a conversation (first run: %s)", async (firstRun) => {
@@ -879,7 +882,7 @@ it("retries an unchosen first-run refusal once in the same project and shows its
   });
   expect(attempt.mock.calls).toEqual([[{ cwd }], [{ cwd }]]);
   expect(live().map((s) => s.id)).toEqual(["new-1"]);
-  await snapshot([{ status: status("root", { cwd, model: "saved-model" }) }]);
+  await snapshot([{ status: status("root", { cwd, provider: { type: "detected", name: "default" }, model: "saved-model" }) }]);
   const dismiss = container.querySelector<HTMLButtonElement>('[aria-label="Dismiss setup notice"]')!;
   expect(dismiss.parentElement?.textContent).toContain("Detected · saved-model");
   await act(async () => dismiss.click());
@@ -930,6 +933,26 @@ it.each(["denied", "failed"])("does not reuse Home's first-run permission after 
   expect(container.textContent).toContain("Your projects");
   expect(container.textContent).toContain("Providers → Set up");
   expect(document.querySelector('[role="dialog"]')).toBeNull();
+});
+
+it("does not open a save-only dialog while checking a creation refusal", async () => {
+  offerSetup();
+  const provider = { type: "missing", name: "default" };
+  let approve!: () => void;
+  vi.mocked(client.listProviders).mockResolvedValueOnce(create(ListProvidersResponseSchema))
+    .mockImplementationOnce(() => new Promise((resolve) => {
+      approve = () => resolve(create(ListProvidersResponseSchema, { firstRun: true }));
+    }));
+  vi.mocked(client.createConversation).mockRejectedValueOnce(
+    new ConnectError("No key", Code.FailedPrecondition, undefined, [
+      { desc: ProviderNotReadySchema, value: create(ProviderNotReadySchema, { provider }) },
+    ]),
+  );
+  await renderNew();
+  expect(button("Set up")).toBeUndefined();
+  await act(async () => approve());
+  expect(document.querySelector('[role="dialog"] .setup-provider')).not.toBeNull();
+  expect(button("Set up")).toBeDefined();
 });
 
 it("does not reopen setup if the first-run retry fails", async () => {

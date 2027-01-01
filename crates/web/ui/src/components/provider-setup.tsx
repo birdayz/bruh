@@ -16,9 +16,11 @@ export function unencrypted({ protocol, hostname }: Pick<Location, "protocol" | 
   return a !== 127 && !(a === 100 && b >= 64 && b < 128);
 }
 
+export type SetupNotice = { provider: ProviderId; summary: string };
+
 /** One list in the host's order; no provider knowledge in the browser. */
 export function ProviderSetup({ onSaved }: {
-  onSaved: (summary: string) => void;
+  onSaved: (notice: SetupNotice) => void;
 }) {
   const [setup, setSetup] = useState<GetProviderSetupResponse>();
   const [failed, setFailed] = useState("");
@@ -109,7 +111,7 @@ function Connect({ provider, setup, useReady, onReload, onSaved }: {
   setup: GetProviderSetupResponse;
   useReady?: boolean;
   onReload: () => void;
-  onSaved: (summary: string) => void;
+  onSaved: (notice: SetupNotice) => void;
 }) {
   const id = provider.id!;
   const [key, setKey] = useState("");
@@ -173,7 +175,8 @@ function Connect({ provider, setup, useReady, onReload, onSaved }: {
       if (abort.signal.aborted) return;
       if (result.case === "saved") {
         setKey("");
-        onSaved(provider.label + (key.trim() ? ` · Key saved in ${setup.credentialsPath}` : ""));
+        const summary = provider.label + (key.trim() ? ` · Key saved in ${setup.credentialsPath}` : "");
+        onSaved({ provider: id, summary });
       } else if (result.case === "chooseModel") {
         setModels(result.value.models);
         setModel(result.value.models[0] ?? "");

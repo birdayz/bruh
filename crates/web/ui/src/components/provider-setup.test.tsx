@@ -71,7 +71,7 @@ it("groups providers under the host's headings and takes what works with one cli
   expect(rpc.saveProviderSetup.mock.calls[0][0]).toMatchObject({
     provider: { type: "gem", name: "default" }, key: undefined, address: undefined, select: true, unchecked: false,
   });
-  expect(onSaved).toHaveBeenCalledWith("gem");
+  expect(onSaved).toHaveBeenCalledWith({ provider: { type: "gem", name: "default" }, summary: "gem" });
 });
 
 it("keeps a refused key in its masked field and saves it only when asked again", async () => {
@@ -193,7 +193,7 @@ it("asks before installation, retries a failure and waits for manual requirement
   expect(rpc.saveProviderSetup).not.toHaveBeenCalled();
   await click("Check again");
   expect(rpc.prepareProviderSetup.mock.calls.map(([r]) => r.install)).toEqual([false, true, true, false]);
-  expect(onSaved).toHaveBeenCalledWith("tool");
+  expect(onSaved).toHaveBeenCalledWith({ provider: { type: "tool", name: "default" }, summary: "tool" });
 });
 
 it("cancels a streaming check on returning to the list", async () => {

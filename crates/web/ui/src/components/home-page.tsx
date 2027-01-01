@@ -8,7 +8,7 @@ import { HomeStatus } from "./home-status";
 import { Landscape } from "./landscape";
 import { ProjectBadge, ProjectBoard, StarButton } from "./projects";
 import { ProjectSchedules } from "./project-schedules";
-import { ProviderSetup } from "./provider-setup";
+import { ProviderSetup, type SetupNotice } from "./provider-setup";
 import "./home-page.css";
 
 /**
@@ -60,7 +60,7 @@ export function HomePage({
   onOpen: (id: string) => void;
   onSetUp?: () => void;
   setupRevision?: number;
-  onFirstSetup?: (summary: string) => void;
+  onFirstSetup?: (notice: SetupNotice) => void;
   /** The conversation list has arrived and is empty. */
   noConversations?: boolean;
   /** Why the last thing asked of it failed, such as starting a conversation. */

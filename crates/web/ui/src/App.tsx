@@ -46,7 +46,7 @@ import { decodeTranscriptCache, TranscriptLog } from "./lib/transcript-cache";
 import { transcriptStorage } from "./lib/transcript-storage";
 import { forkKey } from "./lib/fork";
 import { HomePage, ProjectHero } from "./components/home-page";
-import { ProviderSetup } from "./components/provider-setup";
+import { ProviderSetup, type SetupNotice } from "./components/provider-setup";
 import { conversationPath, createdInThisTab, linkedConversation, rememberCreated } from "./lib/route";
 import { mergeTitles, observeTitle, reuseChats, type TitleObservation } from "./lib/titles";
 import { applyListChange, toChat } from "./lib/conversation-list";
@@ -55,7 +55,7 @@ import { agentColor, waitingNotice } from "./lib/agents";
 import { ExecutionScopeContext } from "./lib/execution-calls";
 import { BrowserControl, BrowserControlAction, SessionSwitchState, type McpServer, type McpSettings, type SessionSwitch } from "./gen/bruh/web/v1/web_pb";
 import { paneWidth } from "./lib/browser";
-import { providerNotReady, type ProviderId } from "./lib/provider";
+import { providerNotReady, sameProvider, type ProviderId } from "./lib/provider";
 import { blurOutside, isMobileLayout, SIDEBAR_WIDTH } from "./lib/layout";
 import { applyTheme, initialTheme, saveTheme, type Theme } from "./lib/theme";
 import { useSidebarSwipe } from "./lib/sidebar-swipe";
@@ -414,7 +414,7 @@ export default function App() {
   const [setupRevision, setSetupRevision] = useState(0);
   // After a creation attempt, its own check supersedes Home’s first-run snapshot.
   const [offerInlineSetup, setOfferInlineSetup] = useState(true);
-  const [setupNotice, setSetupNotice] = useState<{ id: string; summary: string }>();
+  const [setupNotice, setSetupNotice] = useState<SetupNotice & { id: string }>();
   const openSetup = useCallback(() => setSetup({}), []);
   useEffect(() => { if (auth !== "in") setSetup(null); }, [auth]);
   const [forkSource, setForkSource] = useState<string | null>(null);
@@ -985,14 +985,14 @@ export default function App() {
     return () => window.removeEventListener("popstate", popped);
   }, [openChat, goHome]);
   /** A new conversation in `cwd`; by default in the picked project. */
-  const newChat = useCallback(async (cwd = picked.current ?? "", afterSetup?: string) => {
+  const newChat = useCallback(async (cwd = picked.current ?? "", afterSetup?: SetupNotice) => {
     if (uploadBusy.current) return;
     setOfferInlineSetup(false);
     setCreating(true);
     try {
       const { id } = await client.createConversation({ cwd });
       rememberCreated(id);
-      if (afterSetup) setSetupNotice({ id, summary: afterSetup });
+      if (afterSetup) setSetupNotice({ id, ...afterSetup });
       openChat(id);
     } catch (e) {
       const failure = await creationError(e, afterSetup === undefined);
@@ -1003,11 +1003,11 @@ export default function App() {
       setCreating(false);
     }
   }, [openChat, notify]);
-  function setupSaved(summary: string, cwd?: string) {
+  function setupSaved(notice: SetupNotice, cwd?: string) {
     setSetup(null);
     setOfferInlineSetup(false);
     setSetupRevision((n) => n + 1);
-    if (cwd !== undefined) void newChat(cwd, summary);
+    if (cwd !== undefined) void newChat(cwd, notice);
   }
   const forkChat = useCallback(async () => {
     if (!forkSource || forking) return;
@@ -1557,7 +1557,7 @@ export default function App() {
   // notice, its start page or its transcript, then the composer.
   const body = (
           <>
-            {setupNotice?.id === conversation && root && empty && (
+            {setupNotice?.id === conversation && root && empty && sameProvider(setupNotice.provider, root.status.provider) && (
               <div className="connection-banner" role="status">
                 <span>{setupNotice.summary} · {root.status.model} · Change in Model settings</span>
                 <button aria-label="Dismiss setup notice" onClick={() => setSetupNotice(undefined)}><X size={14} /></button>
@@ -2057,10 +2057,10 @@ export default function App() {
               onStar={toggleStar}
               onNewChat={startChat}
               onOpen={openChat}
-              onSetUp={openSetup}
+              onSetUp={creating ? undefined : openSetup}
               setupRevision={setupRevision}
               noConversations={hasList && !chats.length && !setup && offerInlineSetup}
-              onFirstSetup={(summary) => setupSaved(summary, picked.current ?? "")}
+              onFirstSetup={(notice) => setupSaved(notice, picked.current ?? "")}
               error={state.error}
               onDismissError={dismissError}
             />
@@ -2119,7 +2119,7 @@ export default function App() {
             <DialogTitle>Set up a provider</DialogTitle>
             <DialogDescription>Choose the default for new conversations.</DialogDescription>
           </DialogHeader>
-          {setup && <ProviderSetup onSaved={(summary) => setupSaved(summary, setup.cwd)} />}
+          {setup && <ProviderSetup onSaved={(notice) => setupSaved(notice, setup.cwd)} />}
         </DialogContent>
       </Dialog>
       <Dialog open={!!forkSource} onOpenChange={(open) => { if (!open && !forking) setForkSource(null); }}>
