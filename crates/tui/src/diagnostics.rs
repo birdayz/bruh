@@ -3,8 +3,8 @@ use ratatui::style::{Color, Modifier, Style};
 
 const CAPACITY: usize = 200;
 
-#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-pub(super) enum Severity {
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Severity {
     Info,
     Warning,
     Error,
@@ -19,7 +19,7 @@ impl Severity {
         }
     }
 
-    fn color(self) -> Color {
+    pub fn color(self) -> Color {
         match self {
             Self::Info => Color::Cyan,
             Self::Warning => Color::Yellow,
@@ -36,12 +36,12 @@ struct Entry {
 }
 
 #[derive(Default)]
-pub(super) struct Diagnostics {
+pub struct Diagnostics {
     entries: VecDeque<Entry>,
 }
 
 impl Diagnostics {
-    fn push(&mut self, severity: Severity, source: String, message: String) {
+    pub fn push(&mut self, severity: Severity, source: String, message: String) {
         if self.entries.len() == CAPACITY {
             self.entries.pop_front();
         }
@@ -59,8 +59,10 @@ impl Diagnostics {
         }
     }
 
-    pub fn badge(&self, width: usize, palette: &Palette) -> Option<Span<'static>> {
-        if self.entries.is_empty() || width == 0 {
+    /// For the status bar: a symbol, how many are kept, and how severe the
+    /// unseen ones are. `None` without any.
+    pub fn tally(&self) -> Option<(&'static str, usize, Option<Severity>)> {
+        if self.entries.is_empty() {
             return None;
         }
         let unseen = self
@@ -74,11 +76,16 @@ impl Diagnostics {
             Some(Severity::Warning) => "⚠",
             _ => "i",
         };
-        let label = format!(" {symbol} {} ", self.entries.len());
+        Some((symbol, self.entries.len(), unseen))
+    }
+
+    pub(super) fn badge(&self, width: usize, palette: &Palette) -> Option<Span<'static>> {
+        let (symbol, count, unseen) = self.tally().filter(|_| width > 0)?;
+        let label = format!(" {symbol} {count} ");
         let label = if label.width() <= width {
             label
         } else {
-            view::clip_columns(&format!("{symbol} {}", self.entries.len()), width)
+            view::clip_columns(&format!("{symbol} {count}"), width)
         };
         let [r, g, b] = palette.status.background;
         let style = Style::default().bg(Color::Rgb(r, g, b));
@@ -149,6 +156,115 @@ impl Diagnostics {
     }
 }
 
+/// Whether to seal any partial output before the provider starts afresh.
+pub fn resets_output(notice: &pb::Notice) -> bool {
+    match notice.retry.as_option() {
+        Some(retry) => retry.reset_output,
+        None => notice.source.as_deref() == Some("provider_retry"),
+    }
+}
+
+/// A notice of the root's host, as it is filed.
+pub struct Filed {
+    pub severity: Severity,
+    pub source: String,
+    pub message: String,
+    /// Its first line is also said where the human looks.
+    pub say: bool,
+}
+
+/// Where `notice` is filed; `Err` with its text when it belongs in the
+/// transcript instead: explicit command output. A stop's evaluation and a
+/// core error are the caller's.
+pub fn file(notice: &pb::Notice) -> Result<Filed, String> {
+    if let Some(retry) = notice.retry.as_option() {
+        return Ok(Filed {
+            severity: Severity::Warning,
+            source: "provider".into(),
+            message: fmt::retry(
+                retry.attempt,
+                retry.max_retries,
+                Duration::from_millis(retry.delay_ms),
+                &retry.error,
+            ),
+            say: false,
+        });
+    }
+    if notice.repaired.unwrap_or(false) {
+        return Ok(Filed {
+            severity: Severity::Warning,
+            source: "history".into(),
+            message: format!("repaired history: {}", notice.text),
+            say: false,
+        });
+    }
+    let source = match notice.source.as_deref() {
+        Some(source) if !source.is_empty() => source,
+        _ => "daemon",
+    };
+    let text = &notice.text;
+    let message = text
+        .strip_prefix(&format!("{source}: "))
+        .unwrap_or(text)
+        .to_string();
+    let (severity, say) = match source {
+        "command" => return Err(message),
+        // A session switch that failed, chosen here or run by the host.
+        "session" | "switch" => (Severity::Error, true),
+        link::CONNECTION => (Severity::Warning, true),
+        "startup" => (Severity::Warning, false),
+        _ => (Severity::Info, false),
+    };
+    Ok(Filed {
+        severity,
+        source: source.into(),
+        message,
+        say,
+    })
+}
+
+/// The panel over a log another frontend keeps.
+pub struct Panel {
+    log: Arc<Mutex<Diagnostics>>,
+    offset: usize,
+    page: usize,
+}
+
+impl Panel {
+    pub fn open(log: Arc<Mutex<Diagnostics>>) -> Self {
+        Panel {
+            log,
+            offset: 0,
+            page: 1,
+        }
+    }
+}
+
+impl overlays::Overlay for Panel {
+    fn name(&self) -> &'static str {
+        "diagnostics"
+    }
+
+    fn draw(&mut self, frame: &mut ratatui::Frame) {
+        let mut log = self.log.lock().unwrap_or_else(PoisonError::into_inner);
+        self.page = log.render(frame, &mut self.offset);
+        log.acknowledge();
+    }
+
+    fn key(&mut self, key: KeyEvent) -> overlays::Step {
+        if closes(key) {
+            return overlays::Step::Close;
+        }
+        scroll(key, &mut self.offset, self.page);
+        overlays::Step::Stay
+    }
+
+    fn changed(&mut self) -> futures_util::future::BoxFuture<'_, overlays::Step> {
+        // Whoever adds to the log draws again.
+        Box::pin(std::future::pending())
+    }
+}
+
 impl Ui {
     pub(super) fn diagnostic(
         &mut self,
@@ -195,18 +311,22 @@ impl Ui {
                 if closes(key) {
                     break;
                 }
-                match key.code {
-                    KeyCode::Up | KeyCode::Char('k') => offset = offset.saturating_sub(1),
-                    KeyCode::Down | KeyCode::Char('j') => offset = offset.saturating_add(1),
-                    KeyCode::PageUp => offset = offset.saturating_sub(page),
-                    KeyCode::PageDown => offset = offset.saturating_add(page),
-                    KeyCode::Home => offset = 0,
-                    KeyCode::End => offset = usize::MAX,
-                    _ => {}
-                }
+                scroll(key, &mut offset, page);
             }
         }
         self.refit_with_keys(screen, keys).await
+    }
+}
+
+fn scroll(key: KeyEvent, offset: &mut usize, page: usize) {
+    match key.code {
+        KeyCode::Up | KeyCode::Char('k') => *offset = offset.saturating_sub(1),
+        KeyCode::Down | KeyCode::Char('j') => *offset = offset.saturating_add(1),
+        KeyCode::PageUp => *offset = offset.saturating_sub(page),
+        KeyCode::PageDown => *offset = offset.saturating_add(page),
+        KeyCode::Home => *offset = 0,
+        KeyCode::End => *offset = usize::MAX,
+        _ => {}
     }
 }
 

@@ -77,6 +77,7 @@ pub mod kit {
     pub use crate::backend::{link_columns, row as encode_row};
     pub use crate::command::Places;
     pub use crate::connection::{COUNTDOWN, back, lost, waiting};
+    pub use crate::diagnostics::{Diagnostics, Severity, file, resets_output};
     pub use crate::input::{Input, is_command, normalize_newlines};
     pub use crate::live::{agents as agent_rows, desired, queue as queue_rows};
     pub use crate::output::OutputRow;
@@ -4867,22 +4868,6 @@ impl Ui {
     /// Something the root's host tells the human that is not part of the
     /// transcript.
     fn root_notice(&mut self, notice: pb::Notice) -> Result<()> {
-        if let Some(retry) = notice.retry.as_option() {
-            if retry.reset_output {
-                self.retry_boundary()?;
-            }
-            self.diagnostic(
-                Severity::Warning,
-                "provider",
-                fmt::retry(
-                    retry.attempt,
-                    retry.max_retries,
-                    Duration::from_millis(retry.delay_ms),
-                    &retry.error,
-                ),
-            );
-            return Ok(());
-        }
         if let Some(stop) = notice.stop_evaluated.as_option() {
             self.flush_streaming()?;
             self.flush_batch()?;
@@ -4893,32 +4878,13 @@ impl Ui {
             ));
             return Ok(());
         }
-        if notice.repaired.unwrap_or(false) {
-            self.diagnostic(
-                Severity::Warning,
-                "history",
-                format!("repaired history: {}", notice.text),
-            );
-            return Ok(());
-        }
         if notice.core_error {
             return self.root_error(notice.text);
         }
-        let (source, message) = match notice.source.filter(|source| !source.is_empty()) {
-            Some(source) => {
-                let message = notice
-                    .text
-                    .strip_prefix(&format!("{source}: "))
-                    .unwrap_or(&notice.text)
-                    .to_string();
-                (source, message)
-            }
-            None => ("daemon".to_string(), notice.text),
-        };
-        if source == "provider_retry" {
+        if diagnostics::resets_output(&notice) {
             self.retry_boundary()?;
         }
-        if source == "startup" {
+        if notice.source.as_deref() == Some("startup") {
             let snapshot = self.inbox.snapshot();
             if let Some(settings) = snapshot.settings.as_option() {
                 self.status.effort = settings
@@ -4928,22 +4894,19 @@ impl Ui {
                     .unwrap_or_else(|| "default".into());
             }
         }
-        // A session switch that failed, chosen here or run by the
-        // host: said where the human looks.
-        if source == "session" || source == "switch" {
-            self.message = Some(message.lines().next().unwrap_or_default().to_string());
-            self.diagnostic(Severity::Error, source, message);
-        } else if source == link::CONNECTION {
-            self.message = Some(message.lines().next().unwrap_or_default().to_string());
-            self.diagnostic(Severity::Warning, source, message);
-        } else if source == "command" {
-            self.flush_streaming()?;
-            self.flush_batch()?;
-            self.emit(vec![view::note(&format!("{source}: {message}"))]);
-        } else if source == "startup" {
-            self.diagnostic(Severity::Warning, source, message);
-        } else {
-            self.diagnostic(Severity::Info, source, message);
+        match diagnostics::file(&notice) {
+            Ok(filed) => {
+                if filed.say {
+                    self.message =
+                        Some(filed.message.lines().next().unwrap_or_default().to_string());
+                }
+                self.diagnostic(filed.severity, filed.source, filed.message);
+            }
+            Err(message) => {
+                self.flush_streaming()?;
+                self.flush_batch()?;
+                self.emit(vec![view::note(&format!("command: {message}"))]);
+            }
         }
         Ok(())
     }

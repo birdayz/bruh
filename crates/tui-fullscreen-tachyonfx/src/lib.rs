@@ -29,6 +29,7 @@ use anyhow::Result;
 use bruh_core::action::Settings;
 use bruh_core::provider::ProviderId;
 use bruh_proto::pb;
+use bruh_tui::kit::Severity;
 use bruh_tui::{BrowserGraphics, BrowserWake, ExitRequest, FinalSession, Options};
 use bruh_tui::{link, names, selection};
 use crossterm::terminal::{BeginSynchronizedUpdate, EndSynchronizedUpdate};
@@ -336,7 +337,8 @@ impl Handles {
             }
             Ok(_) => {}
             Err(error) => {
-                app.diagnostic(format!("could not check provider readiness: {error:#}"));
+                let text = format!("could not check provider readiness: {error:#}");
+                app.diagnostic(Severity::Warning, "login", text);
             }
         }
     }
@@ -376,6 +378,7 @@ impl Handles {
                 None => return app.message = Some("agents are unavailable in this session".into()),
             },
             Panel::Outputs => Box::new(o::Outputs::open(app.tool_calls())),
+            Panel::Diagnostics => Box::new(o::Diagnostics::open(app.diagnostics.clone())),
             Panel::Secrets => match self.secrets.clone().and_then(o::Secrets::open) {
                 Some(secrets) => Box::new(secrets),
                 None => return app.message = Some("no password manager is configured".into()),
@@ -778,7 +781,10 @@ async fn run(
                 match result.and_then(|open| if app.switching { Ok(false) } else { open() }) {
                     Ok(true) => app.switching = true,
                     Ok(false) => app.message = Some("Fork saved. Ctrl-S to open it.".into()),
-                    Err(error) => app.message = Some(format!("Fork: {error:#}")),
+                    Err(error) => {
+                        app.say(&format!("Fork: {error:#}"));
+                        app.diagnostic(Severity::Error, "fork", format!("{error:#}"));
+                    }
                 }
                 app.dirty = true;
             }
@@ -788,7 +794,8 @@ async fn run(
             }
             Some(result) = preferences.saves.rx.recv() => {
                 if let Err(error) = result {
-                    app.diagnostic(format!("selection not saved: {error}"));
+                    let text = format!("selection not saved: {error}");
+                    app.diagnostic(Severity::Error, "settings", text);
                 }
             }
             Some(saved) = app.name_saves.rx.recv() => {
@@ -813,7 +820,9 @@ async fn run(
                     }
                 }
             }
-            Some(notice) = next_notice(&mut notices) => app.diagnostic(notice),
+            Some(notice) = next_notice(&mut notices) => {
+                app.diagnostic(Severity::Warning, "runtime", notice);
+            }
             step = overlay_changed(&mut app.overlay) => {
                 action = app.overlay_step(step);
                 let root = app.root_status();
@@ -838,7 +847,7 @@ async fn run(
             Action::RetryConnection => {
                 if let Some(connection) = connection.as_ref().filter(|_| offline()) {
                     connection.retry();
-                    app.diagnostic("retrying the daemon now".into());
+                    app.say("retrying the daemon now");
                 }
             }
             Action::Submit(text) if offline() => {
@@ -846,7 +855,7 @@ async fn run(
                 if let Some(connection) = &connection {
                     connection.retry();
                 }
-                app.diagnostic("retrying the daemon · draft kept".into());
+                app.say("retrying the daemon · draft kept");
             }
             Action::Submit(text) if app.switching => {
                 app.composer.paste(&text);
@@ -933,7 +942,7 @@ async fn run(
                             BrowserWake::Redraw
                         }
                         Some(notice) = next_notice(&mut notices) => {
-                            app.diagnostic(notice);
+                            app.diagnostic(Severity::Warning, "runtime", notice);
                             BrowserWake::Redraw
                         }
                     };
@@ -984,7 +993,7 @@ async fn run(
             }
             Action::Stop => {
                 if offline() {
-                    app.diagnostic("disconnected · cannot stop".into());
+                    app.say("disconnected · cannot stop");
                 } else {
                     stop(&root, &app);
                 }

@@ -251,7 +251,8 @@ fn streamed_reasoning_text_and_tool_settle_in_place() {
     root(
         &mut app,
         Change::Notice(Box::new(pb::Notice {
-            text: "A notice".into(),
+            source: Some("command".into()),
+            text: "command: A notice".into(),
             ..Default::default()
         })),
     );
@@ -1756,4 +1757,108 @@ fn a_plugin_answers_its_command_and_its_check_is_a_row() {
         shown.contains("↻ goal check: two requirements left"),
         "{shown}"
     );
+}
+
+#[test]
+fn notices_go_to_the_diagnostics_and_errors_are_kept_whole() {
+    use bruh_tui::link::{Change, News};
+    use crossterm::event::{Event, KeyCode, KeyEvent};
+    let mut app = app();
+    app.load(&[user("hello")], 1);
+    let notice = |app: &mut App, notice| {
+        app.news(
+            News::Root(Change::Notice(Box::new(notice))),
+            Default::default,
+        );
+    };
+    let blocks = app.blocks.len();
+    notice(
+        &mut app,
+        pb::Notice {
+            source: Some("automatic_name".into()),
+            text: "automatic_name: no title\nsecond line".into(),
+            ..Default::default()
+        },
+    );
+    assert_eq!(app.blocks.len(), blocks, "not in the conversation");
+    assert!(app.message.is_none());
+    notice(
+        &mut app,
+        pb::Notice {
+            source: Some("switch".into()),
+            text: "switch: held elsewhere\nby process 7".into(),
+            ..Default::default()
+        },
+    );
+    assert_eq!(app.message.as_deref(), Some("held elsewhere"));
+    // What a failed attempt wrote is closed off from the next one's.
+    app.text_delta("half an ans");
+    notice(
+        &mut app,
+        pb::Notice {
+            retry: pb::RetryNotice {
+                attempt: 1,
+                max_retries: 5,
+                error: "529 overloaded".into(),
+                reset_output: true,
+                ..Default::default()
+            }
+            .into(),
+            ..Default::default()
+        },
+    );
+    app.text_delta("the answer");
+    let mut terminal = Terminal::new(TestBackend::new(100, 30)).unwrap();
+    let shown = draw(&mut app, &mut terminal);
+    assert!(shown.contains("partial output above"), "{shown}");
+    assert!(!shown.contains("half an ansthe answer"), "{shown}");
+    assert!(shown.lines().last().unwrap().contains("! 3"), "{shown}");
+
+    notice(
+        &mut app,
+        pb::Notice {
+            core_error: true,
+            text: "first error\nfull details".into(),
+            ..Default::default()
+        },
+    );
+    app.news(
+        News::Root(Change::TurnEnded(Box::new(pb::TurnEnded {
+            error: "final error".into(),
+            ..Default::default()
+        }))),
+        Default::default,
+    );
+    let shown = draw(&mut app, &mut terminal);
+    assert!(
+        shown.contains("first error") && shown.contains("Failed"),
+        "{shown}"
+    );
+    assert!(!shown.contains("full details") && !shown.contains("final error"));
+
+    // Ctrl-W deletes a word of a draft, and without one opens the panel.
+    let ctrl_w = Event::Key(KeyEvent::new(KeyCode::Char('w'), KeyModifiers::CONTROL));
+    app.composer.paste("draft");
+    assert_eq!(app.event(ctrl_w.clone()), Action::None);
+    assert!(app.composer.is_empty());
+    assert_eq!(
+        app.event(ctrl_w),
+        Action::Open(crate::commands::Panel::Diagnostics)
+    );
+    app.open_overlay(Box::new(bruh_tui::overlays::Diagnostics::open(
+        app.diagnostics.clone(),
+    )));
+    let shown = draw(&mut app, &mut terminal);
+    for text in [
+        "by process 7",
+        "second line",
+        "529 overloaded",
+        "full details",
+        "final error",
+    ] {
+        assert!(shown.contains(text), "{text}: {shown}");
+    }
+    app.event(key(KeyCode::Esc));
+    let shown = draw(&mut app, &mut terminal);
+    assert!(shown.lines().last().unwrap().contains("i 5"), "{shown}");
 }

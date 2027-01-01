@@ -1,6 +1,7 @@
 //! Drawing a frame: only the transcript rows on screen are laid out and
 //! drawn; effects run over the drawn buffer last.
 
+use std::sync::PoisonError;
 use std::time::Instant;
 
 use bruh_proto::pb;
@@ -661,6 +662,20 @@ impl App {
             None => (abbrev(context), theme::MUTED),
         };
         right.push(Span::styled(ctx_text, Style::default().fg(ctx_colour)));
+        let log = self
+            .diagnostics
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        if let Some((symbol, count, unseen)) = log.tally() {
+            let style = match unseen {
+                Some(severity) => Style::default()
+                    .fg(severity.color())
+                    .add_modifier(Modifier::BOLD),
+                None => Style::default().fg(theme::DIM),
+            };
+            right.push(Span::styled(format!("  {symbol} {count}"), style));
+        }
+        drop(log);
         right.push(Span::raw(" "));
         if self.opening {
             right.clear();

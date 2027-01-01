@@ -11,6 +11,7 @@ pub enum Panel {
     Tasks,
     Agents,
     Outputs,
+    Diagnostics,
     Secrets,
     Help,
 }
@@ -57,6 +58,7 @@ pub fn parse(line: &str) -> Command {
         "browser-profile" => Command::BrowserProfile((!bare).then(|| args.to_string())),
         "skills" if bare => Command::Open(Panel::Skills),
         "outputs" if bare => Command::Open(Panel::Outputs),
+        "diagnostics" if bare => Command::Open(Panel::Diagnostics),
         "secrets" if bare => Command::Open(Panel::Secrets),
         "tasks" if bare => Command::Open(Panel::Tasks),
         "agents" if bare => Command::Open(Panel::Agents),
@@ -77,10 +79,7 @@ pub fn parse(line: &str) -> Command {
 }
 
 fn inline_only(name: &str) -> bool {
-    matches!(
-        name,
-        "root" | "agent" | "delivery" | "diagnostics" | "scripts"
-    )
+    matches!(name, "root" | "agent" | "delivery" | "scripts")
 }
 
 /// The commands Tab completes and help lists, `plugins`' after this
@@ -152,6 +151,7 @@ pub fn help(plugins: &[String]) -> Vec<(String, Vec<(String, String)>)> {
                 ("Ctrl-B", "background tasks"),
                 ("Ctrl-T", "agents"),
                 ("Ctrl-R", "tool outputs"),
+                ("Ctrl-W", "diagnostics, in an empty composer"),
                 ("F1  ?", "this help"),
             ],
         ),

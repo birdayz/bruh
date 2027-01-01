@@ -4,13 +4,13 @@
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use bruh_core::provider::ProviderId;
 use bruh_proto::pb;
 use bruh_tui::Palette;
-use bruh_tui::kit::{self, Input, Places};
+use bruh_tui::kit::{self, Input, Places, Severity};
 use bruh_tui::link::{self, Change, News};
 use bruh_tui::names;
 use crossterm::event::{
@@ -240,6 +240,10 @@ pub struct App {
     pub status: Status,
     pub beside: Beside,
     pub connection: link::ConnectionState,
+    /// What went wrong, in full; the panel shares it.
+    pub diagnostics: Arc<Mutex<kit::Diagnostics>>,
+    /// The running turn's first error.
+    turn_failed: Option<String>,
     pub title: Option<String>,
     pub(crate) title_revision: u64,
     pub(crate) name_saves: names::Saves,
@@ -426,6 +430,8 @@ impl App {
             },
             beside: Beside::default(),
             connection: link::ConnectionState::Connected,
+            diagnostics: Arc::default(),
+            turn_failed: None,
             title: None,
             title_revision: 0,
             name_saves: names::Saves::new(None),
@@ -680,6 +686,7 @@ impl App {
             && self.running_turn == recovery.running_turn
             && recovery.switch_from.is_none();
         if !same_turn {
+            self.turn_failed = None;
             self.turn_started = recovery.running_turn.map(|_| Instant::now());
         }
         self.running_turn = recovery.running_turn;
@@ -705,7 +712,10 @@ impl App {
         // Below what was settled, above what is still being written.
         if let Some(reconnected) = &recovery.reconnected {
             self.connection = link::ConnectionState::Connected;
-            self.note(kit::back(reconnected, turn_ended), theme::MUTED);
+            let said = kit::back(reconnected, turn_ended);
+            let lost = format!("{said} (lost: {})", reconnected.error);
+            self.note(said, theme::MUTED);
+            self.diagnostic(Severity::Info, link::CONNECTION, lost);
         }
         if !recovery.streaming_reasoning.is_empty() {
             self.think_delta(&recovery.streaming_reasoning);
@@ -747,6 +757,7 @@ impl App {
                 self.turn_started = Some(Instant::now());
                 self.turn_base = self.status.cost.clone();
                 self.turn_tools = 0;
+                self.turn_failed = None;
             }
             News::Root(change) => self.change(change),
             News::Title {
@@ -895,7 +906,10 @@ impl App {
         };
         self.progress = None;
         self.message = Some(match result {
-            Finished::Error(error) => error.clone(),
+            Finished::Error(error) => {
+                self.diagnostic(Severity::Error, "command", error.clone());
+                error.lines().next().unwrap_or_default().to_string()
+            }
             Finished::Effort(effort) => {
                 let level = effort
                     .settings
@@ -925,9 +939,8 @@ impl App {
             Finished::Name(name) if name.is_empty() => "session name cleared".into(),
             Finished::Name(name) => format!("session named: {name}"),
             Finished::Compact(compact) if compact.compacted => format!(
-                "compacted: {} → {} tokens",
-                bruh_core::fmt::abbrev(compact.before),
-                bruh_core::fmt::abbrev(compact.after)
+                "compacted history: {} items → {}",
+                compact.before, compact.after
             ),
             Finished::Compact(_) => "nothing to compact".into(),
             Finished::Directory(directory) => {
@@ -1175,8 +1188,9 @@ impl App {
         self.push(Kind::Tool(Box::new(tool)));
     }
 
+    /// A notice of the root's host goes to the diagnostics, not into the
+    /// conversation, except what the human or a plugin decided there.
     fn notice(&mut self, notice: &pb::Notice) {
-        use pb::notice::Level;
         if let Some(stop) = notice.stop_evaluated.as_option() {
             self.close_stream();
             let rows = kit::stop_evaluated(&stop.source, stop.outcome.as_known(), &stop.message);
@@ -1187,36 +1201,31 @@ impl App {
             });
             return;
         }
-        let (glyph, colour) = match notice.level.as_known() {
-            Some(Level::LEVEL_ERROR) => ("✘ ", theme::ERR),
-            Some(Level::LEVEL_RETRY) => ("↻ ", theme::WARN),
-            _ => ("· ", theme::MUTED),
-        };
-        if notice.text.trim().is_empty() {
+        if notice.core_error {
+            self.close_stream();
+            self.root_error(notice.text.clone());
             return;
         }
-        if notice.level.as_known() == Some(Level::LEVEL_RETRY) {
+        if kit::resets_output(notice) {
+            let partial = self.streaming.is_some() || self.thinking.is_some();
             self.close_stream();
-        } else {
-            self.pause_stream();
+            if partial {
+                let said = "provider attempt failed · partial output above";
+                self.note(said.into(), theme::MUTED);
+            }
         }
-        self.push(Kind::Note {
-            rows: notice
-                .text
-                .lines()
-                .enumerate()
-                .map(|(i, line)| {
-                    Line::from(vec![
-                        Span::styled(
-                            if i == 0 { glyph } else { "  " },
-                            Style::default().fg(colour),
-                        ),
-                        Span::styled(line.to_string(), Style::default().fg(colour)),
-                    ])
-                })
-                .collect(),
-            gap: false,
-        });
+        match kit::file(notice) {
+            Ok(filed) => {
+                if filed.say {
+                    self.say(&filed.message);
+                }
+                self.diagnostic(filed.severity, filed.source, filed.message);
+            }
+            Err(message) => {
+                self.pause_stream();
+                self.answered(&message);
+            }
+        }
     }
 
     pub(crate) fn name_saved(&mut self, saved: names::Saved, path: Option<&Path>) {
@@ -1237,7 +1246,9 @@ impl App {
             }
         }
         if let Err(error) = saved.result {
-            self.diagnostic(format!("session name not saved: {error}"));
+            let text = format!("session name not saved: {error}");
+            self.say(&text);
+            self.diagnostic(Severity::Error, "session", text);
         }
     }
 
@@ -1275,6 +1286,12 @@ impl App {
                 theme::WARN
             };
             self.note(lost.line, colour);
+            let severity = if lost.for_good {
+                Severity::Error
+            } else {
+                Severity::Warning
+            };
+            self.diagnostic(severity, link::CONNECTION, lost.diagnostic);
         }
         self.dirty = true;
     }
@@ -1288,10 +1305,27 @@ impl App {
                 || self.blocks.iter().rev().take(8).any(|b| b.volatile()))
     }
 
-    /// A notice from the terminal's own host, not the conversation.
-    pub fn diagnostic(&mut self, text: String) {
+    /// Say `text`, its first line, on the status bar until the next key.
+    pub fn say(&mut self, text: &str) {
         self.message = Some(text.lines().next().unwrap_or_default().to_string());
         self.dirty = true;
+    }
+
+    /// Keep `message` for Ctrl-W; the status bar counts it.
+    pub fn diagnostic(&mut self, severity: Severity, source: impl Into<String>, message: String) {
+        let mut log = self
+            .diagnostics
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        log.push(severity, source.into(), message);
+        self.dirty = true;
+    }
+
+    fn root_error(&mut self, error: String) {
+        self.turn_failed.get_or_insert_with(|| {
+            bruh_tui::clip_columns(error.lines().next().unwrap_or_default(), 400)
+        });
+        self.diagnostic(Severity::Error, "root", error);
     }
 
     fn turn_ended(&mut self, ended: pb::TurnEnded) {
@@ -1323,12 +1357,15 @@ impl App {
             self.status.cost = cost.clone();
         }
         let stopped = ended.reason.as_known() == Some(pb::turn_ended::Reason::REASON_STOPPED);
-        let failed = !ended.error.is_empty();
-        if failed && !stopped {
-            self.sign_in_due = true;
+        if !ended.error.is_empty() {
+            self.sign_in_due = !stopped;
+            self.root_error(ended.error);
+        }
+        let failed = self.turn_failed.is_some();
+        if let Some(error) = self.turn_failed.take().filter(|_| !stopped) {
             self.push(Kind::Note {
                 rows: vec![Line::styled(
-                    format!("✘ {}", ended.error),
+                    format!("✘ {error}"),
                     Style::default().fg(theme::ERR),
                 )],
                 gap: true,
@@ -2081,6 +2118,12 @@ impl App {
                 };
             }
             KeyCode::Char('l') if ctrl => return Action::Redraw,
+            // In a draft it deletes a word.
+            KeyCode::Char('w')
+                if ctrl && (self.composer.is_empty() || self.focus == Focus::Transcript) =>
+            {
+                return Action::Open(Panel::Diagnostics);
+            }
             KeyCode::Char('c') | KeyCode::Char('C') if ctrl && shift => {
                 return self.copy_selection();
             }

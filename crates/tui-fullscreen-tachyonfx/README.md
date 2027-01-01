@@ -109,6 +109,7 @@ moves through a panel's rows.
 | Ctrl-B | background tasks |
 | Ctrl-T | agents |
 | Ctrl-R | tool outputs |
+| Ctrl-W in an empty composer, `:diagnostics` | diagnostics: notices, retries and errors in full, counted on the status bar |
 | F1, `?` in an empty composer | keys |
 
 `:` in the composer is the command line, with the inline terminal's commands
@@ -187,5 +188,5 @@ On exit the transcript's last 2,000 rows are written to the normal screen
 
 Viewing another agent's conversation, `--think` expansion, status palette
 customization,
-`:delivery`, `:diagnostics`, `:scripts`, images, the script call log past what a result itemized
+`:delivery`, `:scripts`, images, the script call log past what a result itemized
 (`ListExecutionCalls`).
