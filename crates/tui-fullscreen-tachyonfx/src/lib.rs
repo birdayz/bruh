@@ -758,6 +758,17 @@ async fn run(
             event = keys.read_event() => match event {
                 Some(Ok(event)) => {
                     input = true;
+                    // Enter can reach the reader before the resize event. The
+                    // card sees its own dimensions, not the terminal's.
+                    if let Some(host) = &mut app.overlay
+                        && let crossterm::event::Event::Key(key) = &event
+                        && key.code == crossterm::event::KeyCode::Enter
+                    {
+                        let area = terminal.get_frame().area();
+                        if crossterm::terminal::size().ok() != Some((area.width, area.height)) {
+                            host.panel.resized();
+                        }
+                    }
                     action = app.event(event);
                 }
                 // The terminal is gone: nobody asked to stop, so an owned

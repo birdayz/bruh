@@ -363,6 +363,13 @@ async fn requirements_need_confirmation_then_retry_and_continue_automatically() 
     assert!(setup.asks());
     press(&mut setup, KeyCode::Enter);
     assert_eq!(advance(&mut setup).await, Step::Stay);
+    let short = drawn(&mut setup, 80, 10);
+    assert!(
+        short.contains("Download failed") && short.contains("Enlarge terminal"),
+        "{short}"
+    );
+    press(&mut setup, KeyCode::Enter);
+    assert_eq!(*host.preparations.lock().unwrap(), [false, true]);
     assert!(drawn(&mut setup, 40, 16).contains("Download failed"));
     assert!(setup.asks());
     press(&mut setup, KeyCode::Enter);
@@ -413,6 +420,11 @@ async fn installation_needs_a_drawn_disclosure_even_after_a_resize() {
     );
     press(&mut setup, KeyCode::Enter);
     assert_eq!(*host.preparations.lock().unwrap(), [false]);
+    let wrapped = drawn(&mut setup, 36, 16);
+    assert!(
+        wrapped.contains("Enter downloads") && wrapped.contains("from npm"),
+        "{wrapped}"
+    );
     let short = drawn(&mut setup, 80, 12);
     assert!(
         short.contains("✗ Local tool")

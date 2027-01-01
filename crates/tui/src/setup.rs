@@ -10,8 +10,6 @@ use anyhow::Result;
 use bruh_core::provider::ProviderId;
 use bruh_proto::pb;
 use crossterm::event::{Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
-#[cfg(not(test))]
-use crossterm::terminal::size as terminal_size;
 use futures_util::future::BoxFuture;
 use futures_util::{StreamExt, stream::BoxStream};
 use pb::__buffa::oneof::save_provider_setup_response::Result as Saved;
@@ -24,12 +22,6 @@ use ratatui::widgets::{Paragraph, Wrap};
 use crate::input::Input;
 use crate::overlays::{CHANGED, Overlay, SignIn, Step, select_action};
 use crate::{link, panel, view};
-
-// In-memory test frames do not belong to the developer's terminal.
-#[cfg(test)]
-fn terminal_size() -> std::io::Result<(u16, u16)> {
-    Ok((u16::MAX, u16::MAX))
-}
 
 pub const RETRY_HINT: &str = "Use :setup to check or change your provider.";
 
@@ -160,7 +152,17 @@ impl Setup {
     /// What the terminal read.
     pub(crate) fn event(&mut self, event: Event) -> Step {
         match event {
-            Event::Key(key) if key.kind == KeyEventKind::Press => self.key(key),
+            Event::Key(key) if key.kind == KeyEventKind::Press => {
+                // Input can beat SIGWINCH to the reader. These panels fill
+                // the terminal, unlike a live fullscreen overlay.
+                if key.code == KeyCode::Enter
+                    && self.install_shown.is_some()
+                    && self.install_shown != crossterm::terminal::size().ok()
+                {
+                    self.resized();
+                }
+                self.key(key)
+            }
             Event::Resize(..) => {
                 self.resized();
                 Step::Stay
@@ -757,28 +759,26 @@ impl Overlay for Setup {
                         .collect();
                     let needed = missing.len() + action.len();
                     if item.installable && !busy {
-                        if needed > top.height as usize
+                        if needed + usize::from(!item.error.is_empty()) > top.height as usize
                             || top.width == 0
                             || item.action.trim().is_empty()
                             || action.iter().any(|line| line.width() > width)
                         {
                             self.install_shown = None;
                             frame.render_widget(ratatui::widgets::Clear, frame.area());
+                            let mut message = "Enlarge terminal to confirm installation".to_owned();
+                            if !item.error.is_empty() {
+                                message.push_str(&format!("\n✗ {}", item.error));
+                            }
                             frame.render_widget(
-                                Paragraph::new(
-                                    "Enlarge terminal to confirm installation · Esc back",
-                                )
-                                .wrap(Wrap { trim: false }),
+                                Paragraph::new(message).wrap(Wrap { trim: false }),
                                 frame.area(),
                             );
                             return;
                         }
-                        // The live fullscreen panel is a card, smaller than the terminal.
                         let area = frame.area();
-                        let shown = terminal_size()
-                            .ok()
-                            .filter(|&(w, h)| w >= area.width && h >= area.height);
-                        self.asks |= shown.is_some() && self.install_shown != shown;
+                        let shown = Some((area.width, area.height));
+                        self.asks |= self.install_shown != shown;
                         self.install_shown = shown;
                     }
                     lines.extend(missing);
@@ -863,16 +863,9 @@ impl Overlay for Setup {
                             .iter()
                             .find(|line| !line.met)
                             .is_some_and(|line| line.installable);
-                        // Input can beat SIGWINCH to the reader. Never accept Enter
-                        // against the pre-resize disclosure in that case.
-                        if install
-                            && (self.install_shown.is_none()
-                                || self.install_shown != terminal_size().ok())
-                        {
-                            self.install_shown = None;
-                            return Step::Stay;
+                        if !install || self.install_shown.is_some() {
+                            self.prepare(install);
                         }
-                        self.prepare(install);
                     }
                     _ => {}
                 }
