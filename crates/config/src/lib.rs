@@ -12,7 +12,7 @@ mod memory;
 pub mod runtime;
 mod schema;
 
-pub use credentials::{StoredKeys, credentials_path, load_keys, save_key};
+pub use credentials::{StoredKeys, credentials_path, load_keys, load_startup_keys, save_key};
 #[cfg(feature = "test-support")]
 #[doc(hidden)]
 pub use example_fragments::reference_fragments;
@@ -27,13 +27,13 @@ pub use schema::{
     DEFAULT_MCP_CATALOG_TTL, DEFAULT_MCP_MAX_OUTPUT_BYTES, DEFAULT_SECRETS_TTL_SECS, EditSettings,
     ExposeUsernamesMode, FeatureFlags, Highlight, HttpMcpServer, HttpMcpTransport,
     MAX_SECRETS_TTL_SECS, MarkdownPalette, Mcp, McpServer, OneShotSettings, Palette,
-    PromptSettings, ReadSettings, ResizeScrollback, Retired, RetryBackoffSettings, RetrySettings,
-    Rgb, ScriptBackgroundSettings, ScriptExecutionSettings, ScriptForegroundSettings,
-    ScriptSettings, SecretsSettings, Selection, SpeechCaptureSettings, SpeechServer,
-    SpeechSettings, SpeechTerminalSettings, StatePalette, StateStylePalette, StatusPalette,
-    StdioMcpServer, SyntaxPalette, ToolMode, ToolsSettings, Tui, TuiColors, TuiTheme, TurnPalette,
-    VaultSettings, WriteSettings, default_path, forget_sandbox, load, load_sandboxes, mcp_url,
-    remove_computer_provider, reserve_sandbox, reserve_sandbox_with_spec,
+    PromptSettings, ReadSettings, Replaced, ResizeScrollback, Retired, RetryBackoffSettings,
+    RetrySettings, Rgb, ScriptBackgroundSettings, ScriptExecutionSettings,
+    ScriptForegroundSettings, ScriptSettings, SecretsSettings, Selection, SpeechCaptureSettings,
+    SpeechServer, SpeechSettings, SpeechTerminalSettings, StatePalette, StateStylePalette,
+    StatusPalette, StdioMcpServer, SyntaxPalette, ToolMode, ToolsSettings, Tui, TuiColors,
+    TuiTheme, TurnPalette, VaultSettings, WriteSettings, default_path, forget_sandbox, load,
+    load_sandboxes, mcp_url, remove_computer_provider, reserve_sandbox, reserve_sandbox_with_spec,
     reserve_sandbox_with_spec_and_id, sandboxes_path, save_computer_provider, save_mcp_enabled,
     save_mcp_settings, save_provider_setup, save_selection, update_mcp_server, validate,
 };

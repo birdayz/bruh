@@ -213,52 +213,71 @@ impl Setup {
     ) -> impl Future<Output = Result<(), Refused>> + use<> {
         let (live, config, paths) = (self.live.clone(), self.config.clone(), self.paths.clone());
         let selected = self.selected.clone();
-        let select = selection.is_some();
+        let requested = selection.clone();
         async move {
             let _saving = saving;
             let writer = live.clone();
             let target = id.clone();
             let replacement = key.clone();
-            let expected =
-                tokio::task::spawn_blocking(move || {
-                    let address = address
-                        .as_ref()
-                        .map(|(setting, value)| (*setting, value.as_str()));
-                    let mut changed = false;
-                    let result = bruh_config::save_provider_setup(
-                        &paths.config,
-                        &target,
-                        address,
-                        selection,
-                        |current| {
-                            ensure!(
-                                writer.kinds().entry(current, &target)? == checked,
-                                "settings for `{target}` changed; check again"
-                            );
-                            if let Some(key) = replacement {
-                                let key = key.as_ref().map(|key| key.as_str());
-                                changed = bruh_config::save_key(&paths.credentials, &target, key)?;
-                            }
-                            Ok(())
-                        },
-                    );
-                    result.map_err(|error| {
-                        if changed {
-                            Refused::Error(error.context(
-                                "credentials saved, but config.yaml could not be replaced",
-                            ))
-                        } else {
-                            Refused::Problem(error)
+            let expected = tokio::task::spawn_blocking(move || {
+                let address = address
+                    .as_ref()
+                    .map(|(setting, value)| (*setting, value.as_str()));
+                let key = replacement
+                    .as_ref()
+                    .map(|key| key.as_deref().map(String::as_str));
+                let mut changed = false;
+                let mut address_saved = false;
+                let result = bruh_config::save_provider_setup(
+                    &paths.config,
+                    &target,
+                    address,
+                    selection,
+                    |current| {
+                        ensure!(
+                            writer.kinds().entry(current, &target)? == checked,
+                            "settings for `{target}` changed; check again"
+                        );
+                        if let Some(key) = key {
+                            // On a move, neither address can use the other's key.
+                            let now = if address.is_some() { None } else { key };
+                            changed = bruh_config::save_key(&paths.credentials, &target, now)?;
                         }
-                    })?;
-                    let mut expected = checked;
-                    if let Some((setting, value)) = address {
-                        expected[setting] = value.into();
+                        Ok(())
+                    },
+                    || {
+                        address_saved = true;
+                        if let Some(Some(key)) = key {
+                            bruh_config::save_key(&paths.credentials, &target, Some(key))?;
+                        }
+                        Ok(())
+                    },
+                );
+                result.map_err(|error| {
+                    if error.is::<bruh_config::Replaced>() {
+                        Refused::Error(error)
+                    } else if address_saved {
+                        Refused::Error(
+                            error.context("config.yaml saved, but the new key could not be stored"),
+                        )
+                    } else if changed {
+                        Refused::Error(
+                            error.context(
+                                "credentials saved, but config.yaml could not be replaced",
+                            ),
+                        )
+                    } else {
+                        Refused::Problem(error)
                     }
-                    Ok::<_, Refused>(expected)
-                })
-                .await
-                .context("saving was interrupted")??;
+                })?;
+                let mut expected = checked;
+                if let Some((setting, value)) = address {
+                    expected[setting] = value.into();
+                }
+                Ok::<_, Refused>(expected)
+            })
+            .await
+            .context("saving was interrupted")??;
             config
                 .settle()
                 .await
@@ -268,12 +287,16 @@ impl Setup {
                     live.kinds().entry(&current.value, &id)? == expected,
                     "saved, but not in use: settings for `{id}` changed"
                 );
+                ensure!(
+                    requested.is_none() || current.value.selection == requested,
+                    "saved, but not in use: the host did not adopt the selection"
+                );
                 if let Some(key) = key {
                     live.set_key(&current.value, &id, key.as_ref().map(|key| key.as_str()));
                 }
                 Ok(())
             })?;
-            if select {
+            if requested.is_some() {
                 selected.store(true, Ordering::SeqCst);
             }
             live.settle()
@@ -304,6 +327,13 @@ impl Setup {
             return Err(anyhow::anyhow!("setup stores no key for `{id}`").into());
         }
 
+        let storing_key = request.key.as_ref().is_some_and(|key| !key.is_empty());
+        if setup.server.is_some() && storing_key && request.address.is_none() {
+            return Err(Refused::Problem(anyhow::anyhow!(
+                "confirm the server address with its key"
+            )));
+        }
+        let checked = self.live.kinds().entry(&config, id)?;
         let mut draft = (*config).clone();
         let mut address = None;
         if let Some(new) = &request.address {
@@ -313,8 +343,10 @@ impl Setup {
                 .with_context(|| format!("setup saves no address for `{id}`"))?;
             let new = new.trim_end_matches('/');
             let in_use = row.address.as_ref().map(|(address, _)| address.as_str());
-            if in_use.map(|address| address.trim_end_matches('/')) != Some(new) {
-                check_address(new).map_err(Refused::Problem)?;
+            check_address(new).map_err(Refused::Problem)?;
+            if in_use.map(|address| address.trim_end_matches('/')) != Some(new)
+                || (storing_key && checked[server.setting].is_null())
+            {
                 put_setting(&mut draft, id, server.setting, new);
                 address = Some((server.setting, new.to_string()));
             }
@@ -343,6 +375,7 @@ impl Setup {
             match (&request.model, default_model(&*provider).await?) {
                 (Some(model), _) => model.clone(),
                 (None, Ok(model)) => model,
+                (None, Err(_)) if !request.select => provider.default_model().to_string(),
                 (None, Err(models)) => {
                     return Ok(SetupResult::ChooseModel(Box::new(pb::SetupModels {
                         models,
@@ -360,7 +393,6 @@ impl Setup {
         let key = key.map(|key| key.map(|key| zeroize::Zeroizing::new(key.to_string())));
         // From here on a caller who leaves changes nothing: the files and the
         // running host have to agree.
-        let checked = self.live.kinds().entry(&config, id)?;
         let commit = self.commit(id.clone(), checked, key, address, selection, saving);
         let saved = tokio::spawn(commit).await;
         saved.context("saving was interrupted")??;

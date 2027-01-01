@@ -8,7 +8,7 @@ use anyhow::{Context, Result, ensure};
 use bruh_core::provider::ProviderId;
 use serde::{Deserialize, Serialize};
 
-use crate::schema::{config_write_lock, default_path, write_private};
+use crate::schema::{Config, config_write_lock, default_path, load, write_private};
 
 const VERSION: u32 = 1;
 
@@ -40,6 +40,21 @@ struct File {
 
 pub fn credentials_path() -> PathBuf {
     default_path().with_file_name("credentials.json")
+}
+
+/// The caller may have read its settings long before constructing providers.
+/// Never pair that snapshot with keys saved for different server addresses.
+pub fn load_startup_keys(config_path: &Path, startup: &Config) -> Result<StoredKeys> {
+    let path = config_path.with_file_name("credentials.json");
+    if !path.try_exists()? {
+        return Ok(StoredKeys::default());
+    }
+    let _lock = config_write_lock(config_path)?;
+    ensure!(
+        load(config_path)?.providers == startup.providers,
+        "provider settings changed during startup; restart to use stored keys"
+    );
+    load_keys(&path)
 }
 
 /// The stored keys; none when there is no file.

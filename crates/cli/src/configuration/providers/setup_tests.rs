@@ -401,6 +401,19 @@ async fn a_model_is_asked_for_only_when_the_default_is_not_offered() {
     };
     assert_eq!(fixture.saved(chosen).await, "two");
     assert_eq!(fixture.setup.selected().unwrap().model, "two");
+    // A reconnect still checks the catalog but has no choice to make.
+    let reconnect = |key| SetupRequest {
+        select: false,
+        ..with_key("shop", key)
+    };
+    assert!(
+        fixture
+            .problem(reconnect("sk-bad"))
+            .await
+            .starts_with("401:")
+    );
+    fixture.saved(reconnect("others")).await;
+    assert_eq!(fixture.setup.selected().unwrap().model, "two");
 }
 
 #[tokio::test]
@@ -452,6 +465,50 @@ async fn an_address_is_saved_beside_comments_and_never_gets_the_old_key() {
 }
 
 #[tokio::test]
+async fn a_server_key_is_bound_to_the_confirmed_address_across_restarts() {
+    let original = "https://first.example/v1";
+    let changed = "https://second.example/v1";
+    let fixture = Fixture::new("", "", original).await;
+    fixture.problem(with_key("den", "new")).await;
+    assert!(fixture.files().is_empty());
+    let startup = bruh_config::Config::default();
+    fixture
+        .saved(SetupRequest {
+            select: false,
+            address: Some(original.into()),
+            ..with_key("den", "new")
+        })
+        .await;
+    let path = fixture.dir.path().join("config.yaml");
+    // Another process read config before this host saved the key.
+    assert!(bruh_config::load_startup_keys(&path, &startup).is_err());
+    let config = bruh_config::load(&path).unwrap();
+    let keys = bruh_config::load_startup_keys(&path, &config).unwrap();
+    assert_eq!(keys.iter().next().unwrap().1, "new");
+    let files = fixture.files();
+    let restarted = Fixture::new(&files[0].1, &files[1].1, changed).await;
+    assert_eq!(
+        restarted.settings("den"),
+        serde_json::json!({"url": original, "token": "new"})
+    );
+}
+
+#[tokio::test]
+async fn an_uneditable_address_leaves_the_old_key_alone() {
+    let config = "version: 1\nproviders: {den: {default: {url: 'https://old.example/v1'}}}\n";
+    let keys = r#"{"version": 1, "keys": {"den/default": "old"}}"#;
+    let fixture = Fixture::new(config, keys, NOWHERE).await;
+    let before = fixture.files();
+    fixture
+        .problem(SetupRequest {
+            address: Some("https://new.example/v1".into()),
+            ..with_key("den", "new")
+        })
+        .await;
+    assert_eq!(fixture.files(), before);
+}
+
+#[tokio::test]
 async fn setup_refuses_what_it_did_not_offer_and_a_second_save_meanwhile() {
     let config = "version: 1\nproviders:\n  shop:\n    default: {token: k}\n  club: {}\n";
     let fixture = Fixture::new(config, "", NOWHERE).await;
@@ -468,7 +525,10 @@ async fn setup_refuses_what_it_did_not_offer_and_a_second_save_meanwhile() {
         assert!(fixture.save(refused).await.is_err());
     }
     {
-        let slow = fixture.setup.save(with_key("den", "slow"));
+        let slow = fixture.setup.save(SetupRequest {
+            address: Some(NOWHERE.into()),
+            ..with_key("den", "slow")
+        });
         tokio::pin!(slow);
         assert!(futures_util::poll!(&mut slow).is_pending());
         let error = fixture.save(request("shop")).await.err().unwrap();
@@ -639,7 +699,7 @@ async fn a_provider_that_never_answers_is_given_up() {
     tokio::pin!(save);
     assert!(futures_util::poll!(&mut save).is_pending());
     // The file watcher holds a blocking worker, so time cannot auto-advance.
-    tokio::time::advance(LIST).await;
+    tokio::time::advance(LIST + Duration::from_millis(1)).await;
     let SetupResult::Problem(problem) = save.await.unwrap() else {
         panic!("expected a problem");
     };

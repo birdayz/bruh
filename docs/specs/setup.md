@@ -83,7 +83,8 @@ Then the conversation opens, with one line: the provider, the model, where the k
 went, and how to change the model. There is no model step, no effort step and no
 question about defaults: the provider's default model is used at its default
 effort. Only when the provider's list does not contain its default model and has
-more than one does setup ask which.
+more than one does setup ask which, and only when selecting a model. Reconnecting
+a chosen instance still checks the list but never asks for a model.
 
 ### The check
 
@@ -163,8 +164,11 @@ configured.
 Instances are kept or rebuilt by their effective settings, the stored key and the
 shared settings included, so replacing a key rebuilds exactly that instance. The
 host that saved it has it at once; another bruh process reads the file when it
-starts. A running host that follows an address change stops using its cached key
-for that instance; only the host that saved it knows a replacement key.
+starts. A running host that follows a declared server address change made by
+setup stops using its cached key there; only the host that saved it knows a
+replacement key. Startup rechecks the provider settings under the config lock
+when loading keys. If they changed in between, it reports that and uses no
+stored keys rather than pairing new keys with stale settings.
 
 A key entered in setup:
 
@@ -188,7 +192,8 @@ In `config.yaml`, under its lock and applied to the file as it is at that moment
 
 - `selection`, as the model picker writes it;
 - a server's address, as `providers.<type>.<name>.<setting>`, when it is not the
-  one already in use. The screen names the file.
+  one already in use or a key is being saved and the address is not in the file.
+  The screen names the file.
 
 Comments, order and everything else stay as they are. Where the address cannot be
 added in place, for example to a section written on one line, setup changes nothing
@@ -201,8 +206,20 @@ so.
 
 The host checks the current file under its lock, also for key-only saves.
 If this instance has changed while its models were checked, setup asks for a retry.
-The key is written first, so a crash in between leaves a stored key and the old
-selection. Environment variables are never written or copied.
+Setup saves only the validated address the person submitted, even when it
+started as a suggestion from the environment. It never silently copies a
+variable. The confirmed address lives in the existing provider setting, not a
+second address record in the credentials file. Changing endpoints by hand,
+including for kinds without a declared server, does not remove stored keys:
+log out first.
+
+The host prepares the edit before touching credentials and holds the config
+lock across both writes. Normally the key goes first, so a crash may leave a
+stored key and the old selection. To move a server, it removes any old key,
+replaces and syncs the config, then writes any new key. An interrupted move may
+leave either address without a key, never the other address's key. After any
+replacement, a failure is reported as a host error, including when a directory
+sync failed and durability is uncertain.
 
 The selection is not changed when setup opened because a chosen instance was not
 ready: that instance gets its key and the conversation that asked for it opens.

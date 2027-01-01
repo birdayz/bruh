@@ -1665,12 +1665,15 @@ fn check_config_size(text: &str) -> Result<()> {
 /// never rewrites the file for an address: where the setting cannot be added in
 /// place, nothing is written and the error holds the lines to add by hand.
 /// `before` runs once the edit is known to work, before the file is replaced.
+/// When writing an address, `after_address` runs only after the rename and
+/// parent sync. Both callbacks run under the config lock.
 pub fn save_provider_setup(
     path: &Path,
     id: &ProviderId,
     address: Option<(&str, &str)>,
     selection: Option<Selection>,
     before: impl FnOnce(&Config) -> Result<()>,
+    after_address: impl FnOnce() -> Result<()>,
 ) -> Result<()> {
     let Some((setting, value)) = address else {
         return match selection {
@@ -1727,7 +1730,8 @@ pub fn save_provider_setup(
     check_config_size(&patched)?;
     let staged = stage_private(path, patched.as_bytes())?;
     before(&current)?;
-    staged.replace()
+    staged.replace()?;
+    after_address()
 }
 
 pub fn save_mcp_enabled(path: &Path, id: &str, enabled: bool) -> Result<()> {
@@ -2953,10 +2957,26 @@ struct Staged {
     target: PathBuf,
 }
 
+/// A failed sync cannot undo a successful rename. Callers must not treat
+/// this as a validation error and tell a person that nothing was written.
+#[derive(Debug)]
+pub struct Replaced(PathBuf);
+
+impl fmt::Display for Replaced {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(
+            f,
+            "{} replaced, but durability is uncertain",
+            self.0.display()
+        )
+    }
+}
+
 impl Staged {
     fn replace(self) -> Result<()> {
         self.file.persist(&self.target)?;
         sync_parent(self.target.parent().unwrap_or_else(|| Path::new(".")))
+            .context(Replaced(self.target))
     }
 }
 
@@ -4688,7 +4708,8 @@ providers: {custom: {future: {}}}
                 effort: None,
             };
             let address = Some(("base_url", "https://new.example/v1"));
-            save_provider_setup(&path, &id, address, Some(selection), |_| Ok(())).unwrap();
+            save_provider_setup(&path, &id, address, Some(selection), |_| Ok(()), || Ok(()))
+                .unwrap();
             std::fs::read_to_string(&path).unwrap()
         };
         let selection =
@@ -4741,6 +4762,28 @@ providers: {custom: {future: {}}}
     }
 
     #[test]
+    fn a_failed_config_rename_never_installs_the_new_server_key() {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("config.yaml");
+        let id = ProviderId::default_instance("server");
+        let address = Some(("base_url", "https://new.example/v1"));
+        let result = save_provider_setup(
+            &path,
+            &id,
+            address,
+            None,
+            |_| {
+                // Make the prepared rename fail, after validation.
+                std::fs::create_dir(&path)?;
+                Ok(())
+            },
+            || panic!("a new key must not be installed"),
+        );
+        assert!(result.is_err());
+        assert!(path.is_dir());
+    }
+
+    #[test]
     fn setup_writes_nothing_where_an_address_cannot_be_added_in_place() {
         let temp = tempfile::tempdir().unwrap();
         let path = temp.path().join("config.yaml");
@@ -4752,9 +4795,14 @@ providers: {custom: {future: {}}}
         ] {
             std::fs::write(&path, text).unwrap();
             let address = Some(("base_url", "https://new.example/v1"));
-            let error = save_provider_setup(&path, &id, address, None, |_| {
-                panic!("nothing else may be written either")
-            })
+            let error = save_provider_setup(
+                &path,
+                &id,
+                address,
+                None,
+                |_| panic!("nothing else may be written either"),
+                || panic!("the address was not saved"),
+            )
             .unwrap_err();
             assert_eq!(std::fs::read_to_string(&path).unwrap(), text);
             if !text.ends_with("[\n") {
