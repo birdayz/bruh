@@ -2059,11 +2059,15 @@ fn save_sandboxes(
     write_private(&sandboxes_path(config), &bytes)
 }
 
+pub(crate) fn config_lock_path(path: &Path) -> PathBuf {
+    let mut name = path.as_os_str().to_os_string();
+    name.push(".lock");
+    PathBuf::from(name)
+}
+
 // Computer/MCP toggles and provider selection share atomic read/modify/write.
 pub(crate) fn config_write_lock(path: &Path) -> Result<std::fs::File> {
     std::fs::create_dir_all(path.parent().unwrap_or_else(|| Path::new(".")))?;
-    let mut name = path.as_os_str().to_os_string();
-    name.push(".lock");
     let mut options = std::fs::OpenOptions::new();
     options.read(true).write(true).create(true).truncate(false);
     #[cfg(unix)]
@@ -2071,7 +2075,7 @@ pub(crate) fn config_write_lock(path: &Path) -> Result<std::fs::File> {
         use std::os::unix::fs::OpenOptionsExt;
         options.mode(0o600).custom_flags(libc::O_NOFOLLOW);
     }
-    let file = options.open(PathBuf::from(name))?;
+    let file = options.open(config_lock_path(path))?;
     file.lock()?;
     Ok(file)
 }

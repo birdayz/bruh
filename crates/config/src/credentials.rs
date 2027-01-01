@@ -8,7 +8,9 @@ use anyhow::{Context, Result, ensure};
 use bruh_core::provider::ProviderId;
 use serde::{Deserialize, Serialize};
 
-use crate::schema::{Config, config_write_lock, default_path, load, write_private};
+use crate::schema::{
+    Config, config_lock_path, config_write_lock, default_path, load, write_private,
+};
 
 const VERSION: u32 = 1;
 
@@ -46,12 +48,25 @@ pub fn credentials_path() -> PathBuf {
 /// Never pair that snapshot with keys saved for different server addresses.
 pub fn load_startup_keys(config_path: &Path, startup: &Config) -> Result<StoredKeys> {
     let path = config_path.with_file_name("credentials.json");
-    let _lock = config_write_lock(config_path)?;
-    ensure!(
-        load(config_path)?.providers == startup.providers,
-        "provider settings changed during startup; restart to use stored keys"
-    );
-    load_keys(&path)
+    let read = || {
+        ensure!(
+            load(config_path)?.providers == startup.providers,
+            "provider settings changed during startup; restart to use stored keys"
+        );
+        load_keys(&path)
+    };
+    // Writers create the lock before either write and never unlink it. A
+    // first writer racing a read forces a second read under that lock.
+    let lock = config_lock_path(config_path);
+    if !lock.try_exists()? {
+        let snapshot = read();
+        if !lock.try_exists()? {
+            return snapshot;
+        }
+    }
+    let file = std::fs::File::open(lock)?;
+    file.lock_shared()?;
+    read()
 }
 
 /// The stored keys; none when there is no file.
@@ -142,6 +157,17 @@ mod tests {
         }
         assert!(save_key(&path, &id("one"), None).unwrap());
         assert_eq!(stored(&path), [("fixture/two".into(), "second".into())]);
+    }
+
+    #[test]
+    fn startup_needs_no_write_access_or_lock_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let config = dir.path().join("config.yaml");
+        let path = dir.path().join("credentials.json");
+        std::fs::write(&path, r#"{"version":1,"keys":{"fixture/one":"key"}}"#).unwrap();
+        let keys = load_startup_keys(&config, &Config::default()).unwrap();
+        assert_eq!(keys.iter().next(), Some((&id("one"), "key")));
+        assert!(!config_lock_path(&config).exists());
     }
 
     #[test]

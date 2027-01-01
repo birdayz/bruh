@@ -126,7 +126,13 @@ impl Fixture {
         let mut extensions = Extensions::default();
         let den = Box::leak(den.to_string().into_boxed_str());
         extensions.register_plugin(Kinds { den }).unwrap();
-        let process: Arc<ProcessPlugins> = Arc::new(extensions.initialize().unwrap());
+        let mut process = extensions.initialize().unwrap();
+        // Never probe the developer’s configured or default loopback server.
+        process
+            .providers
+            .providers
+            .retain(|kind| matches!(kind.name(), "den" | "shop" | "club" | "home" | "plain"));
+        let process: Arc<ProcessPlugins> = Arc::new(process);
         let startup = bruh_config::load(&paths.config).unwrap();
         let keys = bruh_config::load_keys(&paths.credentials).unwrap();
         let live = LiveProviders::start(process, &startup, Vec::new(), keys).unwrap();
@@ -338,6 +344,7 @@ async fn a_checked_key_is_saved_and_used_at_once_without_a_question() {
     };
     bruh_config::save_selection(&path, picked.clone()).unwrap();
     fixture.hub.handle().settle().await.unwrap();
+    fixture.live.settle().await.unwrap();
     assert_eq!(fixture.setup.selected(), Some(picked));
     let files = fixture.files();
     // Replaced, for a conversation that asked for this instance only.
@@ -632,6 +639,8 @@ async fn a_file_that_cannot_be_edited_or_used_is_said() {
     // Valid YAML, but the host cannot build this other provider from it.
     let keys = r#"{"version": 1, "keys": {"shop/default": "old"}}"#;
     let fixture = Fixture::new("version: 1\n", keys, NOWHERE).await;
+    fixture.saved(request("den")).await;
+    let previous = fixture.setup.selected().unwrap();
     let config = fixture.dir.path().join("config.yaml");
     let broken = "version: 1\nproviders:\n  club:\n    default: {nothing: known}\n";
     std::fs::write(&config, broken).unwrap();
@@ -641,7 +650,7 @@ async fn a_file_that_cannot_be_edited_or_used_is_said() {
     assert!(error.starts_with("saved, but not in use"), "{error}");
     assert!(error.contains("club"), "{error}");
     assert_eq!(fixture.settings("shop")["token"], "old");
-    assert!(fixture.setup.selected().is_none());
+    assert_eq!(fixture.setup.selected(), Some(previous));
 }
 
 #[tokio::test]

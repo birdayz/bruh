@@ -75,10 +75,10 @@ impl Setup {
     }
 
     /// What new conversations run on, once a save chose it: the selection
-    /// config.yaml has now.
+    /// config.yaml last supplied to a successful registry pass.
     pub(crate) fn selected(&self) -> Option<Selection> {
         let selected = self.selected.load(Ordering::SeqCst);
-        selected.then(|| self.config.current().value.selection.clone())?
+        selected.then(|| self.live.applied().current().selection.clone())?
     }
 
     /// Every key a check of `request` may use.

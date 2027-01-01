@@ -166,9 +166,11 @@ shared settings included, so replacing a key rebuilds exactly that instance. The
 host that saved it has it at once; another bruh process reads the file when it
 starts. A running host that follows a declared server address change made by
 setup stops using its cached key there; only the host that saved it knows a
-replacement key. Startup rechecks the provider settings under the config lock
-when loading keys. If they changed in between, it reports that and uses no
-stored keys rather than pairing new keys with stale settings.
+replacement key. Startup reads without creating a lock file. It rechecks the
+provider settings and keys under a shared lock if a writer has created the lock
+file before or during the read. If the provider settings changed in between, it
+reports that and uses no stored keys rather than pairing new keys with stale
+settings.
 
 A key entered in setup:
 
@@ -226,8 +228,10 @@ ready: that instance gets its key and the conversation that asked for it opens.
 
 The save answers once the host's registry has the instance, or with an error that
 says it is saved and why this host cannot use it. The host's default for
-new conversations follows the saved selection from then on, also over the
-`--provider` it was started with; that flag applies again at its next start.
+new conversations follows the saved selection as the provider registry adopts it.
+A failed rebuild keeps the previous default with its instances. The saved choice
+takes precedence over the `--provider` the host was started with; that flag
+applies again at its next start.
 Running conversations keep their instance. `:setup` in a conversation also selects
 the result there, like the model picker.
 
