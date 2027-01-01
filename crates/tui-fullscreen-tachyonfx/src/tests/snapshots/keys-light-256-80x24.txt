@@ -7,13 +7,13 @@
       Shift-/Alt-/Ctrl-Enter, Ctrl-J   new line
       Ctrl-Space                       dictate (Enter sends, Esc stops)
       Esc                              stop the running turn
+      ↑/↓                              move a line, then earlier messages
+      Ctrl-U / Ctrl-W                  delete to the start / a word
       Ctrl-C                           clear, or quit when empty
-      Ctrl-D                           quit
+      Ctrl-D                           quit, when empty
       Shift-Tab                        next reasoning effort
       :                                command line; Tab completes
     Panels
-      Ctrl-F  (:fork)                  fork the conversation and open the fo
-      Ctrl-N  (:browser)               view the browser
 ▎   ↑↓ PgUp/PgDn scroll  ·  Esc close
 ▎
 ▎
@@ -84,22 +84,22 @@
 14  39..78  @236 on @189
 14  78..80  @103 on @255
 15   0..2   @103 on @255
-15   2..78  @236 on @189
+15   2..4   @236 on @189
+15   4..39  @24 on @189
+15  39..78  @236 on @189
 15  78..80  @103 on @255
 16   0..2   @103 on @255
 16   2..4   @236 on @189
-16   4..10  @24 on @189 bold
-16  10..78  @236 on @189
+16   4..39  @24 on @189
+16  39..78  @236 on @189
 16  78..80  @103 on @255
 17   0..2   @103 on @255
-17   2..4   @236 on @189
-17   4..39  @24 on @189
-17  39..78  @236 on @189
+17   2..78  @236 on @189
 17  78..80  @103 on @255
 18   0..2   @103 on @255
 18   2..4   @236 on @189
-18   4..39  @24 on @189
-18  39..78  @236 on @189
+18   4..10  @24 on @189 bold
+18  10..78  @236 on @189
 18  78..80  @103 on @255
 19   0..2   @103 on @255
 19   2..78  @236 on @189

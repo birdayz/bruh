@@ -1,6 +1,8 @@
-//! The composer: a multi-line editor for the next message.
+//! The composer: the inline terminal's editor and its history, laid out in
+//! rows for a card.
 
-use unicode_segmentation::UnicodeSegmentation;
+use bruh_tui::dictation::Editor;
+use bruh_tui::kit::{Input, normalize_newlines};
 use unicode_width::UnicodeWidthStr;
 
 use crate::wrap;
@@ -10,9 +12,7 @@ pub const MAX_ROWS: usize = 8;
 
 #[derive(Default)]
 pub struct Composer {
-    text: String,
-    /// Byte offset of the caret.
-    cursor: usize,
+    input: Input,
     /// The text's laid out rows, for one width: a large paste is wrapped once
     /// per change, not once per frame.
     layout: Option<(usize, Vec<(usize, usize)>)>,
@@ -20,130 +20,63 @@ pub struct Composer {
 
 impl Composer {
     pub fn text(&self) -> &str {
-        &self.text
+        self.input.text()
     }
 
     pub fn is_empty(&self) -> bool {
-        self.text.is_empty()
+        self.input.is_empty()
     }
 
-    fn changed(&mut self) {
+    /// Change the text.
+    pub fn edit<R>(&mut self, edit: impl FnOnce(&mut Input) -> R) -> R {
         self.layout = None;
+        edit(&mut self.input)
+    }
+
+    /// Move the caret, which keeps the layout.
+    pub fn go<R>(&mut self, go: impl FnOnce(&mut Input) -> R) -> R {
+        go(&mut self.input)
+    }
+
+    /// Up a line, or from the first one to what was sent before. `false`
+    /// when there is neither.
+    pub fn up(&mut self) -> bool {
+        self.go(Input::up) || {
+            self.edit(Input::history_prev);
+            // Nothing blank is kept in the history.
+            !self.is_empty()
+        }
+    }
+
+    /// Down a line, or from the last one back through the history.
+    pub fn down(&mut self) {
+        if !self.go(Input::down) {
+            self.edit(Input::history_next);
+        }
     }
 
     pub fn insert(&mut self, text: &str) {
-        self.text.insert_str(self.cursor, text);
-        self.cursor += text.len();
-        self.changed();
+        self.edit(|input| input.insert_str(text));
     }
 
     /// A paste: line endings normalized, tabs kept.
     pub fn paste(&mut self, text: &str) {
-        let text = text.replace("\r\n", "\n").replace('\r', "\n");
-        self.insert(&text);
-    }
-
-    pub fn take(&mut self) -> String {
-        self.cursor = 0;
-        self.changed();
-        std::mem::take(&mut self.text)
+        self.insert(&normalize_newlines(text));
     }
 
     pub fn clear(&mut self) {
-        self.take();
-    }
-
-    fn prev_boundary(&self) -> usize {
-        self.text[..self.cursor]
-            .grapheme_indices(true)
-            .next_back()
-            .map_or(0, |(i, _)| i)
-    }
-
-    fn next_boundary(&self) -> usize {
-        self.text[self.cursor..]
-            .graphemes(true)
-            .next()
-            .map_or(self.cursor, |g| self.cursor + g.len())
-    }
-
-    pub fn backspace(&mut self) {
-        let at = self.prev_boundary();
-        self.text.replace_range(at..self.cursor, "");
-        self.cursor = at;
-        self.changed();
-    }
-
-    pub fn delete(&mut self) {
-        let at = self.next_boundary();
-        self.text.replace_range(self.cursor..at, "");
-        self.changed();
-    }
-
-    pub fn left(&mut self) {
-        self.cursor = self.prev_boundary();
-    }
-
-    pub fn right(&mut self) {
-        self.cursor = self.next_boundary();
-    }
-
-    fn line_start(&self) -> usize {
-        self.text[..self.cursor].rfind('\n').map_or(0, |i| i + 1)
-    }
-
-    fn line_end(&self) -> usize {
-        self.text[self.cursor..]
-            .find('\n')
-            .map_or(self.text.len(), |i| self.cursor + i)
-    }
-
-    pub fn home(&mut self) {
-        self.cursor = self.line_start();
-    }
-
-    pub fn end(&mut self) {
-        self.cursor = self.line_end();
-    }
-
-    /// Up a line, keeping the column; `false` on the first line.
-    pub fn up(&mut self) -> bool {
-        let start = self.line_start();
-        if start == 0 {
-            return false;
-        }
-        let col = self.text[start..self.cursor].width();
-        let prev_start = self.text[..start - 1].rfind('\n').map_or(0, |i| i + 1);
-        self.cursor = prev_start + column_byte(&self.text[prev_start..start - 1], col);
-        true
-    }
-
-    /// Down a line, keeping the column; `false` on the last line.
-    pub fn down(&mut self) -> bool {
-        let end = self.line_end();
-        if end == self.text.len() {
-            return false;
-        }
-        let col = self.text[self.line_start()..self.cursor].width();
-        let next_start = end + 1;
-        let next_end = self.text[next_start..]
-            .find('\n')
-            .map_or(self.text.len(), |i| next_start + i);
-        self.cursor = next_start + column_byte(&self.text[next_start..next_end], col);
-        true
+        self.edit(Input::clear);
     }
 
     /// Delete the word before the caret.
     pub fn delete_word(&mut self) {
-        let before = &self.text[..self.cursor];
-        let trimmed = before.trim_end();
-        let at = trimmed
+        let cursor = self.input.cursor();
+        let at = self.text()[..cursor]
+            .trim_end()
             .rmatch_indices(char::is_whitespace)
             .next()
             .map_or(0, |(i, space)| i + space.len());
-        self.text.replace_range(at..self.cursor, "");
-        self.cursor = at;
-        self.changed();
+        self.edit(|input| input.replace_range(at..cursor, ""));
     }
 
     /// Rows at `width`, as byte ranges of the text.
@@ -151,7 +84,7 @@ impl Composer {
         if self.layout.as_ref().is_none_or(|(w, _)| *w != width) {
             let mut rows = Vec::new();
             let mut start = 0;
-            for line in self.text.split('\n') {
+            for line in self.input.text().split('\n') {
                 for (from, to) in wrap::breaks(line, width) {
                     rows.push((start + from, start + to));
                 }
@@ -171,19 +104,19 @@ impl Composer {
     /// caret, and where the caret is among them (row, column).
     pub fn view(&mut self, width: usize, height: usize) -> (Vec<String>, (usize, usize)) {
         let (first, row) = self.window(width, height);
-        let cursor = self.cursor;
+        let cursor = self.input.cursor();
         let rows = self.rows(width).to_vec();
-        let col = self.text[rows[row].0..cursor.max(rows[row].0)].width();
+        let col = self.text()[rows[row].0..cursor.max(rows[row].0)].width();
         let shown = rows[first..(first + height).min(rows.len())]
             .iter()
-            .map(|(from, to)| self.text[*from..*to].replace('\t', " "))
+            .map(|(from, to)| self.text()[*from..*to].replace('\t', " "))
             .collect();
         (shown, (row - first, col.min(width)))
     }
 
     /// The first row shown at `width` and `height`, and the caret's row.
     fn window(&mut self, width: usize, height: usize) -> (usize, usize) {
-        let cursor = self.cursor;
+        let cursor = self.input.cursor();
         let rows = self.rows(width);
         // The caret's row: the last one starting at or before it, a row
         // break between two rows of a wrapped line belonging to the later.
@@ -210,7 +143,7 @@ impl Composer {
             if start >= end {
                 continue;
             }
-            let col = |at: usize| self.text[*from..at].replace('\t', " ").width();
+            let col = |at: usize| self.text()[*from..at].replace('\t', " ").width();
             placed.push((i - first, col(start), col(end)));
         }
         placed
@@ -218,38 +151,18 @@ impl Composer {
 }
 
 /// Dictation writes at the caret and rewrites its own words as they settle.
-impl bruh_tui::dictation::Editor for Composer {
+impl Editor for Composer {
     fn text(&self) -> &str {
-        &self.text
+        self.input.text()
     }
 
     fn cursor(&self) -> usize {
-        self.cursor
+        self.input.cursor()
     }
 
     fn replace_range(&mut self, range: std::ops::Range<usize>, text: &str) {
-        let mut end = range.end.min(self.text.len());
-        let mut start = range.start.min(end);
-        // A range from a text that has since changed under it: append.
-        if !self.text.is_char_boundary(start) || !self.text.is_char_boundary(end) {
-            (start, end) = (self.text.len(), self.text.len());
-        }
-        self.text.replace_range(start..end, text);
-        self.cursor = start + text.len();
-        self.changed();
+        self.edit(|input| input.replace_range(range, text));
     }
-}
-
-/// The byte offset of column `col` in `line`, or its end.
-fn column_byte(line: &str, col: usize) -> usize {
-    let mut w = 0;
-    for (i, g) in line.grapheme_indices(true) {
-        if w >= col {
-            return i;
-        }
-        w += g.width();
-    }
-    line.len()
 }
 
 #[cfg(test)]
@@ -262,7 +175,7 @@ mod tests {
         let mut c = Composer::default();
         c.insert("fix this please");
         for _ in 0.." please".len() {
-            c.left();
+            c.go(Input::left);
         }
         let mut splice = Splice::at(&c);
         splice.show(&mut c, "und", "dann");
@@ -279,10 +192,10 @@ mod tests {
         c.paste("one\r\ntwo three\r\nfour");
         assert_eq!(c.text(), "one\ntwo three\nfour");
         assert!(c.up());
-        c.home();
+        c.go(Input::home);
         c.insert(">");
         assert_eq!(c.text(), "one\n>two three\nfour");
-        c.end();
+        c.go(Input::end);
         c.delete_word();
         assert_eq!(c.text(), "one\n>two \nfour");
         assert_eq!(c.height(80), 3);

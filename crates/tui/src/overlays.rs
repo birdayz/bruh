@@ -1,6 +1,7 @@
 //! The inline terminal's panels as overlays another frontend draws where it
 //! likes: the same panel state, drawing and keys, and the same calls on the
-//! connection, without the inline terminal's alternate-screen loop. A
+//! connection, without the inline terminal's alternate-screen loop (which
+//! itself runs the two secret overlays). A
 //! full-screen renderer (`--fullscreen`) draws one into a part of its screen,
 //! routes keys to it, and waits on [`Overlay::changed`] beside its other
 //! events.

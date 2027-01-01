@@ -7,8 +7,10 @@
                   Shift-/Alt-/Ctrl-Enter, Ctrl-J   new line
                   Ctrl-Space                       dictate (Enter sends, Esc stops)
                   Esc                              stop the running turn
+                  ↑/↓                              move a line, then earlier messages
+                  Ctrl-U / Ctrl-W                  delete to the start / a word
                   Ctrl-C                           clear, or quit when empty
-                  Ctrl-D                           quit
+                  Ctrl-D                           quit, when empty
                   Shift-Tab                        next reasoning effort
                   :                                command line; Tab completes
                 Panels
@@ -19,8 +21,6 @@
                   :browser-profile                 choose a Firefox profile
                   Ctrl-P                           provider, model and effort
                   Ctrl-S                           saved sessions
-                  Ctrl-K                           skills
-                  Ctrl-M  (:mcp)                   MCP servers
                 ↑↓ PgUp/PgDn scroll  ·  Esc close
 ▎
 ▎ Message bruh
@@ -93,22 +93,22 @@
 14  51..106 #c0caf5 on #24283b
 14 106..120 #5c6078 on #1a1b26
 15   0..14  #5c6078 on #1a1b26
-15  14..106 #c0caf5 on #24283b
+15  14..16  #c0caf5 on #24283b
+15  16..51  #7aa2f7 on #24283b
+15  51..106 #c0caf5 on #24283b
 15 106..120 #5c6078 on #1a1b26
 16   0..14  #5c6078 on #1a1b26
 16  14..16  #c0caf5 on #24283b
-16  16..22  #7aa2f7 on #24283b bold
-16  22..106 #c0caf5 on #24283b
+16  16..51  #7aa2f7 on #24283b
+16  51..106 #c0caf5 on #24283b
 16 106..120 #5c6078 on #1a1b26
 17   0..14  #5c6078 on #1a1b26
-17  14..16  #c0caf5 on #24283b
-17  16..51  #7aa2f7 on #24283b
-17  51..106 #c0caf5 on #24283b
+17  14..106 #c0caf5 on #24283b
 17 106..120 #5c6078 on #1a1b26
 18   0..14  #5c6078 on #1a1b26
 18  14..16  #c0caf5 on #24283b
-18  16..51  #7aa2f7 on #24283b
-18  51..106 #c0caf5 on #24283b
+18  16..22  #7aa2f7 on #24283b bold
+18  22..106 #c0caf5 on #24283b
 18 106..120 #5c6078 on #1a1b26
 19   0..14  #5c6078 on #1a1b26
 19  14..16  #c0caf5 on #24283b

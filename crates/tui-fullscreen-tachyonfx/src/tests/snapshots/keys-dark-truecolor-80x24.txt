@@ -7,13 +7,13 @@
       Shift-/Alt-/Ctrl-Enter, Ctrl-J   new line
       Ctrl-Space                       dictate (Enter sends, Esc stops)
       Esc                              stop the running turn
+      ↑/↓                              move a line, then earlier messages
+      Ctrl-U / Ctrl-W                  delete to the start / a word
       Ctrl-C                           clear, or quit when empty
-      Ctrl-D                           quit
+      Ctrl-D                           quit, when empty
       Shift-Tab                        next reasoning effort
       :                                command line; Tab completes
     Panels
-      Ctrl-F  (:fork)                  fork the conversation and open the fo
-      Ctrl-N  (:browser)               view the browser
 ▎   ↑↓ PgUp/PgDn scroll  ·  Esc close
 ▎
 ▎
@@ -85,22 +85,22 @@
 14  39..78  #c0caf5 on #24283b
 14  78..80  #5c6078 on #1a1b26
 15   0..2   #5c6078 on #1a1b26
-15   2..78  #c0caf5 on #24283b
+15   2..4   #c0caf5 on #24283b
+15   4..39  #7aa2f7 on #24283b
+15  39..78  #c0caf5 on #24283b
 15  78..80  #5c6078 on #1a1b26
 16   0..2   #5c6078 on #1a1b26
 16   2..4   #c0caf5 on #24283b
-16   4..10  #7aa2f7 on #24283b bold
-16  10..78  #c0caf5 on #24283b
+16   4..39  #7aa2f7 on #24283b
+16  39..78  #c0caf5 on #24283b
 16  78..80  #5c6078 on #1a1b26
 17   0..2   #5c6078 on #1a1b26
-17   2..4   #c0caf5 on #24283b
-17   4..39  #7aa2f7 on #24283b
-17  39..78  #c0caf5 on #24283b
+17   2..78  #c0caf5 on #24283b
 17  78..80  #5c6078 on #1a1b26
 18   0..2   #5c6078 on #1a1b26
 18   2..4   #c0caf5 on #24283b
-18   4..39  #7aa2f7 on #24283b
-18  39..78  #c0caf5 on #24283b
+18   4..10  #7aa2f7 on #24283b bold
+18  10..78  #c0caf5 on #24283b
 18  78..80  #5c6078 on #1a1b26
 19   0..2   #5c6078 on #1a1b26
 19   2..78  #c0caf5 on #24283b

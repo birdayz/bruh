@@ -33,6 +33,8 @@ pub enum Command {
     /// Move the session's working directory: `None` is home.
     Cd(Option<String>),
     Pwd,
+    /// Paint every cell again.
+    Redraw,
     Quit,
     /// Feedback, for a command this renderer does not run.
     Say(String),
@@ -65,7 +67,8 @@ pub fn parse(line: &str) -> Command {
         "cd" => Command::Cd((!bare).then(|| args.to_string())),
         "pwd" if bare => Command::Pwd,
         "q" | "quit" | "exit" => Command::Quit,
-        "redraw" | "" => Command::Say(String::new()),
+        "redraw" if bare => Command::Redraw,
+        "" => Command::Say(String::new()),
         name if inline_only(name) => Command::Say(format!(
             ":{name} is not in the full-screen renderer yet (omit --fullscreen to use it)"
         )),
@@ -108,8 +111,10 @@ pub fn help() -> Vec<(String, Vec<(String, String)>)> {
                 ("Shift-/Alt-/Ctrl-Enter, Ctrl-J", "new line"),
                 ("Ctrl-Space", "dictate (Enter sends, Esc stops)"),
                 ("Esc", "stop the running turn"),
+                ("↑/↓", "move a line, then earlier messages"),
+                ("Ctrl-U / Ctrl-W", "delete to the start / a word"),
                 ("Ctrl-C", "clear, or quit when empty"),
-                ("Ctrl-D", "quit"),
+                ("Ctrl-D", "quit, when empty"),
                 ("Shift-Tab", "next reasoning effort"),
                 (":", "command line; Tab completes"),
             ],
@@ -147,6 +152,7 @@ pub fn help() -> Vec<(String, Vec<(String, String)>)> {
                 ("⧉", "copy a code block or a whole message"),
                 ("Shift-drag", "the terminal's own selection"),
                 ("Alt-M", "mouse reporting off and on"),
+                ("Ctrl-L  (:redraw)", "paint the screen again"),
             ],
         ),
         (

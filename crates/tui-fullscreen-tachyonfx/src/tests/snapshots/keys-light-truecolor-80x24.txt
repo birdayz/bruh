@@ -7,13 +7,13 @@
       Shift-/Alt-/Ctrl-Enter, Ctrl-J   new line
       Ctrl-Space                       dictate (Enter sends, Esc stops)
       Esc                              stop the running turn
+      ↑/↓                              move a line, then earlier messages
+      Ctrl-U / Ctrl-W                  delete to the start / a word
       Ctrl-C                           clear, or quit when empty
-      Ctrl-D                           quit
+      Ctrl-D                           quit, when empty
       Shift-Tab                        next reasoning effort
       :                                command line; Tab completes
     Panels
-      Ctrl-F  (:fork)                  fork the conversation and open the fo
-      Ctrl-N  (:browser)               view the browser
 ▎   ↑↓ PgUp/PgDn scroll  ·  Esc close
 ▎
 ▎
@@ -85,22 +85,22 @@
 14  39..78  #262b4d on #d5dbf4
 14  78..80  #8f94ae on #eceefe
 15   0..2   #8f94ae on #eceefe
-15   2..78  #262b4d on #d5dbf4
+15   2..4   #262b4d on #d5dbf4
+15   4..39  #2b4c99 on #d5dbf4
+15  39..78  #262b4d on #d5dbf4
 15  78..80  #8f94ae on #eceefe
 16   0..2   #8f94ae on #eceefe
 16   2..4   #262b4d on #d5dbf4
-16   4..10  #2b4c99 on #d5dbf4 bold
-16  10..78  #262b4d on #d5dbf4
+16   4..39  #2b4c99 on #d5dbf4
+16  39..78  #262b4d on #d5dbf4
 16  78..80  #8f94ae on #eceefe
 17   0..2   #8f94ae on #eceefe
-17   2..4   #262b4d on #d5dbf4
-17   4..39  #2b4c99 on #d5dbf4
-17  39..78  #262b4d on #d5dbf4
+17   2..78  #262b4d on #d5dbf4
 17  78..80  #8f94ae on #eceefe
 18   0..2   #8f94ae on #eceefe
 18   2..4   #262b4d on #d5dbf4
-18   4..39  #2b4c99 on #d5dbf4
-18  39..78  #262b4d on #d5dbf4
+18   4..10  #2b4c99 on #d5dbf4 bold
+18  10..78  #262b4d on #d5dbf4
 18  78..80  #8f94ae on #eceefe
 19   0..2   #8f94ae on #eceefe
 19   2..78  #262b4d on #d5dbf4

@@ -2,14 +2,14 @@
 
 use std::io::{Result, Write};
 
-pub(crate) struct Title<W: Write> {
+pub struct Title<W: Write> {
     writer: W,
     saved: bool,
     current: Option<String>,
 }
 
 impl<W: Write> Title<W> {
-    pub(crate) fn new(writer: W) -> Self {
+    pub fn new(writer: W) -> Self {
         Self {
             writer,
             saved: false,
@@ -17,7 +17,7 @@ impl<W: Write> Title<W> {
         }
     }
 
-    pub(crate) fn set(&mut self, name: Option<&str>) -> Result<()> {
+    pub fn set(&mut self, name: Option<&str>) -> Result<()> {
         // Metadata is external input. Never let it terminate OSC or inject
         // terminal commands, even if it bypassed normal name validation.
         let title = name.map_or_else(

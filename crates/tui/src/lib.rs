@@ -52,7 +52,7 @@ mod sessions;
 mod skills;
 mod sys;
 mod tasks;
-mod title;
+pub mod title;
 mod tokens;
 mod transcript;
 
@@ -74,7 +74,7 @@ pub mod kit {
 
     pub use crate::backend::{link_columns, row as encode_row};
     pub use crate::command::Places;
-    pub use crate::input::is_command;
+    pub use crate::input::{Input, is_command, normalize_newlines};
     pub use crate::output::OutputRow;
     pub use crate::view::{
         browser_activity_lines, md_lines_with_palette, phase, pwd, step_usage, tool_exchange_lines,
