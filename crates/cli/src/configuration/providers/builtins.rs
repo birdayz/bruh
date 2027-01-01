@@ -4,7 +4,7 @@ use anyhow::{Result, bail};
 use bruh_core::provider::ProviderId;
 use tokio::io::{AsyncBufReadExt, BufReader};
 
-use super::{LoginFlow, Pay, ProviderKind, ProviderSetup};
+use super::{LoginFlow, Pay, ProviderKind, ProviderSetup, SetupRequirement};
 use crate::ProcessPluginHost;
 
 pub(crate) fn register(extensions: &mut ProcessPluginHost<'_>) -> Result<()> {
@@ -38,6 +38,25 @@ pub(crate) fn register(extensions: &mut ProcessPluginHost<'_>) -> Result<()> {
             bruh_claude_code_sdk::ClaudeCodeSdk::from_settings(settings)
         })
         .with_default_instance()
+        .with_setup(ProviderSetup::new(
+            "Claude Code SDK",
+            "Use your Claude Code login on Linux",
+            Pay::Subscription,
+        ))
+        .with_requirements(|settings, install| async move {
+            let lines = bruh_claude_code_sdk::requirements(settings, install).await?;
+            Ok(lines
+                .into_iter()
+                .map(|line| SetupRequirement {
+                    text: line.text,
+                    met: line.met,
+                    action: line.action,
+                    installable: line.installable,
+                    error: line.error,
+                    ..Default::default()
+                })
+                .collect())
+        })
         .with_login(|_, _| async {
             bail!("use the official `claude auth login` command; bruh never handles Claude credentials")
         })

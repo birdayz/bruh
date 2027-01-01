@@ -10,6 +10,64 @@ fn fixture(name: &str, kind: &'static str) -> ProviderKind<Value> {
 }
 
 #[test]
+fn claude_code_setup_checks_requirements_instead_of_asking_for_a_key() {
+    let kinds = crate::Extensions::default().initialize().unwrap().providers;
+    let kind = kinds.kind(bruh_claude_code_sdk::NAME).unwrap();
+    let setup = kind.setup();
+    assert_eq!(setup.label, "Claude Code SDK");
+    assert_eq!(setup.pay, Some(Pay::Subscription));
+    assert!(setup.key.is_none() && !kind.has_interactive());
+    assert!(kind.has_requirements());
+}
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn claude_code_setup_forwards_install_consent_and_the_checklist() {
+    use std::os::unix::fs::PermissionsExt;
+
+    const CHILD: &str = "BRUH_CLAUDE_CHECKLIST_FIXTURE";
+    if let Some(home) = std::env::var_os(CHILD) {
+        assert_eq!(std::env::var_os("HOME").unwrap(), home);
+        assert_eq!(std::env::var_os("PATH").unwrap(), home);
+        let root = std::path::Path::new(&home);
+        let kinds = crate::Extensions::default().initialize().unwrap().providers;
+        let kind = kinds.kind(bruh_claude_code_sdk::NAME).unwrap();
+        let prepare = |install| kind.prepare(json!({"config_dir": root}), install).unwrap();
+        let rows = prepare(false).await.unwrap();
+        assert!(rows[4].installable && rows[4].action.contains("npm"));
+        assert!(!rows[5].met && rows[5].action.contains("CLAUDE_CONFIG_DIR="));
+        assert!(rows[5].action.contains("claude auth login"));
+        assert!(!root.join("installed").exists());
+        let rows = prepare(true).await.unwrap();
+        assert!(rows[4].installable && rows[4].error.contains("npm ci failed"));
+        return;
+    }
+    let home = tempfile::tempdir().unwrap();
+    let root = home.path().canonicalize().unwrap();
+    for (name, script) in [
+        ("node", "echo v20.0.0"),
+        ("npm", "echo yes > \"$HOME/installed\"; exit 1"),
+        (
+            "claude",
+            "[ \"$1\" = --version ] || exit 1; echo '2.1.292 (Claude Code)'",
+        ),
+    ] {
+        let path = root.join(name);
+        std::fs::write(&path, format!("#!/bin/sh\n{script}\n")).unwrap();
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o700)).unwrap();
+    }
+    let status = std::process::Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", std::thread::current().name().unwrap()])
+        .env_clear()
+        .env(CHILD, &root)
+        .env("HOME", &root)
+        .env("PATH", &root)
+        .status()
+        .unwrap();
+    assert!(status.success() && root.join("installed").exists());
+}
+
+#[test]
 fn invalid_or_duplicate_registration_cannot_replace_a_kind() {
     let mut extensions = crate::Extensions::default().initialize().unwrap().providers;
     let invalid = extensions.register_provider(fixture("bad/name", "bad"));
