@@ -28,11 +28,16 @@ impl link::Setup for Host {
     ) -> BoxStream<'static, Result<pb::PrepareProviderSetupResponse>> {
         let mut calls = self.preparations.lock().unwrap();
         calls.push(request.install);
+        if calls.len() == 3 {
+            return Box::pin(futures_util::stream::iter([Err(anyhow::anyhow!(
+                "Setup is busy"
+            ))]));
+        }
         let line = pb::SetupRequirement {
             text: "Local tool".into(),
             action: "Download from npm".into(),
             installable: true,
-            met: calls.len() == 3,
+            met: calls.len() == 4,
             error: if calls.len() == 2 {
                 "Download failed".into()
             } else {
@@ -374,8 +379,22 @@ async fn requirements_need_confirmation_then_retry_and_continue_automatically() 
     assert!(setup.asks());
     press(&mut setup, KeyCode::Enter);
     assert_eq!(advance(&mut setup).await, Step::Stay);
-    assert!(matches!(advance(&mut setup).await, Step::Said(_)));
+    let short = drawn(&mut setup, 80, 10);
+    assert!(
+        short.contains("Setup is busy") && !short.contains("Download failed"),
+        "{short}"
+    );
+    press(&mut setup, KeyCode::Enter);
     assert_eq!(*host.preparations.lock().unwrap(), [false, true, true]);
+    assert!(drawn(&mut setup, 80, 24).contains("Setup is busy"));
+    assert!(setup.asks());
+    press(&mut setup, KeyCode::Enter);
+    assert_eq!(advance(&mut setup).await, Step::Stay);
+    assert!(matches!(advance(&mut setup).await, Step::Said(_)));
+    assert_eq!(
+        *host.preparations.lock().unwrap(),
+        [false, true, true, true]
+    );
 }
 
 #[tokio::test]
@@ -411,7 +430,13 @@ async fn installation_needs_a_drawn_disclosure_even_after_a_resize() {
         "{roomy}"
     );
     assert!(setup.asks());
-    setup.event(Event::Resize(20, 10));
+    let enter = || Event::Key(KeyCode::Enter.into());
+    // Enter arrived first: no resize event and still the previous frame.
+    setup.event(enter(), || Ok((20, 10)));
+    assert_eq!(*host.preparations.lock().unwrap(), [false]);
+    assert!(drawn(&mut setup, 80, 24).contains("from npm"));
+    assert!(setup.asks());
+    setup.event(Event::Resize(20, 10), || Ok((20, 10)));
     press(&mut setup, KeyCode::Enter);
     let tiny = drawn(&mut setup, 20, 10);
     assert!(
@@ -433,7 +458,7 @@ async fn installation_needs_a_drawn_disclosure_even_after_a_resize() {
         "{short}"
     );
     assert!(setup.asks());
-    press(&mut setup, KeyCode::Enter);
+    setup.event(enter(), || Ok((80, 12)));
     assert_eq!(*host.preparations.lock().unwrap(), [false, true]);
 }
 

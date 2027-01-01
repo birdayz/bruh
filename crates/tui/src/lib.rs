@@ -2714,7 +2714,7 @@ pub async fn set_up(
             step = setup.changed() => step,
             _ = next_exit(&mut exit) => return Ok(None),
             event = keys.read_event() => match event {
-                Some(Ok(event)) => setup.event(event),
+                Some(Ok(event)) => setup.event(event, crossterm::terminal::size),
                 Some(Err(_)) | None => return Ok(None),
             },
         };
@@ -3644,7 +3644,7 @@ impl Ui {
                 let step = tokio::select! {
                     step = setup.changed() => step,
                     wake = self.panel_wake(keys, width) => match wake? {
-                        PanelWake::Terminal(Some(Ok(event))) => setup.event(event),
+                        PanelWake::Terminal(Some(Ok(event))) => setup.event(event, crossterm::terminal::size),
                         PanelWake::Terminal(Some(Err(_)) | None) => break,
                         PanelWake::Turn => continue,
                     },

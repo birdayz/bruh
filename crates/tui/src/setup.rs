@@ -150,14 +150,18 @@ impl Setup {
     }
 
     /// What the terminal read.
-    pub(crate) fn event(&mut self, event: Event) -> Step {
+    pub(crate) fn event(
+        &mut self,
+        event: Event,
+        size: impl FnOnce() -> std::io::Result<(u16, u16)>,
+    ) -> Step {
         match event {
             Event::Key(key) if key.kind == KeyEventKind::Press => {
                 // Input can beat SIGWINCH to the reader. These panels fill
                 // the terminal, unlike a live fullscreen overlay.
                 if key.code == KeyCode::Enter
                     && self.install_shown.is_some()
-                    && self.install_shown != crossterm::terminal::size().ok()
+                    && self.install_shown != size().ok()
                 {
                     self.resized();
                 }
@@ -758,8 +762,13 @@ impl Overlay for Setup {
                         })
                         .collect();
                     let needed = missing.len() + action.len();
+                    let error = if self.problem.is_some() {
+                        ""
+                    } else {
+                        &item.error
+                    };
                     if item.installable && !busy {
-                        if needed + usize::from(!item.error.is_empty()) > top.height as usize
+                        if needed + usize::from(!error.is_empty()) > top.height as usize
                             || top.width == 0
                             || item.action.trim().is_empty()
                             || action.iter().any(|line| line.width() > width)
@@ -767,8 +776,9 @@ impl Overlay for Setup {
                             self.install_shown = None;
                             frame.render_widget(ratatui::widgets::Clear, frame.area());
                             let mut message = "Enlarge terminal to confirm installation".to_owned();
-                            if !item.error.is_empty() {
-                                message.push_str(&format!("\n✗ {}", item.error));
+                            let reason = self.problem.as_deref().unwrap_or(&item.error);
+                            if !reason.is_empty() {
+                                message.push_str(&format!("\n✗ {reason}"));
                             }
                             frame.render_widget(
                                 Paragraph::new(message).wrap(Wrap { trim: false }),
@@ -782,9 +792,9 @@ impl Overlay for Setup {
                         self.install_shown = shown;
                     }
                     lines.extend(missing);
-                    if !item.error.is_empty() {
+                    if !error.is_empty() {
                         let error =
-                            Line::styled(item.error.clone(), Style::default().fg(view::ERROR));
+                            Line::styled(error.to_owned(), Style::default().fg(view::ERROR));
                         let room = (top.height as usize).saturating_sub(needed);
                         lines.extend(view::wrap_line(error, width).into_iter().take(room));
                     }
@@ -863,7 +873,7 @@ impl Overlay for Setup {
                             .iter()
                             .find(|line| !line.met)
                             .is_some_and(|line| line.installable);
-                        if !install || self.install_shown.is_some() {
+                        if !install || (self.install_shown.is_some() && !self.asks) {
                             self.prepare(install);
                         }
                     }

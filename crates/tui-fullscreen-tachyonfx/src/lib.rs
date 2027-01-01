@@ -544,6 +544,24 @@ pub fn early_frame(colours: Colours) -> Result<Screen> {
     Ok(Screen { terminal, guard })
 }
 
+/// Enter can reach the reader before the resize event. The card sees its own
+/// dimensions; check the terminal that its last frame was drawn into.
+fn terminal_event(
+    app: &mut App,
+    event: crossterm::event::Event,
+    area: ratatui::layout::Rect,
+    size: impl FnOnce() -> std::io::Result<(u16, u16)>,
+) -> Action {
+    if let Some(host) = &mut app.overlay
+        && let crossterm::event::Event::Key(key) = &event
+        && key.code == crossterm::event::KeyCode::Enter
+        && size().ok() != Some((area.width, area.height))
+    {
+        host.panel.resized();
+    }
+    app.event(event)
+}
+
 /// One frame, synchronized: the terminal shows it whole or not yet.
 fn paint(terminal: &mut Term, app: &mut App) -> Result<()> {
     queue_sync(terminal, true)?;
@@ -736,6 +754,12 @@ async fn run(
             handles.paint(&mut terminal, &mut app)?;
             painted = Instant::now();
         }
+        // A tick can reveal the installer after a resize. Discard input queued
+        // before that disclosure, even when it wasn't the panel that woke us.
+        if app.overlay.as_mut().is_some_and(|host| host.panel.asks()) {
+            keys.drain();
+            app.dirty = true;
+        }
         inbox.frame_boundary();
         // When to wake with nothing else happening: never, when idle.
         let wake = if app.dirty || app.animating() {
@@ -758,18 +782,7 @@ async fn run(
             event = keys.read_event() => match event {
                 Some(Ok(event)) => {
                     input = true;
-                    // Enter can reach the reader before the resize event. The
-                    // card sees its own dimensions, not the terminal's.
-                    if let Some(host) = &mut app.overlay
-                        && let crossterm::event::Event::Key(key) = &event
-                        && key.code == crossterm::event::KeyCode::Enter
-                    {
-                        let area = terminal.get_frame().area();
-                        if crossterm::terminal::size().ok() != Some((area.width, area.height)) {
-                            host.panel.resized();
-                        }
-                    }
-                    action = app.event(event);
+                    action = terminal_event(&mut app, event, terminal.get_frame().area(), crossterm::terminal::size);
                 }
                 // The terminal is gone: nobody asked to stop, so an owned
                 // turn is left for whoever continues the journal.
