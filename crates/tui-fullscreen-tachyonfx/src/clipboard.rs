@@ -34,6 +34,10 @@ fn helper(has: impl Fn(&str) -> bool) -> Option<Command> {
 }
 
 async fn send(helper: Option<Command>, text: &str, mut out: impl Write) -> Outcome {
+    let helper = helper.map(|mut command| {
+        command.stdout(Stdio::null()).stderr(Stdio::null());
+        command
+    });
     if let Some(command) = helper
         && let Ok(Ok(())) = tokio::time::timeout(Duration::from_secs(1), local(command, text)).await
     {
@@ -54,8 +58,6 @@ async fn send(helper: Option<Command>, text: &str, mut out: impl Write) -> Outco
 async fn local(mut command: Command, text: &str) -> io::Result<()> {
     let mut child = bruh_core::process::isolate(&mut command)
         .stdin(Stdio::piped())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
         .spawn()?;
     let group = bruh_core::process::Group::adopt(child.id());
     child
@@ -82,6 +84,47 @@ mod tests {
     fn ssh_skips_local_helpers_even_with_forwarded_displays() {
         for ssh in ["SSH_TTY", "SSH_CLIENT", "SSH_CONNECTION"] {
             assert!(helper(|name| [ssh, "WAYLAND_DISPLAY", "DISPLAY"].contains(&name)).is_none());
+        }
+    }
+
+    #[tokio::test]
+    async fn cancellation_kills_workers_but_a_successful_owner_can_outlive_its_launcher() {
+        use std::os::fd::OwnedFd;
+        use tokio::io::AsyncReadExt;
+        use tokio::net::UnixStream;
+
+        for wait in [true, false] {
+            tokio::time::timeout(Duration::from_secs(5), async {
+                // A background clipboard owner announces readiness and waits for
+                // a question on its private, full-duplex stdout socket.
+                let (mut owner, socket) = UnixStream::pair().unwrap();
+                let socket = socket.into_std().unwrap();
+                socket.set_nonblocking(false).unwrap();
+                let mut helper = Command::new("sh");
+                helper.stdout(Stdio::from(OwnedFd::from(socket))).args([
+                    "-c",
+                    r#"cat >/dev/null; (printf r; read -r answer <&1 && printf '%s' "$answer") &
+                       if [ "$1" = wait ]; then wait; fi"#,
+                    "helper",
+                    if wait { "wait" } else { "exit" },
+                ]);
+                let mut copy = Box::pin(local(helper, "abc"));
+                if wait {
+                    tokio::select! {
+                        ready = owner.read_u8() => assert_eq!(ready.unwrap(), b'r'),
+                        result = &mut copy => panic!("early leader exit: {result:?}"),
+                    }
+                    drop(copy);
+                    assert_eq!(owner.read(&mut [0]).await.unwrap(), 0);
+                } else {
+                    copy.await.unwrap();
+                    assert_eq!(owner.read_u8().await.unwrap(), b'r');
+                    owner.write_all(b"y\n").await.unwrap();
+                    assert_eq!(owner.read_u8().await.unwrap(), b'y');
+                }
+            })
+            .await
+            .unwrap();
         }
     }
 
