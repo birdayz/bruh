@@ -90,7 +90,8 @@ snapshots` and review the diff.
 The inline terminal's panels, through `bruh_tui::overlays`: the same panel
 state, drawing and keys and the same calls on the connection, drawn into a
 centred card over the dimmed transcript (sized to the panel's content, at
-most 85% of the screen; the panel's header compacted to one row). Keys go to
+most 85% of the screen, or down to the status bar of a short one where the
+content decides no height; the panel's header compacted to one row). Keys go to
 the panel until it closes; Esc (where a panel has levels, Esc goes back one)
 or a click outside closes it, unless it must be answered, and the composer
 has the keys again; the wheel

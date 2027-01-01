@@ -379,6 +379,50 @@ impl SignIn {
         self.url.is_some() && self.manual_tx.is_some()
     }
 
+    /// What is shown while it runs. `tight` leaves out what a short screen
+    /// has no room for: the field for a code must stay on it.
+    fn lines(&self, tight: bool) -> Vec<Line<'static>> {
+        let Some(url) = &self.url else {
+            return vec![Line::styled("Starting sign-in…", panel::muted())];
+        };
+        let field = if self.manual_tx.is_some() {
+            let typed = self.authorization.text().chars().count();
+            format!("> {}", "•".repeat(typed))
+        } else {
+            "Code submitted; waiting for the provider…".into()
+        };
+        let clipboard = self
+            .clipboard
+            .unwrap_or("Open this authorization URL (Ctrl-Y copies it):");
+        let mut lines = vec![
+            Line::styled(clipboard, panel::muted()),
+            Line::raw(url.clone()),
+        ];
+        if tight {
+            lines.push(Line::styled(
+                "Or paste the redirect URL or code:",
+                panel::title(),
+            ));
+        } else {
+            lines.insert(
+                0,
+                Line::styled(
+                    "Finish signing in in the browser; a security key or passkey \
+                     prompt appears there.",
+                    panel::muted(),
+                ),
+            );
+            lines.push(Line::raw(""));
+            lines.push(Line::styled(
+                "If the browser is elsewhere, paste the final redirect URL or \
+                 authorization code:",
+                panel::title(),
+            ));
+        }
+        lines.push(Line::raw(field));
+        lines
+    }
+
     fn forget(&mut self) {
         self.login = None;
         self.url_rx = None;
@@ -424,41 +468,32 @@ impl Overlay for SignIn {
                 ("Esc", "cancel"),
             ]),
         );
-        let mut text = match &self.url {
-            None => vec![Line::styled("Starting sign-in…", panel::muted())],
-            Some(url) => vec![
-                Line::styled(
-                    "Finish signing in in the browser; a security key or passkey \
-                     prompt appears there.",
-                    panel::muted(),
-                ),
-                Line::styled(
-                    self.clipboard
-                        .unwrap_or("Open this authorization URL (Ctrl-Y copies it):"),
-                    panel::muted(),
-                ),
-                Line::raw(url.as_str()),
-                Line::raw(""),
-                Line::styled(
-                    "If the browser is elsewhere, paste the final redirect URL or \
-                     authorization code:",
-                    panel::title(),
-                ),
-                Line::raw(if self.manual_tx.is_some() {
-                    format!(
-                        "> {}",
-                        "•".repeat(self.authorization.text().chars().count())
-                    )
-                } else {
-                    "Code submitted; waiting for the provider…".into()
-                }),
-            ],
+        let text = |tight| {
+            let mut text = self.lines(tight);
+            if let Some(notice) = &self.notice {
+                let gap = (!tight).then(|| Line::raw(""));
+                text.splice(
+                    0..0,
+                    notice
+                        .lines()
+                        .map(|line| Line::raw(line.to_owned()))
+                        .chain(gap),
+                );
+            }
+            text
         };
-        if let Some(notice) = &self.notice {
-            text.splice(0..0, notice.lines().map(Line::raw).chain([Line::raw("")]));
+        let rows = |text: &[Line<'static>]| -> usize {
+            let wrap = |line: &Line<'static>| {
+                crate::view::wrap_line(line.clone(), area.width.into()).len()
+            };
+            text.iter().map(wrap).sum()
+        };
+        let mut shown = text(false);
+        if rows(&shown) > usize::from(area.height) {
+            shown = text(true);
         }
         frame.render_widget(
-            Paragraph::new(text).wrap(ratatui::widgets::Wrap { trim: false }),
+            Paragraph::new(shown).wrap(ratatui::widgets::Wrap { trim: false }),
             area,
         );
     }

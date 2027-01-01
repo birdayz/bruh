@@ -28,6 +28,7 @@ impl link::Providers for Account {
                 .into(),
                 available: self.0.load(Ordering::SeqCst),
                 interactive_login: true,
+                login_notice: Some("What you type here improves the product. ".repeat(6)),
                 ..Default::default()
             }],
             ..Default::default()
@@ -55,7 +56,21 @@ impl link::Providers for Account {
         &self,
         _: &ProviderId,
     ) -> BoxStream<'static, Result<pb::StartProviderLoginResponse>> {
-        Box::pin(futures_util::stream::pending())
+        use futures_util::StreamExt;
+        use pb::__buffa::oneof::start_provider_login_response::Update;
+        let authorization = pb::StartProviderLoginResponse {
+            update: Some(Update::Authorization(Box::new(
+                pb::ProviderLoginAuthorization {
+                    // As long as Google's.
+                    url: format!("https://login.test/{}END", "a".repeat(493)),
+                    ..Default::default()
+                },
+            ))),
+            ..Default::default()
+        };
+        Box::pin(
+            futures_util::stream::iter([Ok(authorization)]).chain(futures_util::stream::pending()),
+        )
     }
     fn submit_login(
         &self,
@@ -101,4 +116,16 @@ async fn a_failed_turn_offers_a_login_only_to_the_provider_that_still_wants_one(
     let (asked, list) = handles.readiness(&provider).unwrap();
     handles.offer_sign_in(&mut app, asked, list.await);
     assert_eq!(app.overlay.as_ref().unwrap().panel.name(), "sign-in");
+
+    // On a short screen the URL is whole and the field for a code visible.
+    let host = app.overlay.as_mut().unwrap();
+    host.panel.changed().await;
+    host.panel.paste("code");
+    let mut terminal = ratatui::Terminal::new(ratatui::backend::TestBackend::new(80, 24)).unwrap();
+    let shown = super::draw(&mut app, &mut terminal);
+    assert!(
+        shown.contains("aEND") && shown.contains("> ••••"),
+        "{shown}"
+    );
+    assert!(shown.contains("What you type here"), "{shown}");
 }

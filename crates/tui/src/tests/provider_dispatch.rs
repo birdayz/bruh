@@ -1001,9 +1001,13 @@ async fn a_sign_in_copies_its_url_submits_a_masked_code_and_says_how_it_ended() 
     assert_eq!(sign_in.key(KeyCode::Enter.into()), Step::Stay);
     assert!(shown(&mut sign_in).contains("Code submitted"));
     // The provider still refuses, after the code is in.
-    while login.submitted.lock().unwrap().is_empty() {
-        let _ = tokio::time::timeout(Duration::from_millis(10), sign_in.changed()).await;
-    }
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while login.submitted.lock().unwrap().is_empty() {
+            let _ = tokio::time::timeout(Duration::from_millis(10), sign_in.changed()).await;
+        }
+    })
+    .await
+    .expect("the code was never submitted");
     assert_eq!(*login.submitted.lock().unwrap(), ["callback"]);
     drop(fail);
     sign_in.changed().await;
