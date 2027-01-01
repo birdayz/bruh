@@ -300,7 +300,7 @@ impl ResponseFailure {
         }
     }
 
-    /// The measured response hit the requested output limit. A conversation
+    /// The measured response was cut off at the output limit. A conversation
     /// step discards it and resamples boundedly with a request-only notice.
     pub fn truncated(
         message: impl Into<String>,
@@ -311,6 +311,11 @@ impl ResponseFailure {
             kind: FailureKind::Resample(ResampleReason::Truncated),
             ..Self::new(message, usage, ttft)
         }
+    }
+
+    /// Whether the response was cut off at the output limit.
+    pub fn is_truncated(&self) -> bool {
+        self.resample_reason() == Some(ResampleReason::Truncated)
     }
 
     pub fn is_resample(&self) -> bool {
