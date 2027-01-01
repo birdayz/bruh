@@ -517,6 +517,12 @@ async fn a_file_that_cannot_be_edited_or_used_is_said() {
     ] {
         std::fs::write(&config, broken).unwrap();
         fixture.problem(with_key("shop", "good")).await;
+        fixture
+            .problem(SetupRequest {
+                select: false,
+                ..with_key("shop", "good")
+            })
+            .await;
         assert_eq!(fixture.stored("shop"), None, "no key without its selection");
         assert_eq!(std::fs::read_to_string(&config).unwrap(), broken);
     }
@@ -529,6 +535,79 @@ async fn a_file_that_cannot_be_edited_or_used_is_said() {
     let error = format!("{error:#}");
     assert!(error.starts_with("saved, but not in use"), "{error}");
     assert!(error.contains("club"), "{error}");
+}
+
+#[tokio::test]
+async fn another_host_follows_the_address_without_sending_its_cached_key() {
+    let config = "version: 1\nproviders:\n  den:\n    default:\n      url: http://old.example/v1\n";
+    let keys = r#"{"version": 1, "keys": {"den/default": "old"}}"#;
+    let fixture = Fixture::new(config, keys, NOWHERE).await;
+    let path = fixture.dir.path().join("config.yaml");
+    let config = bruh_config::load(&path).unwrap();
+    let mut extensions = Extensions::default();
+    extensions.register_plugin(Kinds { den: NOWHERE }).unwrap();
+    let other = LiveProviders::start(
+        Arc::new(extensions.initialize().unwrap()),
+        &config,
+        Vec::new(),
+        fixture.live.keys_for(&config),
+    )
+    .unwrap();
+    let _following = other.clone().follow(fixture.hub.handle(), |_| {});
+    fixture
+        .saved(SetupRequest {
+            address: Some("https://new.example/v1".into()),
+            ..request("den")
+        })
+        .await;
+    other.settle().await.unwrap();
+    let id = ProviderId::default_instance("den");
+    let settings = other
+        .kinds()
+        .settings(&other.applied().current(), &id)
+        .unwrap();
+    assert_eq!(
+        settings,
+        serde_json::json!({"url": "https://new.example/v1"})
+    );
+}
+
+#[tokio::test]
+async fn setup_rechecks_the_file_under_lock_before_saving_a_key() {
+    let fixture = Fixture::new("version: 1\n", "", NOWHERE).await;
+    let path = fixture.dir.path().join("config.yaml");
+    let too_large = format!("version: 1\n#{}\n", "x".repeat(1024 * 1024 - 20));
+    std::fs::write(&path, &too_large).unwrap();
+    assert!(
+        fixture
+            .problem(with_key("shop", "good"))
+            .await
+            .contains("larger")
+    );
+    assert_eq!(fixture.stored("shop"), None);
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), too_large);
+    let disabled = "version: 1\nproviders:\n  shop: {}\n";
+    std::fs::write(&path, disabled).unwrap();
+    fixture.problem(with_key("shop", "good")).await;
+    assert_eq!(fixture.stored("shop"), None);
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), disabled);
+}
+
+#[tokio::test]
+async fn setup_neither_probes_nor_displays_an_address_with_user_info() {
+    let (address, mut asked) = server(serde_json::json!({"data": []})).await;
+    let address = address.replace("http://", "http://user:sentinel@");
+    let fixture = Fixture::new("", "", &address).await;
+    let list = fixture.setup.list().await;
+    let den = list
+        .providers
+        .iter()
+        .find(|row| row.label == "Den")
+        .unwrap();
+    assert!(!den.ready && !den.problem.is_empty());
+    assert_eq!(den.address.as_deref(), Some(""));
+    assert!(!format!("{den:?}").contains("sentinel"));
+    assert!(asked.try_recv().is_err());
 }
 
 #[tokio::test]

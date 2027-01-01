@@ -287,19 +287,20 @@ impl CliFactory {
 
     /// This factory on config.yaml's selection, over the one the host started
     /// with; itself until setup saved one.
-    fn with_saved_selection(&self) -> Self {
+    fn with_saved_selection(&self) -> Result<Self> {
         let mut factory = self.clone();
-        if let Some(saved) = self.setup.as_ref().and_then(|setup| setup.selected())
-            && let Some(provider) = self.providers.get(&saved.provider)
-        {
-            factory.provider = provider;
+        if let Some(saved) = self.setup.as_ref().and_then(|setup| setup.selected()) {
+            factory.provider = self
+                .providers
+                .get(&saved.provider)
+                .ok_or_else(|| anyhow::anyhow!("unknown provider `{}`", saved.provider))?;
             factory.opts.provider = saved.provider;
             factory.opts.model = Some(saved.model);
             factory.opts.model_explicit = false;
             factory.opts.effort = saved.effort;
             factory.opts.effort_explicit = false;
         }
-        factory
+        Ok(factory)
     }
 
     /// `provider`'s readiness, as the typed refusal setup starts from.
@@ -1295,10 +1296,10 @@ impl Resources for SessionResources {
 #[async_trait]
 impl bruh_web::Factory for CliFactory {
     async fn create(&self, cwd: PathBuf) -> Result<bruh_web::SessionAgent> {
-        self.with_saved_selection().web_session(cwd, false).await
+        self.with_saved_selection()?.web_session(cwd, false).await
     }
     async fn create_for_fork(&self, cwd: PathBuf) -> Result<bruh_web::SessionAgent> {
-        self.with_saved_selection().web_session(cwd, true).await
+        self.with_saved_selection()?.web_session(cwd, true).await
     }
     async fn create_for_resume(
         &self,
@@ -1332,7 +1333,16 @@ impl bruh_web::Factory for CliFactory {
         cwd: PathBuf,
         options: &bruh_proto::pb::ConversationOptions,
     ) -> Result<bruh_web::SessionAgent> {
-        self.with_saved_selection()
+        let factory = if options
+            .provider
+            .as_option()
+            .is_some_and(|id| !id.r#type.is_empty() && !id.name.is_empty())
+        {
+            self.clone()
+        } else {
+            self.with_saved_selection()?
+        };
+        factory
             .for_native(options)?
             .native_session(cwd, options.profile.as_known())
             .await
@@ -1368,8 +1378,14 @@ impl bruh_web::Factory for CliFactory {
         Some(Arc::new(host))
     }
     fn provider(&self, id: Option<&bruh_core::provider::ProviderId>) -> Result<Arc<dyn Provider>> {
-        let default = self.with_saved_selection().provider.id();
-        let id = id.unwrap_or(&default);
+        let default;
+        let id = match id {
+            Some(id) => id,
+            None => {
+                default = self.with_saved_selection()?.provider.id();
+                &default
+            }
+        };
         self.providers
             .get(id)
             .ok_or_else(|| anyhow::anyhow!("Unknown provider `{id}`"))

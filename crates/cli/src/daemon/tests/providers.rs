@@ -981,5 +981,9 @@ async fn an_unready_default_is_refused_typed_until_setup_saves_another() {
             .await;
         session.resources.take().unwrap().close().await;
     }
+    // Removing the saved default cannot silently charge the startup account.
+    factory.providers.replace(vec![factory.provider.clone()]);
+    assert!(bruh_web::Factory::provider(&factory, None).is_err());
+    assert!(bruh_web::Factory::provider(&factory, Some(&factory.provider.id())).is_ok());
     hub.close().await;
 }

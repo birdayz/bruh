@@ -58,7 +58,7 @@ pub(crate) struct LiveProviders {
     applied: AppliedConfig,
     /// The keys setup stored: read when the process starts, replaced when it
     /// stores one itself.
-    keys: Arc<RwLock<StoredKeys>>,
+    keys: Arc<RwLock<(StoredKeys, Arc<Config>)>>,
     /// Asks the reconciler for a pass, answered once it is done.
     passes: mpsc::UnboundedSender<Pass>,
     asked: Arc<Mutex<Option<mpsc::UnboundedReceiver<Pass>>>>,
@@ -75,6 +75,7 @@ impl LiveProviders {
         keys: StoredKeys,
     ) -> Result<Self> {
         let kinds = &process.providers;
+        let source = Arc::new(config.clone());
         let config = &kinds.with_stored_keys(config, &keys);
         let mut registry = kinds.instances(config)?;
         for extra in &extras {
@@ -90,7 +91,7 @@ impl LiveProviders {
             logins,
             login,
             applied: AppliedConfig::from(Arc::new(config.clone())),
-            keys: Arc::new(RwLock::new(keys)),
+            keys: Arc::new(RwLock::new((keys, source))),
             passes,
             asked: Arc::new(Mutex::new(Some(asked))),
             #[cfg(test)]
@@ -116,16 +117,39 @@ impl LiveProviders {
         &self.process.providers
     }
 
-    pub(super) fn keys(&self) -> StoredKeys {
-        self.keys.read().unwrap_or_else(|e| e.into_inner()).clone()
+    /// A different process can save an address in config.yaml. We follow the
+    /// address but not credentials.json: never pair it with the old cached key.
+    pub(super) fn keys_for(&self, config: &Config) -> StoredKeys {
+        let guard = self.keys.read().unwrap_or_else(|e| e.into_inner());
+        let (stored, source) = &*guard;
+        let mut keys = stored.clone();
+        for (id, _) in stored.iter() {
+            let Some(server) = self
+                .kinds()
+                .kind(&id.kind)
+                .and_then(|kind| kind.setup().server)
+            else {
+                continue;
+            };
+            let address = |config: &Config| {
+                self.kinds()
+                    .entry(config, id)
+                    .ok()
+                    .map(|settings| settings[server.setting].clone())
+            };
+            if address(source) != address(config) {
+                keys = keys.with(id, None);
+            }
+        }
+        keys
     }
 
     /// Use `key` for `id` from the next pass on, which this asks for. Called
     /// under the hub's acceptance lock, so that no build with the old key is
     /// published after it.
-    pub(super) fn set_key(&self, id: &ProviderId, key: Option<&str>) {
-        let mut keys = self.keys.write().unwrap_or_else(|e| e.into_inner());
-        *keys = std::mem::take(&mut *keys).with(id, key);
+    pub(super) fn set_key(&self, config: &Arc<Config>, id: &ProviderId, key: Option<&str>) {
+        let keys = self.keys_for(config).with(id, key);
+        *self.keys.write().unwrap_or_else(|e| e.into_inner()) = (keys, config.clone());
         let _ = self.passes.send(oneshot::channel().0);
     }
 
@@ -192,7 +216,10 @@ impl LiveProviders {
             let mut failed = None;
             loop {
                 let section = updates.borrow_and_update().value.clone();
-                let next = Arc::new(self.kinds().with_stored_keys(&section, &self.keys()));
+                let next = Arc::new(
+                    self.kinds()
+                        .with_stored_keys(&section, &self.keys_for(&section)),
+                );
                 let applied = self.applied.current();
                 if next.providers == applied.providers {
                     failed = None;
@@ -214,8 +241,9 @@ impl LiveProviders {
                         // either: the next pass reconciles the newer section.
                         Ok(staged) => {
                             let retired = config.with_current(|latest| {
-                                let latest =
-                                    self.kinds().with_stored_keys(&latest.value, &self.keys());
+                                let latest = self
+                                    .kinds()
+                                    .with_stored_keys(&latest.value, &self.keys_for(&latest.value));
                                 if latest.providers != staged.config.providers {
                                     return Err(staged);
                                 }

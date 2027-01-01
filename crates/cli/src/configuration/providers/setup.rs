@@ -78,7 +78,7 @@ impl Setup {
     }
 
     /// Every key a check of `request` may use.
-    fn keys_of(&self, request: &SetupRequest) -> Vec<String> {
+    fn keys_of(&self, request: &SetupRequest) -> Vec<zeroize::Zeroizing<String>> {
         let id = &request.provider;
         let declared = self
             .live
@@ -90,14 +90,16 @@ impl Setup {
             let config = self
                 .live
                 .kinds()
-                .with_stored_keys(&config, &self.live.keys());
+                .with_stored_keys(&config, &self.live.keys_for(&config));
             let entry = self.live.kinds().entry(&config, id).unwrap_or_default();
             let set = entry[key.setting].as_str().map(String::from);
             [set, variable_set(key.variable)]
         });
         let entered = request.key.as_ref().map(|key| key.to_string());
         let keys = in_use.into_iter().flatten().chain([entered]).flatten();
-        keys.filter(|key| !key.trim().is_empty()).collect()
+        keys.filter(|key| !key.trim().is_empty())
+            .map(zeroize::Zeroizing::new)
+            .collect()
     }
 
     fn row<'a>(&self, config: &Config, kind: &'a dyn Registration, id: ProviderId) -> Row<'a> {
@@ -107,7 +109,13 @@ impl Setup {
         let key_in_config = setup.key.is_some_and(|key| set(key.setting).is_some());
         let key_found = match setup.key {
             Some(_) if key_in_config => "key in config.yaml".into(),
-            Some(_) if self.live.keys().iter().any(|(stored, _)| *stored == id) => {
+            Some(_)
+                if self
+                    .live
+                    .keys_for(config)
+                    .iter()
+                    .any(|(stored, _)| *stored == id) =>
+            {
                 "stored key".into()
             }
             Some(key) if variable_set(key.variable).is_some() => {
@@ -130,11 +138,18 @@ impl Setup {
         }
     }
 
-    async fn describe(&self, row: Row<'_>) -> (u8, pb::SetupProvider) {
+    async fn describe(&self, mut row: Row<'_>) -> (u8, pb::SetupProvider) {
         let Some(provider) = self.live.registry().get(&row.id) else {
             return (u8::MAX, pb::SetupProvider::default());
         };
-        let problem = provider.ready().err().map(|error| format!("{error:#}"));
+        let mut problem = provider.ready().err().map(|error| format!("{error:#}"));
+        if let Some((address, _)) = &mut row.address
+            && let Err(error) = check_address(address)
+        {
+            // Neither send configured user info on a probe nor expose it in the form.
+            address.clear();
+            problem = Some(error.to_string());
+        }
         // A local server needs no key, so its provider always says it is ready.
         let found = match &row.address {
             _ if problem.is_some() => None,
@@ -190,6 +205,7 @@ impl Setup {
     fn commit(
         &self,
         id: ProviderId,
+        checked: Value,
         key: Option<Option<zeroize::Zeroizing<String>>>,
         address: Option<(&'static str, String)>,
         selection: Option<Selection>,
@@ -200,33 +216,63 @@ impl Setup {
         let select = selection.is_some();
         async move {
             let _saving = saving;
-            let set_key = {
-                let (live, config, id) = (live.clone(), config.clone(), id.clone());
-                move |key: Option<&str>| config.with_current(|_| live.set_key(&id, key))
-            };
-            // No key is used with the other address, not for a moment.
-            let late = key.clone().flatten().filter(|_| address.is_some());
-            let (use_now, moves) = (set_key.clone(), address.is_some());
-            tokio::task::spawn_blocking(move || {
-                let address = address
-                    .as_ref()
-                    .map(|(setting, value)| (*setting, value.as_str()));
-                bruh_config::save_provider_setup(&paths.config, &id, address, selection, || {
-                    if let Some(key) = key {
-                        let key = key.as_ref().map(|key| key.as_str());
-                        bruh_config::save_key(&paths.credentials, &id, key)?;
-                        use_now(key.filter(|_| !moves));
+            let writer = live.clone();
+            let target = id.clone();
+            let replacement = key.clone();
+            let expected =
+                tokio::task::spawn_blocking(move || {
+                    let address = address
+                        .as_ref()
+                        .map(|(setting, value)| (*setting, value.as_str()));
+                    let mut changed = false;
+                    let result = bruh_config::save_provider_setup(
+                        &paths.config,
+                        &target,
+                        address,
+                        selection,
+                        |current| {
+                            ensure!(
+                                writer.kinds().entry(current, &target)? == checked,
+                                "settings for `{target}` changed; check again"
+                            );
+                            if let Some(key) = replacement {
+                                let key = key.as_ref().map(|key| key.as_str());
+                                changed = bruh_config::save_key(&paths.credentials, &target, key)?;
+                            }
+                            Ok(())
+                        },
+                    );
+                    result.map_err(|error| {
+                        if changed {
+                            Refused::Error(error.context(
+                                "credentials saved, but config.yaml could not be replaced",
+                            ))
+                        } else {
+                            Refused::Problem(error)
+                        }
+                    })?;
+                    let mut expected = checked;
+                    if let Some((setting, value)) = address {
+                        expected[setting] = value.into();
                     }
-                    Ok(())
+                    Ok::<_, Refused>(expected)
                 })
-            })
-            .await
-            .context("saving was interrupted")?
-            .map_err(Refused::Problem)?;
-            config.settle().await.map_err(anyhow::Error::from)?;
-            if let Some(key) = late {
-                set_key(Some(key.as_str()));
-            }
+                .await
+                .context("saving was interrupted")??;
+            config
+                .settle()
+                .await
+                .context("saved, but the configuration host stopped")?;
+            config.with_current(|current| -> Result<()> {
+                ensure!(
+                    live.kinds().entry(&current.value, &id)? == expected,
+                    "saved, but not in use: settings for `{id}` changed"
+                );
+                if let Some(key) = key {
+                    live.set_key(&current.value, &id, key.as_ref().map(|key| key.as_str()));
+                }
+                Ok(())
+            })?;
             if select {
                 selected.store(true, Ordering::SeqCst);
             }
@@ -278,7 +324,7 @@ impl Setup {
             Some(key) => Some(Some(key.as_str()).filter(|key| !key.is_empty())),
             None => address.is_some().then_some(None),
         };
-        let mut keys = self.live.keys();
+        let mut keys = self.live.keys_for(&config);
         if let Some(key) = key {
             keys = keys.with(id, key);
         }
@@ -314,7 +360,8 @@ impl Setup {
         let key = key.map(|key| key.map(|key| zeroize::Zeroizing::new(key.to_string())));
         // From here on a caller who leaves changes nothing: the files and the
         // running host have to agree.
-        let commit = self.commit(id.clone(), key, address, selection, saving);
+        let checked = self.live.kinds().entry(&config, id)?;
+        let commit = self.commit(id.clone(), checked, key, address, selection, saving);
         let saved = tokio::spawn(commit).await;
         saved.context("saving was interrupted")??;
         Ok(SetupResult::Saved(Box::new(pb::SetupSaved {

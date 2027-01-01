@@ -14,7 +14,7 @@ use tokio::task::JoinHandle;
 
 use crate::{Config, ConfigLoader, ConfigOrigin, LoadError, Loaded, LoaderEvent, SourceVersion};
 
-const MAX_FILE_BYTES: u64 = 1024 * 1024;
+pub(crate) const MAX_FILE_BYTES: u64 = 1024 * 1024;
 const STABLE_READ_ATTEMPTS: usize = 4;
 const RETRY_DELAY: Duration = Duration::from_millis(15);
 /// How long to let a burst of filesystem events settle before reporting it.

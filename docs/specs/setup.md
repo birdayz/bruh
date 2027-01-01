@@ -104,7 +104,8 @@ first message.
 
 The provider's message is shown above the field, the input stays, and Enter tries
 again. A second choice, **Save anyway**, appears only after a failure, for a
-machine that is offline. Cancelling drops the call and writes nothing.
+machine that is offline. Cancelling during the check writes nothing. Once the write begins, it finishes
+even if the caller leaves.
 
 ## What a provider declares
 
@@ -162,7 +163,8 @@ configured.
 Instances are kept or rebuilt by their effective settings, the stored key and the
 shared settings included, so replacing a key rebuilds exactly that instance. The
 host that saved it has it at once; another bruh process reads the file when it
-starts.
+starts. A running host that follows an address change stops using its cached key
+for that instance; only the host that saved it knows a replacement key.
 
 A key entered in setup:
 
@@ -170,7 +172,8 @@ A key entered in setup:
   transcript cache, and is dropped when setup closes;
 - travels in the save request only, which is never logged, formatted or retried
   automatically;
-- is held zeroizing on the host, and is replaced by `•••` wherever it occurs in a
+- is held in a zeroizing save request on the host (provider settings and the
+  registry still use ordinary strings), and is replaced by `•••` wherever it occurs in a
   message before that leaves the host;
 - is never in an `Item`, journal, `Watch` update, diagnostic, process argument or
   environment variable. Setup is no tool, and no agent can call it.
@@ -196,6 +199,8 @@ then means none, so a stored key is never sent to a new address. A key in the
 environment is still used by a server that has none of its own, and the form says
 so.
 
+The host checks the current file under its lock, also for key-only saves.
+If this instance has changed while its models were checked, setup asks for a retry.
 The key is written first, so a crash in between leaves a stored key and the old
 selection. Environment variables are never written or copied.
 

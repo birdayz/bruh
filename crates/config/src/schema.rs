@@ -1645,9 +1645,19 @@ fn save_selection_after(
         Some(patched) if verify_patched_config(path, &patched, &expected) => patched,
         _ => serde_yaml::to_string(&expected)?,
     };
+    check_config_size(&text)?;
     let staged = stage_private(path, text.as_bytes())?;
     before(&expected)?;
     staged.replace()
+}
+
+fn check_config_size(text: &str) -> Result<()> {
+    let limit = crate::file::MAX_FILE_BYTES;
+    anyhow::ensure!(
+        text.len() as u64 <= limit,
+        "configuration is larger than {limit} bytes"
+    );
+    Ok(())
 }
 
 /// Save what first-run setup decided (docs/specs/setup.md): `selection`, and a
@@ -1660,21 +1670,29 @@ pub fn save_provider_setup(
     id: &ProviderId,
     address: Option<(&str, &str)>,
     selection: Option<Selection>,
-    before: impl FnOnce() -> Result<()>,
+    before: impl FnOnce(&Config) -> Result<()>,
 ) -> Result<()> {
     let Some((setting, value)) = address else {
         return match selection {
             Some(selection) => save_selection_after(path, selection, |expected| {
                 validate_for_write(path, expected)?;
-                before()
+                before(expected)
             }),
-            None => before(),
+            None => {
+                let _lock = config_write_lock(path)?;
+                let raw = read_config_text(path)?.unwrap_or_default();
+                check_config_size(&raw)?;
+                let current = parse_config_text(path, &raw)?;
+                validate_for_write(path, &current)?;
+                before(&current)
+            }
         };
     };
     id.validate()?;
     let _lock = config_write_lock(path)?;
     let raw = read_config_text(path)?.unwrap_or_default();
-    let mut expected = parse_config_text(path, &raw)?;
+    let current = parse_config_text(path, &raw)?;
+    let mut expected = current.clone();
     expected.version = 1;
     let entry = expected
         .providers
@@ -1706,8 +1724,9 @@ pub fn save_provider_setup(
             )
         })?;
     validate_for_write(path, &expected)?;
+    check_config_size(&patched)?;
     let staged = stage_private(path, patched.as_bytes())?;
-    before()?;
+    before(&current)?;
     staged.replace()
 }
 
@@ -4669,7 +4688,7 @@ providers: {custom: {future: {}}}
                 effort: None,
             };
             let address = Some(("base_url", "https://new.example/v1"));
-            save_provider_setup(&path, &id, address, Some(selection), || Ok(())).unwrap();
+            save_provider_setup(&path, &id, address, Some(selection), |_| Ok(())).unwrap();
             std::fs::read_to_string(&path).unwrap()
         };
         let selection =
@@ -4733,7 +4752,7 @@ providers: {custom: {future: {}}}
         ] {
             std::fs::write(&path, text).unwrap();
             let address = Some(("base_url", "https://new.example/v1"));
-            let error = save_provider_setup(&path, &id, address, None, || {
+            let error = save_provider_setup(&path, &id, address, None, |_| {
                 panic!("nothing else may be written either")
             })
             .unwrap_err();
