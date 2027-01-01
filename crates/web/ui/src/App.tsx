@@ -1536,9 +1536,9 @@ export default function App() {
   // notice, its start page or its transcript, then the composer.
   const body = (
           <>
-            {setupNotice?.id === conversation && empty && (
+            {setupNotice?.id === conversation && root && empty && (
               <div className="connection-banner" role="status">
-                <span>{setupNotice.summary} · Change in Model settings</span>
+                <span>{setupNotice.summary} · {root.status.model} · Change in Model settings</span>
                 <button aria-label="Dismiss setup notice" onClick={() => setSetupNotice(undefined)}><X size={14} /></button>
               </div>
             )}

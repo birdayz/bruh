@@ -96,6 +96,9 @@ it("grows with ?many, empties with ?empty and signs out with ?login", async () =
   const empty = await open("?empty");
   expect(await conversations(empty)).toHaveLength(0);
   expect((await empty.listProviders({})).providers).toHaveLength(0);
+  expect((await empty.listProviders({})).defaultProvider).toBeUndefined();
+  const first = await open("?first");
+  expect((await first.listProviders({})).defaultProvider).toBeDefined();
   const login = await open("?login");
   await expect(login.getAccount({})).rejects.toMatchObject({ code: Code.Unauthenticated });
 });

@@ -819,7 +819,7 @@ it("replaces projects on first start and accepts a detected key only on confirma
   await act(async () => button("Detected").click());
   await settle();
   expect(live().map((s) => s.id)).toEqual(["new-1"]);
-  await snapshot();
+  await snapshot([{ status: status("root", { model: "m1" }) }]);
   expect(container.textContent).toContain("Detected · m1");
 });
 
@@ -837,6 +837,49 @@ it("reopens setup from Providers and saves without creating a conversation", asy
   expect(document.querySelector('[role="dialog"]')).toBeNull();
   expect(client.listProviders).toHaveBeenCalledTimes(2);
   expect(live()).toEqual([]);
+});
+
+it.each([false, true])("retries a blocked project in place and shows its actual model (chosen: %s)", async (chosen) => {
+  offerSetup();
+  const cwd = "/p/start";
+  const provider = { type: "missing", name: "default" };
+  vi.mocked(client.listConversations).mockResolvedValueOnce({ conversations: [
+    { id: "old", title: "Earlier work", model: "m", activity: 2n, revision: 1n, cwd },
+  ] } as never);
+  vi.mocked(client.listProviders).mockResolvedValue(create(ListProvidersResponseSchema, {
+    defaultProvider: provider, providers: [{ id: provider, available: false }],
+  }));
+  const attempt = vi.mocked(client.createConversation).mockClear().mockRejectedValueOnce(
+    new ConnectError("No key", Code.FailedPrecondition, undefined, [
+      { desc: ProviderNotReadySchema, value: create(ProviderNotReadySchema, { provider, chosen }) },
+    ]),
+  );
+  await act(async () => root.render(<App />));
+  await settle();
+  await act(async () => container.querySelector<HTMLButtonElement>(`.board-head[title="${cwd}"]`)!.click());
+  await settle();
+  const dialog = document.querySelector('[role="dialog"]')!;
+  if (chosen) {
+    const input = dialog.querySelector<HTMLInputElement>('input[type="password"]')!;
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input, "fixture-key");
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    await act(async () => input.form!.requestSubmit());
+  } else {
+    await act(async () => dialog.querySelector<HTMLButtonElement>(".setup-provider")!.click());
+  }
+  await settle();
+  expect(vi.mocked(client.saveProviderSetup).mock.lastCall?.[0]).toMatchObject({
+    provider: chosen ? provider : { type: "detected", name: "default" }, select: !chosen,
+  });
+  expect(attempt.mock.calls).toEqual([[{ cwd }], [{ cwd }]]);
+  expect(live().map((s) => s.id)).toEqual(["new-1"]);
+  await snapshot([{ status: status("root", { cwd, model: chosen ? "saved-model" : "m1" }) }]);
+  const dismiss = container.querySelector<HTMLButtonElement>('[aria-label="Dismiss setup notice"]')!;
+  expect(dismiss.parentElement?.textContent).toContain(chosen ? "saved-model" : "Detected · m1");
+  await act(async () => dismiss.click());
+  expect(container.textContent).not.toContain("Change in Model settings");
 });
 
 it("opens a chosen provider on the typed failure, retries creation once and never caches the key", async () => {

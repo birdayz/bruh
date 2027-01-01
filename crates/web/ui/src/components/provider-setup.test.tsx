@@ -60,6 +60,11 @@ it("groups providers under the host's headings and takes what works with one cli
   expect([...container.querySelectorAll("h3")].map((h) => h.textContent)).toEqual(["Works", KEY]);
   expect(button("gem").textContent).toContain("key in GEM_KEY");
   expect(document.activeElement).toBe(button("gem"));
+  const enter = (repeat: boolean) => button("gem").dispatchEvent(new KeyboardEvent("keydown", {
+    key: "Enter", bubbles: true, cancelable: true, repeat,
+  }));
+  expect(enter(true)).toBe(false);
+  expect(enter(false)).toBe(true);
   expect(rpc.saveProviderSetup).not.toHaveBeenCalled();
   button("gem").dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true }));
   expect(document.activeElement).toBe(button("one"));
@@ -67,7 +72,7 @@ it("groups providers under the host's headings and takes what works with one cli
   expect(rpc.saveProviderSetup.mock.calls[0][0]).toMatchObject({
     provider: { type: "gem", name: "default" }, key: undefined, address: undefined, select: true, unchecked: false,
   });
-  expect(onSaved).toHaveBeenCalledWith("gem · m");
+  expect(onSaved).toHaveBeenCalledWith("gem");
 });
 
 it("keeps a refused key in its masked field and saves it only when asked again", async () => {
@@ -102,13 +107,25 @@ it("sends an address only when it changed, and then never the key in use", async
   ]);
 });
 
-it("asks for a model when the host does, and opens the provider a conversation needs", async () => {
+it("discloses a configuration-owned key even when the server address takes the row", async () => {
+  const fixed = { takesKey: false, keyFound: "key in config.yaml" };
+  offer(provider("remote", "Ready", { ...fixed, ready: true, found: "https://example.com/v1" }),
+    provider("local", "Server", fixed));
+  await render();
+  expect(button("remote").textContent).toContain("https://example.com/v1 · key in config.yaml");
+  await click("local");
+  expect(container.textContent).toContain("key in config.yaml");
+  expect(field("password")).toBeNull();
+  expect(button("Check again")).toBeDefined();
+});
+
+it("asks for a model only when the host requests a choice", async () => {
   offer(provider("one", KEY), provider("two", KEY, { ready: true }));
   rpc.saveProviderSetup
     .mockResolvedValueOnce({ result: { case: "chooseModel", value: { models: ["x", "y"] } } })
     .mockResolvedValue(saved);
-  await render({ type: "two", name: "default" });
-  await click("Check and save");
+  await render();
+  await click("two");
   await act(async () => {
     const select = container.querySelector("select")!;
     select.value = "y";
@@ -116,7 +133,7 @@ it("asks for a model when the host does, and opens the provider a conversation n
   });
   await click("Use this model");
   expect(rpc.saveProviderSetup.mock.calls.map(([r]) => [r.provider.type, r.model, r.select])).toEqual([
-    ["two", "", false], ["two", "y", false],
+    ["two", "", true], ["two", "y", true],
   ]);
 });
 
@@ -164,7 +181,7 @@ it("asks before installation, retries a failure and waits for manual requirement
   expect(rpc.saveProviderSetup).not.toHaveBeenCalled();
   await click("Check again");
   expect(rpc.prepareProviderSetup.mock.calls.map(([r]) => r.install)).toEqual([false, true, true, false]);
-  expect(onSaved).toHaveBeenCalledWith("tool · m");
+  expect(onSaved).toHaveBeenCalledWith("tool");
 });
 
 it("cancels a streaming check on returning to the list", async () => {

@@ -1327,16 +1327,18 @@ const host: Partial<ServiceImpl<typeof BruhService>> = {
     providers: firstStart
       ? [{ id: setupProviders[2].id, defaultModel: "tern-3-large", available: false }]
       : empty ? [] : providers.map(({ type, models, off }) => ({ id: { type, name: "default" }, defaultModel: models[0], available: !off })),
-    defaultProvider: firstStart ? setupProviders[2].id : { type: providers[0].type, name: "default" },
+    defaultProvider: firstStart ? setupProviders[2].id : empty ? undefined : picked.provider,
   }),
   getProviderSetup: () => ({
     providers: setupProviders, credentialsPath: `${home}.bruh/credentials.json`, configPath: `${home}.bruh/config.yaml`,
   }),
   // Any key starting with "bad" is refused.
-  saveProviderSetup: async ({ key, unchecked }) => {
+  saveProviderSetup: async ({ provider, key, unchecked }) => {
     await pause(700);
     if (!unchecked && key?.startsWith("bad")) return { result: { case: "problem", value: { message: "401: the API key was refused" } } };
-    return { result: { case: "saved", value: { model: "tern-3-large" } } };
+    const model = providers.find((p) => p.type === provider?.type)?.models[0] ?? "fennel-8b:q4";
+    if (provider) Object.assign(picked, { provider, model, effort: "" });
+    return { result: { case: "saved", value: { model } } };
   },
   getProviderQuota: ({ provider }) => ({ report: providers.find((p) => p.type === provider?.type)?.quota?.() }),
   getModelInfo: ({ provider }) => {

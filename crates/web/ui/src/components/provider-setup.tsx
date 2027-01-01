@@ -67,6 +67,7 @@ export function ProviderSetup({ start, onSaved }: {
   const first = setup.providers.find((p) => sameProvider(p.id, focus.current)) ?? setup.providers[0];
   return (
     <div className="setup" onKeyDown={(event) => {
+      if (event.key === "Enter" && event.repeat) event.preventDefault();
       if (event.key !== "ArrowDown" && event.key !== "ArrowUp") return;
       const rows = [...event.currentTarget.querySelectorAll<HTMLButtonElement>(".setup-provider")];
       const index = rows.findIndex((row) => row === event.target);
@@ -86,7 +87,10 @@ export function ProviderSetup({ start, onSaved }: {
               <button type="button" className="setup-provider" autoFocus={provider === first}
                 onClick={() => choose(provider.ready)}>
                 <strong>{provider.label}</strong>
-                <span>{provider.found || provider.summary}</span>
+                <span>
+                  {provider.found || provider.summary}
+                  {!provider.takesKey && provider.keyFound && provider.keyFound !== provider.found && ` · ${provider.keyFound}`}
+                </span>
                 {provider.ready ? <b>Use</b> : <ChevronRight size={15} aria-hidden="true" />}
               </button>
               {provider.ready && (provider.takesKey || provider.address !== undefined) && (
@@ -171,7 +175,7 @@ function Connect({ provider, setup, select, useReady, onReload, onSaved }: {
       if (abort.signal.aborted) return;
       if (result.case === "saved") {
         setKey("");
-        onSaved(`${provider.label} · ${result.value.model}` + (key.trim() ? ` · Key saved in ${setup.credentialsPath}` : ""));
+        onSaved(provider.label + (key.trim() ? ` · Key saved in ${setup.credentialsPath}` : ""));
       } else if (result.case === "chooseModel") {
         setModels(result.value.models);
         setModel(result.value.models[0] ?? "");
@@ -219,6 +223,7 @@ function Connect({ provider, setup, select, useReady, onReload, onSaved }: {
   );
   if (!fields && !provider.requirements && !signedIn) return (
     <div className="setup-connect">
+      {provider.keyFound && <p>{provider.keyFound}</p>}
       <p className="setup-problem">{provider.problem}</p>
       <div><Button autoFocus variant="outline" onClick={onReload}>Check again</Button></div>
     </div>

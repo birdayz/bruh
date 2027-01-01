@@ -106,7 +106,12 @@ still frames over the same HTTP connection instead.
   fork request** explicitly clears that browser key; confirm **Fork and open**
   again to choose a new cutoff. The earlier request may already have created a
   saved fork, so this is not an automatic retry.
-- Home (`/`) shows projects first. Pick a project to start work there, or its
+- On first start, if there are no conversations and the default provider is not
+  ready, Home (`/`) shows provider setup instead of projects. Choose a provider
+  to open the first conversation. Press Enter to accept a detected provider.
+  Later, use **Providers → Set up** on Home to change the default. Keys entered
+  here are stored on the host in `~/.bruh/credentials.json`, not in the browser.
+- Home normally shows projects first. Pick a project to start work there, or its
   latest conversation to resume it. Below the projects, check each provider's
   default model, remaining subscription allowance and reset time, and each MCP
   server's state and tool count. **Refresh usage** checks again. **All** or the
@@ -150,8 +155,8 @@ still frames over the same HTTP connection instead.
 - Click the model name or the reasoning control in the composer to pick a provider,
   search its models, and select a reasoning effort (or **Auto**). **Use model**
   applies the selection; dismissing the popover leaves the current settings alone.
-  All three choices are saved for that chat and restored on reload. Unconfigured
-  providers are disabled—sign in/configure them on the host, not in the browser.
+  All three choices are saved for that chat and restored on reload. For a disabled
+  provider, sign in if offered, or use **Providers → Set up** on Home.
   **Compact** makes room manually; automatic compaction is installed by default.
 - In the model popover, **Subscription quota · View** reads the selected provider's
   reported allowances; **Refresh** explicitly requests an update. Kimi Code
