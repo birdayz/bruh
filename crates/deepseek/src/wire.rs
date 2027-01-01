@@ -292,9 +292,19 @@ impl Accumulator {
             // Cut off at the output limit, usually in a long stretch of
             // thinking: nothing of it is usable (a tool call may be half
             // written), so the step is sampled again, boundedly.
-            Some("length") if self.measured_usage => {
+            Some("length") if self.interruption_usage().is_some() => {
                 return Err(ResponseFailure::truncated(
                     "deepseek: response cut off at the output limit (length)",
+                    self.usage,
+                    self.ttft,
+                )
+                .into());
+            }
+            // Keep the existing unchanged-request retry when a usage object
+            // arrived but contained no supported counts.
+            Some("length") if self.measured_usage => {
+                return Err(ResponseFailure::resample(
+                    "deepseek: response did not complete: length",
                     self.usage,
                     self.ttft,
                 )
@@ -764,6 +774,30 @@ mod tests {
         assert!(
             matches!(&items[2], Item::ToolCall { id, name, .. } if id == "call_00_x" && name == "bash")
         );
+    }
+
+    #[test]
+    fn length_notice_requires_a_reported_count() {
+        let (tx, _rx) = bruh_core::event::channel();
+        for (usage, measured) in [
+            (json!({}), false),
+            (json!({"completion_tokens":0}), true),
+            (
+                json!({"completion_tokens_details":{"reasoning_tokens":5}}),
+                true,
+            ),
+        ] {
+            let mut acc = Accumulator::new("fixture", Instant::now());
+            acc.event(
+                &json!({"choices":[{"delta":{},"finish_reason":"length"}],"usage":usage}),
+                &tx,
+            )
+            .unwrap();
+            let error = acc.finish().unwrap_err();
+            let failure = error.downcast_ref::<ResponseFailure>();
+            assert_eq!(failure.is_some_and(ResponseFailure::is_truncated), measured);
+            assert!(failure.is_some_and(ResponseFailure::is_resample));
+        }
     }
 
     #[test]

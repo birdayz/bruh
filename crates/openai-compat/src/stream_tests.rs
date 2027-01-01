@@ -103,6 +103,10 @@ async fn incomplete_streams_preserve_measured_usage() {
             "stream ended before [DONE]", (13, 5),
         ),
         (
+            "data: {\"choices\":[{\"delta\":{},\"finish_reason\":\"length\"}]}\n\n".to_owned() + USAGE,
+            "length", (13, 5),
+        ),
+        (
             "data: {\"error\":{\"code\":503,\"message\":\"same-frame error\"},\"usage\":{\"prompt_tokens\":13,\"completion_tokens\":5}}\n\n".into(),
             "same-frame error", (13, 5),
         ),
@@ -140,6 +144,7 @@ async fn incomplete_streams_preserve_measured_usage() {
         assert_eq!((failure.usage().input, failure.usage().output), expected);
         assert!(error.to_string().contains(reason));
         assert!(!failure.is_silent());
+        assert!(!failure.is_resample());
         assert!(!is_retryable_interrupted(&error));
     }
 

@@ -109,7 +109,8 @@ request wasted on a request that could not succeed anyway.
 A measured reply that ends with `finish_reason: "length"` is an output-limit
 resample ([provider spec](../../docs/specs/provider.md)), even if the host cut
 it off below `max_tokens`. Nothing of it is committed, and the step is sampled
-again within the retry bound with a notice to the model.
+again within the retry bound with a notice to the model. A usage object with
+no supported counts retains the prior retry without a notice.
 
 ## Thinking
 

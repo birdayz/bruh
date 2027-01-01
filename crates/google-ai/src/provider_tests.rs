@@ -575,6 +575,10 @@ async fn incomplete_failed_truncated_and_error_frame_streams_fail() {
     assert!(failure.is_truncated() && failure.usage().output > 0);
     assert!(error.to_string().contains("output limit"));
 
+    let unmeasured = plan(|_, _| Reply::sse(completed("incomplete", json!({})))).await;
+    let error = run(&unmeasured, request(HYDROGEN, &items, &[], None)).await.0.err().unwrap();
+    assert!(!error.downcast_ref::<ResponseFailure>().unwrap().is_resample());
+
     let failed = plan(|_, _| Reply::sse(summary_turn("failed"))).await;
     let error = run(&failed, request(HYDROGEN, &items, &[], None))
         .await

@@ -287,7 +287,7 @@ impl Accumulator {
     pub fn finish(self) -> Result<Response> {
         let reason = match self.finish_reason.as_deref() {
             Some(reason @ ("stop" | "tool_calls")) => reason,
-            Some("length") if self.measured_usage => {
+            Some("length") if self.done && self.usage_counts.interruption_usage().is_some() => {
                 return Err(ResponseFailure::truncated(
                     "openai-compat: response cut off at the output limit (length)",
                     self.usage,
@@ -389,6 +389,31 @@ mod tests {
     }
 
 
+
+    #[test]
+    fn length_notice_requires_a_reported_count() {
+        let (tx, _rx) = bruh_core::event::channel();
+        for (usage, measured) in [
+            (json!({}), false),
+            (json!({"completion_tokens":0}), true),
+            (
+                json!({"completion_tokens_details":{"reasoning_tokens":5}}),
+                true,
+            ),
+        ] {
+            let mut acc = Accumulator::new("fixture", Instant::now());
+            acc.event(
+                &json!({"choices":[{"delta":{},"finish_reason":"length"}],"usage":usage}),
+                &tx,
+            )
+            .unwrap();
+            acc.mark_done();
+            let error = acc.finish().err().unwrap();
+            let failure = error.downcast_ref::<ResponseFailure>();
+            assert_eq!(failure.is_some_and(ResponseFailure::is_truncated), measured);
+            assert_eq!(failure.is_some(), measured);
+        }
+    }
 
     #[test]
     fn published_usage_omits_details_without_corresponding_totals() {

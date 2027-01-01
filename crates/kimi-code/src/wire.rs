@@ -271,7 +271,7 @@ impl Accumulator {
         };
         match self.finish_reason.as_deref() {
             Some("stop" | "tool_calls") => {}
-            Some("length") if self.measured_usage => {
+            Some("length") if self.interruption_usage().is_some() => {
                 return Err(ResponseFailure::truncated(
                     "kimi-code: response cut off at the output limit (length)",
                     self.usage,
@@ -628,6 +628,30 @@ mod tests {
             matches!(&items[0], Item::Reasoning { text, opaque: Some(_), .. } if text == "think")
         );
         assert!(matches!(&items[1], Item::ToolCall { id, .. } if id == "call_1"));
+    }
+
+    #[test]
+    fn length_notice_requires_a_reported_count() {
+        let (tx, _rx) = bruh_core::event::channel();
+        for (usage, measured) in [
+            (json!({}), false),
+            (json!({"completion_tokens":0}), true),
+            (
+                json!({"completion_tokens_details":{"reasoning_tokens":5}}),
+                true,
+            ),
+        ] {
+            let mut acc = Accumulator::new("fixture", Instant::now());
+            acc.event(
+                &json!({"choices":[{"delta":{},"finish_reason":"length"}],"usage":usage}),
+                &tx,
+            )
+            .unwrap();
+            let error = acc.finish().unwrap_err();
+            let failure = error.downcast_ref::<ResponseFailure>();
+            assert_eq!(failure.is_some_and(ResponseFailure::is_truncated), measured);
+            assert_eq!(failure.is_some_and(ResponseFailure::is_resample), measured);
+        }
     }
 
     #[test]

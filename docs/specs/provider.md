@@ -419,14 +419,14 @@ whether an answer is owed ([input](input.md#answers)):
 
 A measured response that ended because the service discarded a tool call the
 model made (malformed or unexpected), or that was cut off at the output limit,
-is a *resample* failure. Nothing of it is committed or executed. In a
+can be a *resample* failure. Nothing of it is committed or executed. In a
 conversation step core records its usage and samples the step again, owed or
 not, within the same per-step bound and backoff as silent retries, then surfaces
 the failure. The turn ends at rest, so the next input goes on in the same
 session.
 
-- `ResponseFailure::resample` retries a rejected tool call without model
-  feedback.
+- `ResponseFailure::resample` retries without model feedback. Use it for a
+  rejected tool call or to preserve an existing unchanged-request retry.
 - Providers report a measured, confirmed output-limit stop as
   `ResponseFailure::truncated`, whether the host's limit or the requested one
   was hit. Core appends one brief runtime notice to each remaining request for

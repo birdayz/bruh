@@ -285,9 +285,10 @@ impl ResponseFailure {
         self.kind == FailureKind::Silent
     }
 
-    /// The service rejected the model's tool call. A conversation step discards
-    /// the response and resamples boundedly with the request unchanged. For a
-    /// reply cut off at the output limit, use [`Self::truncated`].
+    /// Resample a measured failure boundedly without adding a notice to the
+    /// request. Use this for a rejected tool call or to preserve an existing
+    /// unchanged-request retry. For a truncation with a notice, use
+    /// [`Self::truncated`].
     pub fn resample(
         message: impl Into<String>,
         usage: Usage,
