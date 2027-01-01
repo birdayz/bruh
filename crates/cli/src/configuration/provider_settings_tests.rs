@@ -234,7 +234,8 @@ async fn live_edits_add_rebuild_and_remove_instances_for_every_holder() {
     // A stored key belongs to the settings through every edit below.
     let keep = ProviderId::new("openai-compat", "keep");
     let keys = bruh_config::StoredKeys::default().with(&keep, Some("stored-key"));
-    let live = super::providers::LiveProviders::start(process, &startup, Vec::new(), keys).unwrap();
+    let live =
+        super::providers::LiveProviders::start(process, &startup, Vec::new(), Some(keys)).unwrap();
     // A frontend's copy, taken before any edit.
     let registry = live.registry();
     let work = ProviderId::new("openai-compat", "work");

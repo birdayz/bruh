@@ -773,6 +773,10 @@ pub struct ListProvidersResponseView<'a> {
     pub default_provider: ::buffa::MessageFieldView<
         super::super::__buffa::view::ProviderIdentityView<'a>,
     >,
+    /// Host permits automatic setup for a fresh, unchosen start. False if absent.
+    ///
+    /// Field 3: `first_run`
+    pub first_run: bool,
     pub __buffa_unknown_fields: ::buffa::UnknownFieldsView<'a>,
 }
 impl<'a> ::buffa::MessageView<'a> for ListProvidersResponseView<'a> {
@@ -825,6 +829,13 @@ impl<'a> ::buffa::MessageView<'a> for ListProvidersResponseView<'a> {
                         );
                     }
                 }
+            }
+            3u32 => {
+                ::buffa::encoding::check_wire_type(
+                    tag,
+                    ::buffa::encoding::WireType::Varint,
+                )?;
+                view.first_run = ::buffa::types::decode_bool(&mut cur)?;
             }
             1u32 => {
                 ::buffa::encoding::check_wire_type(
@@ -886,6 +897,7 @@ impl<'a> ::buffa::MessageView<'a> for ListProvidersResponseView<'a> {
                 }
                 None => ::buffa::MessageField::none(),
             },
+            first_run: self.first_run,
             __buffa_unknown_fields: self.__buffa_unknown_fields.to_owned()?.into(),
             ..::core::default::Default::default()
         })
@@ -913,6 +925,9 @@ impl<'a> ::buffa::ViewEncode<'a> for ListProvidersResponseView<'a> {
                 += 1u64 + ::buffa::encoding::varint_len(inner_size as u64) as u64
                     + inner_size as u64;
         }
+        if self.first_run {
+            size += 1u64 + ::buffa::types::BOOL_ENCODED_LEN as u64;
+        }
         size += self.__buffa_unknown_fields.encoded_len() as u64;
         ::buffa::saturate_size(size)
     }
@@ -939,6 +954,9 @@ impl<'a> ::buffa::ViewEncode<'a> for ListProvidersResponseView<'a> {
                 buf,
             );
             self.default_provider.write_to(__cache, buf);
+        }
+        if self.first_run {
+            ::buffa::types::put_bool_field(3u32, self.first_run, buf);
         }
         self.__buffa_unknown_fields.write_to(buf);
     }
@@ -969,6 +987,9 @@ impl<'__a> ::serde::Serialize for ListProvidersResponseView<'__a> {
             {
                 __map.serialize_entry("defaultProvider", __v)?;
             }
+        }
+        if self.first_run {
+            __map.serialize_entry("firstRun", &self.first_run)?;
         }
         __map.end()
     }
@@ -1082,6 +1103,13 @@ impl ListProvidersResponseOwnedView {
         super::super::__buffa::view::ProviderIdentityView<'_>,
     > {
         &self.0.reborrow().default_provider
+    }
+    /// Host permits automatic setup for a fresh, unchosen start. False if absent.
+    ///
+    /// Field 3: `first_run`
+    #[must_use]
+    pub fn first_run(&self) -> bool {
+        self.0.reborrow().first_run
     }
 }
 impl ::core::convert::From<::buffa::OwnedView<ListProvidersResponseView<'static>>>

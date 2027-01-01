@@ -235,6 +235,11 @@ pub trait Factory: Send + Sync {
     }
     fn provider(&self, id: Option<&ProviderId>) -> Result<Arc<dyn Provider>>;
     fn providers(&self) -> Vec<ProviderChoice>;
+    /// Whether an unchosen start may offer setup automatically. Hosts opt in
+    /// using the existing provider list, not another round of readiness checks.
+    fn first_run(&self, _providers: &[ProviderChoice]) -> bool {
+        false
+    }
     /// Login for configured provider instances; the frontend owns each attempt.
     fn provider_login(&self) -> Option<Arc<dyn ProviderLogin>> {
         None

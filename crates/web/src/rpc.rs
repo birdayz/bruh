@@ -603,11 +603,10 @@ impl crate::connect::bruh::web::v1::BruhService for Api {
         _: ServiceRequest<'_, pb::ListProvidersRequest>,
     ) -> ServiceResult<pb::ListProvidersResponse> {
         let login = self.0.factory.provider_login();
+        let providers = self.0.factory.providers();
         Response::ok(pb::ListProvidersResponse {
-            providers: self
-                .0
-                .factory
-                .providers()
+            first_run: self.0.factory.first_run(&providers),
+            providers: providers
                 .into_iter()
                 .map(|p| pb::Provider {
                     id: crate::provider_identity::to_proto(&p.id).into(),

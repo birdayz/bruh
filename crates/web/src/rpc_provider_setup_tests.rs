@@ -55,9 +55,13 @@ impl crate::ProviderSetup for Setup {
 #[tokio::test]
 async fn a_signed_in_browser_can_list_and_save_a_provider() {
     let (_dir, server, factory) = fixture();
+    let providers = http(&server, "ListProviders", json!({})).await.unwrap();
+    assert_ne!(providers["firstRun"], true);
     assert!(http(&server, "GetProviderSetup", json!({})).await.is_err());
     let setup = Arc::new(Setup::default());
     *factory.setup.lock().unwrap() = Some(setup.clone());
+    let providers = http(&server, "ListProviders", json!({})).await.unwrap();
+    assert_eq!(providers["firstRun"], true);
     let list = http(&server, "GetProviderSetup", json!({})).await.unwrap();
     assert_eq!(list["credentialsPath"], "/home/you/.bruh/credentials.json");
 

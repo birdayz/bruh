@@ -383,6 +383,10 @@ impl crate::Factory for Fixture {
         self.login.lock().unwrap().clone()
     }
 
+    fn first_run(&self, _: &[crate::ProviderChoice]) -> bool {
+        self.setup.lock().unwrap().is_some()
+    }
+
     fn setup(&self) -> Option<Arc<dyn crate::ProviderSetup>> {
         self.setup.lock().unwrap().clone()
     }

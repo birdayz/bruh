@@ -4605,6 +4605,16 @@ pub struct ListProvidersResponse {
         ProviderIdentity,
         ::buffa::Inline<ProviderIdentity>,
     >,
+    /// Host permits automatic setup for a fresh, unchosen start. False if absent.
+    ///
+    /// Field 3: `first_run`
+    #[serde(
+        rename = "firstRun",
+        alias = "first_run",
+        with = "::buffa::json_helpers::proto_bool",
+        skip_serializing_if = "::buffa::json_helpers::skip_if::is_false"
+    )]
+    pub first_run: bool,
     #[serde(skip)]
     #[doc(hidden)]
     pub __buffa_unknown_fields: ::buffa::UnknownFields,
@@ -4614,6 +4624,7 @@ impl ::core::fmt::Debug for ListProvidersResponse {
         f.debug_struct("ListProvidersResponse")
             .field("providers", &self.providers)
             .field("default_provider", &self.default_provider)
+            .field("first_run", &self.first_run)
             .finish()
     }
 }
@@ -4660,6 +4671,9 @@ impl ::buffa::Message for ListProvidersResponse {
                 += 1u64 + ::buffa::encoding::varint_len(inner_size as u64) as u64
                     + inner_size as u64;
         }
+        if self.first_run {
+            size += 1u64 + ::buffa::types::BOOL_ENCODED_LEN as u64;
+        }
         size += self.__buffa_unknown_fields.encoded_len() as u64;
         ::buffa::saturate_size(size)
     }
@@ -4685,6 +4699,9 @@ impl ::buffa::Message for ListProvidersResponse {
                 buf,
             );
             self.default_provider.write_to(__cache, buf);
+        }
+        if self.first_run {
+            ::buffa::types::put_bool_field(3u32, self.first_run, buf);
         }
         self.__buffa_unknown_fields.write_to(buf);
     }
@@ -4722,6 +4739,13 @@ impl ::buffa::Message for ListProvidersResponse {
                     ctx,
                 )?;
             }
+            3u32 => {
+                ::buffa::encoding::check_wire_type(
+                    tag,
+                    ::buffa::encoding::WireType::Varint,
+                )?;
+                self.first_run = ::buffa::types::decode_bool(buf)?;
+            }
             _ => {
                 self.__buffa_unknown_fields
                     .push(::buffa::encoding::decode_unknown_field(tag, buf, ctx)?);
@@ -4732,6 +4756,7 @@ impl ::buffa::Message for ListProvidersResponse {
     fn clear(&mut self) {
         self.providers.clear();
         self.default_provider = ::buffa::MessageField::none();
+        self.first_run = false;
         self.__buffa_unknown_fields.clear();
     }
 }

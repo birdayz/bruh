@@ -181,7 +181,7 @@ impl Fixture {
         let process: Arc<ProcessPlugins> = Arc::new(process);
         let startup = bruh_config::load(&paths.config).unwrap();
         let keys = bruh_config::load_keys(&paths.credentials).unwrap();
-        let live = LiveProviders::start(process, &startup, Vec::new(), keys).unwrap();
+        let live = LiveProviders::start(process, &startup, Vec::new(), Some(keys)).unwrap();
         let loader = FileLoader::yaml(&paths.config);
         let hub = ConfigHub::start_validated(loader, bruh_config::validate)
             .await
@@ -857,7 +857,7 @@ async fn another_host_reports_a_pending_move_and_keeps_the_previous_pair() {
         Arc::new(process),
         &config,
         Vec::new(),
-        fixture.live.keys_for(&config),
+        Some(fixture.live.keys_for(&config)),
     )
     .unwrap();
     let (notices, mut notice) = tokio::sync::mpsc::unbounded_channel();

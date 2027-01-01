@@ -1394,6 +1394,15 @@ impl bruh_web::Factory for CliFactory {
         Some(self.setup.clone()?)
     }
 
+    fn first_run(&self, providers: &[bruh_web::ProviderChoice]) -> bool {
+        !self.opts.provider_explicit
+            && !self.resumed
+            && self
+                .setup
+                .as_ref()
+                .is_some_and(|setup| setup.first_run(providers))
+    }
+
     fn providers(&self) -> Vec<bruh_web::ProviderChoice> {
         self.providers
             .instances()
