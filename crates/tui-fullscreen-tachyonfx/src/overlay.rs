@@ -28,11 +28,10 @@ impl Host {
         }
     }
 
-    /// Where the card goes on a screen of `area`: most of it, centred, with
-    /// the status bar left visible below.
     /// Where the card goes on a screen of `area` for a panel that wants
     /// `size`: as wide as it asks, as tall as its content up to 85% of the
-    /// screen, centred.
+    /// screen, centred. One that takes what it can get has a short screen down
+    /// to the status bar.
     pub fn place(area: Rect, size: (u16, Option<u16>)) -> Rect {
         let width = size
             .0
@@ -41,8 +40,10 @@ impl Host {
         let tallest = (area.height as u32 * 85 / 100) as u16;
         let height = size
             .1
-            .unwrap_or(tallest)
-            .min(tallest)
+            .map_or(
+                tallest.max(area.height.saturating_sub(1).min(23)),
+                |wants| wants.min(tallest),
+            )
             .max(area.height.min(8));
         Rect::new(
             area.x + (area.width - width) / 2,

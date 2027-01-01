@@ -293,7 +293,7 @@ impl Handles {
     /// needs one now.
     fn readiness(&self, provider: &ProviderId) -> Option<Readiness> {
         let providers = self.providers.as_ref()?;
-        bruh_tui::overlays::supports_sign_in(&providers.list(), provider)
+        bruh_tui::supports_login(&providers.list(), provider)
             .then(|| (provider.clone(), providers.refresh()))
     }
 

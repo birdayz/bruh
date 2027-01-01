@@ -112,7 +112,8 @@ moves through a panel's rows.
 `:secrets`, `:q`); Tab completes and the composer's last row lists what fits.
 
 Ctrl-P signs in to a provider that wants a login, and a turn that fails for
-want of one offers it.
+want of one offers it. The sign-in stays until Esc; a click outside does not
+close it.
 
 A secret approval or vault unlock an agent waits for opens its prompt by
 itself, once no other panel is open. It stays until it is answered; the draft

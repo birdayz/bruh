@@ -352,6 +352,7 @@ impl Fixture {
 /// authorization URL first, or none.
 struct LoginOnly {
     url: Option<&'static str>,
+    submitted: Mutex<Vec<String>>,
     completion: Mutex<Option<tokio::sync::oneshot::Receiver<()>>>,
 }
 
@@ -417,8 +418,9 @@ impl link::Providers for LoginOnly {
     fn submit_login(
         &self,
         _: String,
-        _: String,
+        value: String,
     ) -> BoxFuture<'static, Result<pb::SubmitProviderLoginResponse>> {
+        self.submitted.lock().unwrap().push(value);
         Box::pin(async { Ok(pb::SubmitProviderLoginResponse::default()) })
     }
 }
@@ -804,6 +806,7 @@ async fn sign_in_consumes_the_url_receiver_once_on_success_or_sender_closure() {
         let (complete, completion) = tokio::sync::oneshot::channel();
         let login: Arc<dyn link::Providers> = Arc::new(LoginOnly {
             url: fixture_url,
+            submitted: Mutex::default(),
             completion: Mutex::new(Some(completion)),
         });
         let (mut panel, mut frames) = RecordingPanel::new();
@@ -849,6 +852,7 @@ async fn completed_sign_in_consumes_queued_and_late_pastes_before_releasing_inpu
     let (callback, completion) = tokio::sync::oneshot::channel();
     let login: Arc<dyn link::Providers> = Arc::new(LoginOnly {
         url: Some("https://login.invalid/authorize"),
+        submitted: Mutex::default(),
         completion: Mutex::new(Some(completion)),
     });
     let (mut panel, mut frames) = RecordingPanel::new();
@@ -969,14 +973,15 @@ async fn the_picker_overlay_signs_in_and_loads_the_account() {
 }
 
 #[tokio::test]
-async fn a_sign_in_hands_its_url_to_the_clipboard_and_masks_what_is_pasted() {
+async fn a_sign_in_copies_its_url_submits_a_masked_code_and_says_how_it_ended() {
     use crate::overlays::{Overlay, SignIn, Step};
-    let (_held, completion) = tokio::sync::oneshot::channel();
-    let login: Arc<dyn link::Providers> = Arc::new(LoginOnly {
+    let (fail, completion) = tokio::sync::oneshot::channel();
+    let login = Arc::new(LoginOnly {
         url: Some("https://login.invalid/authorize"),
+        submitted: Mutex::default(),
         completion: Mutex::new(Some(completion)),
     });
-    let mut sign_in = SignIn::open(login, ProviderId::new("dispatch", "work"));
+    let mut sign_in = SignIn::open(login.clone(), ProviderId::new("dispatch", "work"));
     let copy = KeyEvent::new(KeyCode::Char('y'), KeyModifiers::CONTROL);
     assert_eq!(sign_in.key(copy), Step::Stay);
     sign_in.changed().await;
@@ -986,12 +991,25 @@ async fn a_sign_in_hands_its_url_to_the_clipboard_and_masks_what_is_pasted() {
     );
     sign_in.paste("callback");
     let mut terminal = Terminal::new(TestBackend::new(100, 24)).unwrap();
-    terminal.draw(|frame| sign_in.draw(frame)).unwrap();
-    let cells = &terminal.backend().buffer().content;
-    let shown: String = cells.iter().map(|cell| cell.symbol()).collect();
-    assert!(shown.contains("••••••••") && !shown.contains("callback"));
+    let mut shown = |sign_in: &mut SignIn| {
+        terminal.draw(|frame| sign_in.draw(frame)).unwrap();
+        let cells = &terminal.backend().buffer().content;
+        cells.iter().map(|cell| cell.symbol()).collect::<String>()
+    };
+    let frame = shown(&mut sign_in);
+    assert!(frame.contains("••••••••") && !frame.contains("callback"));
+    assert_eq!(sign_in.key(KeyCode::Enter.into()), Step::Stay);
+    assert!(shown(&mut sign_in).contains("Code submitted"));
+    // The provider still refuses, after the code is in.
+    while login.submitted.lock().unwrap().is_empty() {
+        let _ = tokio::time::timeout(Duration::from_millis(10), sign_in.changed()).await;
+    }
+    assert_eq!(*login.submitted.lock().unwrap(), ["callback"]);
+    drop(fail);
+    sign_in.changed().await;
+    assert!(shown(&mut sign_in).contains("Sign-in failed"));
     assert!(
-        matches!(sign_in.key(KeyCode::Esc.into()), Step::Said(said) if said.contains("cancelled"))
+        matches!(sign_in.key(KeyCode::Esc.into()), Step::Said(said) if said.contains("failed"))
     );
-    assert!(sign_in.outcome().is_none());
+    assert!(sign_in.outcome().unwrap().is_err());
 }

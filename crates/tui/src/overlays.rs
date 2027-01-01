@@ -319,11 +319,9 @@ impl Overlay for Picker {
 
 // ------------------------------------------------------------------ sign-in
 
-pub use crate::supports_login as supports_sign_in;
-
 /// Whether `provider` is out of use until a login the host can run.
 pub fn needs_sign_in(list: &pb::ListProvidersResponse, provider: &ProviderId) -> bool {
-    supports_sign_in(list, provider) && crate::needs_login(list, provider)
+    crate::supports_login(list, provider) && crate::needs_login(list, provider)
 }
 
 /// One provider's browser login. The second factor (a security key, a
@@ -392,9 +390,8 @@ impl SignIn {
 
 impl Overlay for SignIn {
     fn size(&self) -> (u16, Option<u16>) {
-        let long = |text: &Option<String>| text.as_ref().map_or(0, |text| text.len() / 90 + 1);
-        let rows = 16 + long(&self.url) + long(&self.notice);
-        (100, Some(u16::try_from(rows).unwrap_or(u16::MAX)))
+        // The URL wraps to what width there is, and must be readable whole.
+        (100, None)
     }
 
     fn name(&self) -> &'static str {

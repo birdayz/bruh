@@ -11,6 +11,7 @@ use ratatui::backend::TestBackend;
 use crate::app::{Action, App, Scroll, Seed};
 
 mod names;
+mod sign_in;
 mod snapshots;
 
 fn app() -> App {
