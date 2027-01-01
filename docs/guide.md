@@ -76,7 +76,8 @@ plan's terms allow that is for you to check.
   file. See [crates/codex](../crates/codex/README.md).
 - **Claude Code SDK** (`claude-code-sdk`, Linux): needs Node 20 or newer, npm and an
   installed Claude Code, which keeps the login; bruh never reads it. `bruh providers
-  claude-code-sdk/default setup` downloads the pinned Agent SDK; nothing else does.
+  claude-code-sdk/default setup` downloads the pinned Agent SDK. Confirming the
+  download in the Claude Code SDK setup checklist does the same.
   See [crates/claude-code-sdk](../crates/claude-code-sdk/README.md).
 - **OpenAI-compatible** (`openai-compat`): `OPENAI_API_KEY`, `OPENAI_BASE_URL`
   and `OPENAI_MODEL`, or the same settings on a configured instance.
