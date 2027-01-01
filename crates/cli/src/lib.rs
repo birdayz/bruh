@@ -43,7 +43,7 @@ use tokio::io::{AsyncBufReadExt, BufReader};
 use configuration::plugins::ProcessPlugins;
 pub use configuration::plugins::session::SessionPluginContext;
 pub use configuration::plugins::{Extensions, NativePlugin, ProcessPluginHost};
-pub use configuration::providers::{LoginFlow, ProviderKind};
+pub use configuration::providers::{LoginFlow, ProviderKind, ProviderSetup};
 
 /// `bruh --version`: the crate version, and the commit a release build was
 /// made from (`BRUH_BUILD_COMMIT`, set by the release workflow).
@@ -662,6 +662,32 @@ mod auto_attach_tests {
     }
 }
 
+/// The keys setup stored. A file that cannot be read is reported and not used:
+/// the instances that need it are not ready, and say so.
+fn stored_keys(notice: impl Fn(String)) -> bruh_config::StoredKeys {
+    bruh_config::load_keys(&bruh_config::credentials_path()).unwrap_or_else(|error| {
+        notice(format!("stored provider keys are not used: {error:#}"));
+        Default::default()
+    })
+}
+
+/// `config` with the keys setup stored, for what does not follow changes.
+fn with_stored_keys(process: &ProcessPlugins, config: &bruh_config::Config) -> bruh_config::Config {
+    let keys = stored_keys(|message| eprintln!("{message}"));
+    process.providers.with_stored_keys(config, &keys)
+}
+
+/// A run that cannot ask needs a ready provider; say how to choose one.
+fn ensure_ready(
+    process: &ProcessPlugins,
+    config: &bruh_config::Config,
+    provider: &dyn bruh_core::Provider,
+) -> Result<()> {
+    provider
+        .ready()
+        .map_err(|error| anyhow::anyhow!("{error:#}\n\n{}", process.providers.key_help(config)))
+}
+
 /// Construct each startup instance from the settings owned by its provider.
 fn providers(process: &ProcessPlugins, config: &bruh_config::Config) -> Result<Providers> {
     let mut r = process.providers.instances(config)?;
@@ -686,8 +712,14 @@ fn provider_extras() -> Result<Vec<Arc<dyn bruh_core::Provider>>> {
 fn live_providers(
     process: &Arc<ProcessPlugins>,
     config: &bruh_config::Config,
+    notice: impl Fn(String),
 ) -> Result<configuration::providers::LiveProviders> {
-    configuration::providers::LiveProviders::start(process.clone(), config, provider_extras()?)
+    configuration::providers::LiveProviders::start(
+        process.clone(),
+        config,
+        provider_extras()?,
+        stored_keys(notice),
+    )
 }
 
 /// Resume is more specific than the global picker choice. Explicit provider
@@ -1455,7 +1487,19 @@ async fn app(extensions: Extensions) -> Result<()> {
                 return Ok(());
             }
             Command::Providers { provider, action } => {
+                // Without building anything: a key can be removed whatever
+                // config.yaml says about its instance, and whatever it holds.
+                if action == "logout" && process.providers.logout_removes_key(&provider.kind) {
+                    let path = bruh_config::credentials_path();
+                    if bruh_config::save_key(&path, provider, None)? {
+                        eprintln!("Removed the stored key of {provider}.");
+                    } else {
+                        eprintln!("No key is stored for {provider}.");
+                    }
+                    return Ok(());
+                }
                 let config = bruh_config::load(&bruh_config::default_path())?;
+                let config = with_stored_keys(&process, &config);
                 let registry = providers(&process, &config)?;
                 anyhow::ensure!(
                     registry.get(provider).is_some(),
@@ -1645,7 +1689,7 @@ async fn app(extensions: Extensions) -> Result<()> {
     }
 
     // Fail before the first request rather than after it.
-    let live_providers = live_providers(&process, &config)?;
+    let live_providers = live_providers(&process, &config, &notice)?;
     let registry = live_providers.registry();
     let session_plugins = configuration::plugins::session::SessionPlugins::new(
         process.clone(),
@@ -1665,7 +1709,7 @@ async fn app(extensions: Extensions) -> Result<()> {
         );
     };
     // Fail before constructing session resources or sending.
-    provider.ready()?;
+    ensure_ready(&process, &config, &*provider)?;
 
     let cwd = if let Some(metadata) = &resumed_fork {
         let cwd = PathBuf::from(&metadata.meta.cwd);

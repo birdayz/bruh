@@ -9,7 +9,7 @@ use std::sync::{Arc, RwLock};
 use std::time::Duration;
 
 use anyhow::{Context, Result};
-use bruh_config::{Config, ConfigHandle};
+use bruh_config::{Config, ConfigHandle, StoredKeys};
 use bruh_core::provider::{Provider, ProviderLogin, Providers};
 
 use super::login::{Bindings, ConfiguredLogins};
@@ -51,6 +51,8 @@ pub(crate) struct LiveProviders {
     logins: ConfiguredLogins,
     login: Option<Arc<dyn ProviderLogin>>,
     applied: AppliedConfig,
+    /// The keys setup stored, as this process read them at its start.
+    keys: Arc<StoredKeys>,
     #[cfg(test)]
     before_publish: Option<Arc<dyn Fn() + Send + Sync>>,
 }
@@ -61,8 +63,10 @@ impl LiveProviders {
         process: Arc<ProcessPlugins>,
         config: &Config,
         extras: Vec<Arc<dyn Provider>>,
+        keys: StoredKeys,
     ) -> Result<Self> {
         let kinds = &process.providers;
+        let config = &kinds.with_stored_keys(config, &keys);
         let mut registry = kinds.instances(config)?;
         for extra in &extras {
             registry.register(extra.clone());
@@ -76,6 +80,7 @@ impl LiveProviders {
             logins,
             login,
             applied: AppliedConfig::from(Arc::new(config.clone())),
+            keys: Arc::new(keys),
             #[cfg(test)]
             before_publish: None,
             process,
@@ -144,7 +149,9 @@ impl LiveProviders {
             let mut updates = config.subscribe();
             let mut failed = None;
             loop {
-                let next = updates.borrow_and_update().value.clone();
+                let section = updates.borrow_and_update().value.clone();
+                let kinds = &self.process.providers;
+                let next = Arc::new(kinds.with_stored_keys(&section, &self.keys));
                 let applied = self.applied.current();
                 if next.providers == applied.providers {
                     failed = None;
@@ -166,7 +173,7 @@ impl LiveProviders {
                         // either: the next pass reconciles the newer section.
                         Ok(staged) => {
                             let retired = config.with_current(|latest| {
-                                if latest.value.providers != staged.config.providers {
+                                if latest.value.providers != section.providers {
                                     return Err(staged);
                                 }
                                 Ok(self.publish(staged))

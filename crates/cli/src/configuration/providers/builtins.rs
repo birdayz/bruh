@@ -4,7 +4,7 @@ use anyhow::{Result, bail};
 use bruh_core::provider::ProviderId;
 use tokio::io::{AsyncBufReadExt, BufReader};
 
-use super::{LoginFlow, ProviderKind};
+use super::{LoginFlow, ProviderKind, ProviderSetup};
 use crate::ProcessPluginHost;
 
 pub(crate) fn register(extensions: &mut ProcessPluginHost<'_>) -> Result<()> {
@@ -12,19 +12,22 @@ pub(crate) fn register(extensions: &mut ProcessPluginHost<'_>) -> Result<()> {
         ProviderKind::new("anthropic", |_, settings| {
             bruh_anthropic::Anthropic::from_settings(settings)
         })
-        .with_default_instance(),
+        .with_default_instance()
+        .with_setup(ProviderSetup::default().key("api_key", "ANTHROPIC_API_KEY")),
     )?;
     extensions.register_provider(
         ProviderKind::new("kimi-code", |_, settings| {
             bruh_kimi_code::KimiCode::from_settings(settings)
         })
-        .with_default_instance(),
+        .with_default_instance()
+        .with_setup(ProviderSetup::default().key("api_key", "KIMI_CODE_API_KEY")),
     )?;
     extensions.register_provider(
         ProviderKind::new("deepseek", |_, settings| {
             bruh_deepseek::DeepSeek::from_settings(settings)
         })
-        .with_default_instance(),
+        .with_default_instance()
+        .with_setup(ProviderSetup::default().key("api_key", "DEEPSEEK_API_KEY")),
     )?;
     extensions.register_provider(
         ProviderKind::new(bruh_google_ai::PLAN_PROVIDER, |_, settings| {
@@ -41,6 +44,7 @@ pub(crate) fn register(extensions: &mut ProcessPluginHost<'_>) -> Result<()> {
             bruh_google_ai::GoogleAi::api_key_from_settings(settings)
         })
         .with_default_instance()
+        .with_setup(ProviderSetup::default().key("api_key", "GEMINI_API_KEY"))
         .with_login(|_, _| async {
             bail!(
                 "the gemini provider uses an API key: set GEMINI_API_KEY or providers.gemini.<name>.api_key"
@@ -51,7 +55,8 @@ pub(crate) fn register(extensions: &mut ProcessPluginHost<'_>) -> Result<()> {
         ProviderKind::new("openai-compat", |_, settings| {
             bruh_openai_compat::OpenAiCompat::from_settings(settings)
         })
-        .with_default_instance(),
+        .with_default_instance()
+        .with_setup(ProviderSetup::default().key("api_key", "OPENAI_API_KEY")),
     )?;
     Ok(())
 }

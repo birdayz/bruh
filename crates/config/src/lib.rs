@@ -3,6 +3,7 @@
 //! Loaders own where values come from. The hub owns validation, last-known-good
 //! state, and process-local revisions. Consumers only see immutable snapshots.
 
+mod credentials;
 #[cfg(any(test, feature = "test-support"))]
 mod example_fragments;
 mod file;
@@ -11,6 +12,7 @@ mod memory;
 pub mod runtime;
 mod schema;
 
+pub use credentials::{StoredKeys, credentials_path, load_keys, save_key};
 #[cfg(feature = "test-support")]
 #[doc(hidden)]
 pub use example_fragments::reference_fragments;

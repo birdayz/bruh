@@ -1954,7 +1954,7 @@ fn save_sandboxes(
 }
 
 // Computer/MCP toggles and provider selection share atomic read/modify/write.
-fn config_write_lock(path: &Path) -> Result<std::fs::File> {
+pub(crate) fn config_write_lock(path: &Path) -> Result<std::fs::File> {
     std::fs::create_dir_all(path.parent().unwrap_or_else(|| Path::new(".")))?;
     let mut name = path.as_os_str().to_os_string();
     name.push(".lock");
@@ -2772,7 +2772,7 @@ fn save_config(path: &Path, config: &Config) -> Result<()> {
 }
 
 /// Atomically replace `path` (following symlinks to their target) with an owner-only file.
-fn write_private(path: &Path, bytes: &[u8]) -> Result<()> {
+pub(crate) fn write_private(path: &Path, bytes: &[u8]) -> Result<()> {
     let target = bruh_core::resolve_write_target(path)
         .with_context(|| format!("resolve {}", path.display()))?;
     let parent = target.parent().unwrap_or_else(|| Path::new("."));

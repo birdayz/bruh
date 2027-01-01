@@ -590,7 +590,7 @@ async fn live_reload_reaches_new_conversations_pickers_and_sign_in() {
     extensions.register_plugin(Fixture).unwrap();
     let process = Arc::new(extensions.initialize().unwrap());
     let startup = config(serde_json::json!({"work": {"reply": "reply-before-edit"}}));
-    let live = LiveProviders::start(process, &startup, Vec::new()).unwrap();
+    let live = LiveProviders::start(process, &startup, Vec::new(), Default::default()).unwrap();
     let loader = MemoryLoader::new(startup);
     let hub = ConfigHub::start(loader.clone()).await.unwrap();
     // A host keeps this for its lifetime; dropping it stops following.
@@ -755,7 +755,7 @@ async fn a_superseded_provider_build_is_not_published() {
     let (release_swap, swap_release) = std::sync::mpsc::channel();
     let swap_release = std::sync::Mutex::new(Some(swap_release));
     let swapping = Arc::new(tokio::sync::Notify::new());
-    let live = LiveProviders::start(process, &startup, Vec::new())
+    let live = LiveProviders::start(process, &startup, Vec::new(), Default::default())
         .unwrap()
         .with_publication_probe({
             let swapping = swapping.clone();

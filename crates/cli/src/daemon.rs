@@ -59,7 +59,9 @@ pub async fn run(
             }
         }
     }
-    let live_providers = crate::live_providers(process, &config)?;
+    let live_providers = crate::live_providers(process, &config, |message| {
+        eprintln!("{}", crate::render::diagnostic_text(&message));
+    })?;
     let providers = live_providers.registry();
     let provider_login = live_providers.login();
     let provider = providers

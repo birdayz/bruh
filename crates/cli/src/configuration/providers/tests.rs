@@ -313,3 +313,155 @@ async fn direct_interactive_login_errors_cannot_expose_url_or_manual_input() {
         "provider `offline/default` sign-in failed"
     );
 }
+
+/// A kind that reports the settings its factory received as its model name.
+fn keyed() -> ProviderKinds {
+    let mut kinds = ProviderKinds::default();
+    kinds
+        .register_provider(
+            ProviderKind::new("keyed", |_, settings: Value| {
+                let script = json!({
+                    "present_as": "keyed",
+                    "model": settings.to_string(),
+                    "steps": [],
+                });
+                Ok(Mock::new(serde_json::from_value(script)?))
+            })
+            .with_default_instance()
+            .with_setup(ProviderSetup::default().key("token", "BRUH_TEST_UNSET_KEY")),
+        )
+        .unwrap();
+    kinds
+}
+
+fn stored(dir: &std::path::Path, keys: &[(&str, &str)]) -> StoredKeys {
+    let path = dir.join("credentials.json");
+    let _ = std::fs::remove_file(&path);
+    for (id, key) in keys {
+        bruh_config::save_key(&path, &id.parse().unwrap(), Some(key)).unwrap();
+    }
+    bruh_config::load_keys(&path).unwrap()
+}
+
+#[test]
+fn a_stored_key_is_an_ordinary_setting_unless_the_file_sets_its_own() {
+    let dir = tempfile::tempdir().unwrap();
+    let kinds = keyed();
+    let settings = |config: &Config, keys: &[(&str, &str)], id: &str| {
+        let config = kinds.with_stored_keys(config, &stored(dir.path(), keys));
+        let settings = kinds.settings(&config, &id.parse().unwrap()).unwrap();
+        // What the factory got is what plugins and login hooks decode.
+        let providers = kinds.instances(&config).unwrap();
+        let provider = providers.get(&id.parse().unwrap()).unwrap();
+        let received = decode_settings::<Value>(settings.clone()).unwrap();
+        assert_eq!(provider.default_model(), received.to_string());
+        settings
+    };
+    let implicit = Config::default();
+    assert_eq!(settings(&implicit, &[], "keyed/default"), json!(null));
+    assert_eq!(
+        settings(&implicit, &[("keyed/default", "k1")], "keyed/default"),
+        json!({"token": "k1"})
+    );
+    let configured = Config {
+        providers: serde_json::from_value(json!({"keyed": {
+            "bare": null,
+            "own": {"token": "from-file"},
+            "other": {"url": "u", "max_request_bytes": 10},
+        }}))
+        .unwrap(),
+        ..Config::default()
+    };
+    let keys = [
+        ("keyed/bare", "k1"),
+        ("keyed/own", "k2"),
+        ("keyed/other", "k3"),
+        // Neither an unconfigured instance nor an unknown kind appears.
+        ("keyed/gone", "k4"),
+        ("unknown/default", "k5"),
+    ];
+    assert_eq!(
+        settings(&configured, &keys, "keyed/bare"),
+        json!({"token": "k1"})
+    );
+    assert_eq!(
+        settings(&configured, &keys, "keyed/own"),
+        json!({"token": "from-file"})
+    );
+    assert_eq!(
+        settings(&configured, &keys, "keyed/other"),
+        json!({"token": "k3", "url": "u"})
+    );
+    let with_keys = kinds.with_stored_keys(&configured, &stored(dir.path(), &keys));
+    assert_eq!(with_keys.providers["keyed"].len(), 3);
+    assert!(!with_keys.providers.contains_key("unknown"));
+}
+
+#[test]
+fn replacing_a_key_rebuilds_that_instance_and_keeps_every_other() {
+    let dir = tempfile::tempdir().unwrap();
+    let kinds = keyed();
+    let config = Config {
+        providers: serde_json::from_value(json!({"keyed": {
+            "one": {},
+            "two": {"max_request_bytes": 10},
+        }}))
+        .unwrap(),
+        ..Config::default()
+    };
+    let keys = |one| stored(dir.path(), &[("keyed/one", one), ("keyed/two", "same")]);
+    let before = kinds.with_stored_keys(&config, &keys("old"));
+    let after = kinds.with_stored_keys(&config, &keys("new"));
+    let current = kinds.instances(&before).unwrap();
+    let next = kinds.rebuild(&before, &after, &current).unwrap();
+    let kept = |name| {
+        let id = ProviderId::new("keyed", name);
+        let next = next.iter().find(|provider| provider.id() == id).unwrap();
+        Arc::ptr_eq(next, &current.get(&id).unwrap())
+    };
+    assert!(!kept("one"));
+    assert!(kept("two"), "a shared setting alone is no change");
+}
+
+#[test]
+fn the_key_help_names_instances_that_exist() {
+    let kinds = keyed();
+    let help = kinds.key_help(&Config::default());
+    assert!(
+        help.ends_with("\n  BRUH_TEST_UNSET_KEY   --provider keyed/default"),
+        "{help}"
+    );
+    let with = |instances: Value| Config {
+        providers: serde_json::from_value(json!({"keyed": instances})).unwrap(),
+        ..Config::default()
+    };
+    let help = kinds.key_help(&with(json!({"home": {}, "work": {}})));
+    assert!(
+        help.ends_with("keyed/home\n  BRUH_TEST_UNSET_KEY   --provider keyed/work"),
+        "{help}"
+    );
+    assert!(!kinds.key_help(&with(json!({}))).contains("--provider"));
+}
+
+/// The setting each stock kind declares is the one it reads its key from.
+#[test]
+fn a_stored_key_makes_every_stock_kind_that_takes_one_ready() {
+    let dir = tempfile::tempdir().unwrap();
+    let kinds = crate::Extensions::default().initialize().unwrap().providers;
+    let mut checked = 0;
+    for kind in kinds.providers.iter().filter(|kind| kind.key().is_some()) {
+        let id = ProviderId::default_instance(kind.name());
+        let keys = stored(dir.path(), &[(&id.to_string(), "k")]);
+        let config = kinds.with_stored_keys(&Config::default(), &keys);
+        let providers = kinds.instances(&config).unwrap();
+        providers.get(&id).unwrap().ready().unwrap();
+        checked += 1;
+        // A blank one is none, not a reason to refuse every instance.
+        let blank = stored(dir.path(), &[(&id.to_string(), " ")]);
+        assert_eq!(
+            kinds.with_stored_keys(&Config::default(), &blank),
+            Config::default()
+        );
+    }
+    assert!(checked >= 5);
+}
