@@ -146,6 +146,18 @@ it("shows a provider's own words where setup has nothing to ask, and looks again
   expect(rpc.getProviderSetup).toHaveBeenCalledTimes(2);
 });
 
+it("shows a pending server move as restart-only, not a keyless save", async () => {
+  const problem = "Server address changed. Restart this host to use the new settings.";
+  offer(provider("den", "Local or custom server", { takesKey: false, problem }));
+  await render({ type: "den", name: "default" });
+  expect(container.textContent).toContain(problem);
+  expect(container.querySelector("form")).toBeNull();
+  await click("Check again");
+  expect(rpc.getProviderSetup).toHaveBeenCalledTimes(2);
+  expect(rpc.saveProviderSetup).not.toHaveBeenCalled();
+  expect(rpc.prepareProviderSetup).not.toHaveBeenCalled();
+});
+
 it("stops a check when it closes", async () => {
   offer(provider("one", KEY, { ready: true }));
   rpc.saveProviderSetup.mockReturnValue(new Promise(() => {}));
