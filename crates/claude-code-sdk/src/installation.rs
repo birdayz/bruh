@@ -16,6 +16,10 @@ use tempfile::TempDir;
 use tokio::io::AsyncReadExt;
 use tokio::process::{Child, Command};
 
+mod requirements;
+pub(crate) use requirements::ready;
+pub use requirements::{Requirement, requirements};
+
 const SOURCES: [(&str, &str); 6] = [
     ("bridge.mjs", include_str!("../bridge/bridge.mjs")),
     ("claude.mjs", include_str!("../bridge/claude.mjs")),
@@ -109,7 +113,8 @@ pub(crate) fn workspace_root() -> Result<PathBuf> {
     Ok(root)
 }
 
-/// The only installation entry point. The CLI calls this explicitly; ordinary
+/// Explicit CLI installation. Like a confirmed setup-screen install, this
+/// uses `setup_at` after checking the platform and Node version. Ordinary
 /// provider construction, readiness and inference do not run package managers.
 pub(crate) async fn setup() -> Result<PathBuf> {
     require_linux(std::env::consts::OS)?;
@@ -118,10 +123,16 @@ pub(crate) async fn setup() -> Result<PathBuf> {
     setup_at(&home, Path::new("npm")).await
 }
 
-/// Only explicit setup executes Node. Capture at most a tiny version line,
-/// never echo child output, and retain cancellation-safe process ownership.
 async fn verify_node_version() -> Result<()> {
-    let mut command = Command::new("node");
+    let version = version_line(Command::new("node"))
+        .await
+        .context("claude-code-sdk: setup requires Node.js 20 or newer on PATH")?;
+    parse_node_version(&version)
+}
+
+/// Capture at most a tiny version line, never echo child output, and retain
+/// cancellation-safe process ownership for the two setup probes.
+async fn version_line(mut command: Command) -> Result<Vec<u8>> {
     command
         .arg("--version")
         .stdin(Stdio::null())
@@ -131,7 +142,7 @@ async fn verify_node_version() -> Result<()> {
     command.process_group(0);
     let child = command
         .spawn()
-        .context("claude-code-sdk: setup requires Node.js 20 or newer on PATH")?;
+        .context("claude-code-sdk: starting version check failed")?;
     let mut probe = Installer {
         group: child.id(),
         child,
@@ -141,24 +152,24 @@ async fn verify_node_version() -> Result<()> {
         .child
         .stdout
         .take()
-        .context("claude-code-sdk: Node version output is unavailable")?;
+        .context("claude-code-sdk: version output is unavailable")?;
     tokio::time::timeout(Duration::from_secs(10), async {
         let mut bytes = Vec::new();
         stdout
             .take(129)
             .read_to_end(&mut bytes)
             .await
-            .context("claude-code-sdk: reading Node version failed")?;
+            .context("claude-code-sdk: reading version failed")?;
         if bytes.len() > 128 {
-            bail!("claude-code-sdk: Node version output exceeded its limit");
+            bail!("claude-code-sdk: version output exceeded its limit");
         }
         if !probe.wait().await?.success() {
-            bail!("claude-code-sdk: Node version check failed");
+            bail!("claude-code-sdk: version check failed");
         }
-        parse_node_version(&bytes)
+        Ok(bytes)
     })
     .await
-    .context("claude-code-sdk: Node version check timed out")?
+    .context("claude-code-sdk: version check timed out")?
 }
 
 fn parse_node_version(bytes: &[u8]) -> Result<()> {
