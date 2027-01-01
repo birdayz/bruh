@@ -22,8 +22,8 @@ uv run --no-project python evals/script-discovery/report.py /abs/path/ab1
   providers use their built-in auth paths
   (`claude-subscription` → `~/.claude/.credentials.json`, `codex` → `~/.codex/auth.json`).
   To use others, pass `--provider-settings FILE` with a JSON object of the form
-  `{type: settings}`. These providers need a binary built with the private provider
-  plugins.
+  `{type: settings}`. `claude-subscription` needs a binary built with the
+  private provider plugins.
 - The output directory keeps a `manifest.json` (binary hashes, models,
   scenarios, harness file hashes) and `results.jsonl`. Re-running the same command
   resumes; if any input changed, the run is refused. `--reps` may grow on resume.

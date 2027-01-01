@@ -59,6 +59,7 @@ impl Http {
             return Ok(client);
         }
         let client = reqwest::Client::builder()
+            .use_rustls_tls()
             .connect_timeout(Duration::from_secs(30))
             .timeout(REQUEST_TIMEOUT)
             .build()

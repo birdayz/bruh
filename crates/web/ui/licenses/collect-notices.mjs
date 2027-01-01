@@ -79,7 +79,11 @@ for (const pkg of packages.filter((pkg) => pkg.source?.startsWith("registry+")))
 }
 
 // Pinned git dependencies: [repository, checkout prefix, revision, license].
-const gitProjects = [];
+const gitProjects = [
+  ["https://github.com/openai/codex", "codex-", "0c329ad2c9d5a2592128a1d536c66e16f9397e46", "Apache-2.0"],
+  ["https://github.com/openai-oss-forks/tokio-tungstenite", "tokio-tungstenite-", "0e5b2d73aa18dd9f0a50ee9ff199d5aef7594186", "MIT"],
+  ["https://github.com/openai-oss-forks/tungstenite-rs", "tungstenite-rs-", "4fffad30fe373adbdcffab9545e9e9bf4f2fc19f", "MIT OR Apache-2.0"],
+];
 for (const [repository, prefix, revision, license] of gitProjects) {
   const checkouts = join(cargoHome, "git/checkouts");
   const cache = readdirSync(checkouts).find((directory) => directory.startsWith(prefix));
@@ -91,7 +95,7 @@ for (const [repository, prefix, revision, license] of gitProjects) {
     file: join(directory, file), provenance: `${repository}/blob/${revision}/${file}`,
   }));
   for (const pkg of packages.filter((pkg) => pkg.source?.startsWith(`git+${repository}?`))) {
-    addComponent(`Rust git: ${pkg.name}@${revision}`, license, sources);
+    addComponent(`Rust git: ${pkg.name}@${revision}`, license, [...sources, ...(rustOverrides[`${pkg.name}@${pkg.version}`] || [])]);
   }
 }
 for (const pkg of packages.filter((pkg) => pkg.source?.startsWith("git+") && !gitProjects.some(([repository]) => pkg.source.startsWith(`git+${repository}?`)))) {
