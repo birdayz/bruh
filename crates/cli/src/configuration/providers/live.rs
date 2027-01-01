@@ -5,6 +5,7 @@
 //! edit adds, rebuilds or removes instances for later selections; an
 //! operation that already holds an instance keeps it.
 
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, RwLock};
 use std::time::Duration;
 
@@ -51,17 +52,23 @@ pub(crate) struct LiveProviders {
     logins: ConfiguredLogins,
     login: Option<Arc<dyn ProviderLogin>>,
     applied: AppliedConfig,
+    /// Where setup stores keys; `None` uses none.
+    credentials: Option<PathBuf>,
     #[cfg(test)]
     before_publish: Option<Arc<dyn Fn() + Send + Sync>>,
 }
 
 impl LiveProviders {
-    /// Construct the startup instances. Invalid startup settings still fail.
+    /// Construct the startup instances. Invalid startup settings still fail;
+    /// unreadable stored keys are reported through `notice` and not used.
     pub(crate) fn start(
         process: Arc<ProcessPlugins>,
         config: &Config,
         extras: Vec<Arc<dyn Provider>>,
+        credentials: Option<PathBuf>,
+        notice: impl Fn(String),
     ) -> Result<Self> {
+        let config = &effective(&process, credentials.as_deref(), config, notice);
         let kinds = &process.providers;
         let mut registry = kinds.instances(config)?;
         for extra in &extras {
@@ -76,6 +83,7 @@ impl LiveProviders {
             logins,
             login,
             applied: AppliedConfig::from(Arc::new(config.clone())),
+            credentials,
             #[cfg(test)]
             before_publish: None,
             process,
@@ -140,11 +148,21 @@ impl LiveProviders {
         config: ConfigHandle<Config>,
         notice: impl Fn(String) + Send + Sync + 'static,
     ) -> Following {
+        let notice = Arc::new(notice);
         let task = tokio::spawn(async move {
             let mut updates = config.subscribe();
             let mut failed = None;
             loop {
-                let next = updates.borrow_and_update().value.clone();
+                let section = updates.borrow_and_update().value.clone();
+                let next = {
+                    let (this, config, notice) = (self.clone(), section.clone(), notice.clone());
+                    tokio::task::spawn_blocking(move || {
+                        let path = this.credentials.as_deref();
+                        Arc::new(effective(&this.process, path, &config, &*notice))
+                    })
+                    .await
+                    .unwrap_or_else(|_| section.clone())
+                };
                 let applied = self.applied.current();
                 if next.providers == applied.providers {
                     failed = None;
@@ -166,7 +184,7 @@ impl LiveProviders {
                         // either: the next pass reconciles the newer section.
                         Ok(staged) => {
                             let retired = config.with_current(|latest| {
-                                if latest.value.providers != staged.config.providers {
+                                if latest.value.providers != section.providers {
                                     return Err(staged);
                                 }
                                 Ok(self.publish(staged))
@@ -189,6 +207,22 @@ impl LiveProviders {
         });
         Following(task)
     }
+}
+
+/// `config` with the stored keys in it. Keys that cannot be read are reported
+/// and left out: the instances that need them are not ready, and say so.
+pub(crate) fn effective(
+    process: &ProcessPlugins,
+    credentials: Option<&Path>,
+    config: &Config,
+    notice: impl Fn(String),
+) -> Config {
+    let keys = credentials.map_or_else(|| Ok(Default::default()), bruh_config::load_keys);
+    let keys = keys.unwrap_or_else(|error| {
+        notice(format!("stored provider keys are not used: {error:#}"));
+        Default::default()
+    });
+    process.providers.with_stored_keys(config, &keys)
 }
 
 /// One revision's instances, built and not yet visible.

@@ -12,7 +12,8 @@ point removes inherited credentials before starting threads, so its call from
 A `NativePlugin` may register process capabilities once through
 `ProcessPluginHost` before any provider or session is constructed. Named provider
 kinds supply a Serde settings type, a per-instance factory, an explicit opt-in
-to an implicit `default` instance, and optional credential actions. Stock and
+to an implicit `default` instance, what [setup](setup.md#what-a-provider-declares)
+may ask for, and optional credential actions. Stock and
 out-of-tree kinds are registered here without precedence or fallback. Invalid
 and duplicate plugin namespaces or provider kinds are errors, never replacements.
 

@@ -20,3 +20,62 @@ fn provider_flags_reject_unqualified_implementation_names_before_startup() {
     assert!(stderr.contains("type/name"), "{stderr}");
     assert!(!home.path().join(".bruh").exists());
 }
+
+/// `bruh` in an empty home, with only the variables given.
+fn bare(home: &std::path::Path, args: &[&str], variables: &[(&str, &str)]) -> String {
+    let output = Command::new(env!("CARGO_BIN_EXE_bruh"))
+        .args(args)
+        .env_clear()
+        .env("HOME", home)
+        .env("XDG_RUNTIME_DIR", home)
+        .envs(variables.iter().copied())
+        .current_dir(home)
+        .stdin(Stdio::null())
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(1));
+    String::from_utf8(output.stderr).unwrap()
+}
+
+#[test]
+fn a_run_that_cannot_ask_says_how_to_choose_a_provider() {
+    let home = tempfile::tempdir().unwrap();
+    for args in [&["-p", "hi"][..], &["--plain"], &["review"]] {
+        let set = [("GEMINI_API_KEY", "sk-sentinel")];
+        let stderr = bare(home.path(), args, &set);
+        let lines: Vec<_> = stderr
+            .lines()
+            .skip_while(|l| !l.starts_with("Error"))
+            .collect();
+        assert!(
+            lines[0].starts_with("Error: anthropic: no API key"),
+            "{stderr}"
+        );
+        assert_eq!(
+            lines[2..5],
+            [
+                "Set a key and choose its provider:",
+                "  GEMINI_API_KEY (set)   --provider gemini/default",
+                "  ANTHROPIC_API_KEY   --provider anthropic/default",
+            ],
+            "{stderr}"
+        );
+        assert!(!stderr.contains("sk-sentinel"), "{stderr}");
+    }
+}
+
+#[test]
+fn stored_keys_that_cannot_be_read_are_reported_and_do_not_stop_bruh() {
+    let home = tempfile::tempdir().unwrap();
+    let path = home.path().join(".bruh/credentials.json");
+    std::fs::create_dir(path.parent().unwrap()).unwrap();
+    std::fs::write(&path, "sk-sentinel").unwrap();
+    let stderr = bare(home.path(), &["-p", "hi"], &[]);
+    assert!(
+        stderr.contains("stored provider keys are not used"),
+        "{stderr}"
+    );
+    assert!(stderr.contains("anthropic: no API key"), "{stderr}");
+    assert!(!stderr.contains("sk-sentinel"), "{stderr}");
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), "sk-sentinel");
+}

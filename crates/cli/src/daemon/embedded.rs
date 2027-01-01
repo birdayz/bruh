@@ -43,7 +43,7 @@ pub(crate) async fn run(opts: Opts, process: &Arc<ProcessPlugins>, start: Start)
         daemon_socket,
     } = start;
     // Fail before the terminal starts, as in process.
-    let live_providers = crate::live_providers(process, &config)?;
+    let live_providers = crate::live_providers(process, &config, &*notice)?;
     let providers = live_providers.registry();
     let provider_login = live_providers.login();
     let Some(provider) = providers.get(&opts.provider) else {
@@ -87,7 +87,7 @@ pub(crate) async fn run(opts: Opts, process: &Arc<ProcessPlugins>, start: Start)
         .as_ref()
         .is_some_and(|login| login.supports(&ready_id))
     {
-        ready.ready()?;
+        crate::ensure_ready(process, &config, &*ready)?;
     }
     let cwd = std::env::current_dir()?;
     let mut options = bruh_web::Options::new(

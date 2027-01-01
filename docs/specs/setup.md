@@ -5,8 +5,9 @@ conversation. No environment variable and no hand-written `config.yaml`. The hos
 owns the flow; the inline terminal, the full-screen terminal and the browser only
 draw it.
 
-Status: **intended**, all of it, except where a sentence says it describes what
-exists today. [Later](#later) is not part of the first version.
+Status: **intended**, except where a section says **implemented** or a sentence
+says it describes what exists today. [Later](#later) is not part of the first
+version.
 
 ## When it opens
 
@@ -161,6 +162,9 @@ installed.
 
 ## Where a key is stored
 
+**implemented:** the file, its precedence, rebuilding by effective settings and
+`logout`. Entering a key is not.
+
 In `~/.bruh/credentials.json`, mode `0600`, one entry per provider instance:
 
 ```json
@@ -245,6 +249,9 @@ On a page served over plain HTTP from an address that is neither loopback nor
 Tailscale, the key field warns that the key crosses the network unencrypted.
 
 ## Without a terminal
+
+**implemented**, except that the message does not offer `bruh` in a terminal yet
+and the servers do not say that none is set up.
 
 One-shot and `--plain` runs, `bruh review`, and anything whose standard input or
 output is not a terminal never prompt. They fail as today, before any request,

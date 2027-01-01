@@ -55,6 +55,10 @@ and hyphens. An empty instance (`account-1: {}` or `account-1:`) uses that
 provider's default settings. Provider-specific settings are documented in each
 provider crate's README; explicit configuration paths must be absolute.
 
+A key need not be in this file: one stored in `~/.bruh/credentials.json` is used
+where the instance sets none here, before the environment variable
+([setup](setup.md#where-a-key-is-stored)).
+
 Omitted kinds keep their built-in `default` instance (for example,
 `{type: anthropic, name: default}`). Declaring a kind replaces its built-in instance
 with the named entries; `anthropic: {}` disables it. Set `selection.provider` or `--provider` when replacing

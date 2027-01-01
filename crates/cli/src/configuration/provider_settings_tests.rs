@@ -227,7 +227,8 @@ async fn live_edits_add_rebuild_and_remove_instances_for_every_holder() {
         "keep": base("https://keep.invalid/v1"),
     }}));
     let process = Arc::new(Extensions::default().initialize().unwrap());
-    let live = super::providers::LiveProviders::start(process, &startup, Vec::new()).unwrap();
+    let live = super::providers::LiveProviders::start(process, &startup, Vec::new(), None, |_| {})
+        .unwrap();
     // A frontend's copy, taken before any edit.
     let registry = live.registry();
     let work = ProviderId::new("openai-compat", "work");
