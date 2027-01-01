@@ -1,0 +1,42 @@
+[package]
+name = "bruh-codex"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[features]
+test-support = []
+
+[dependencies]
+bruh-core.workspace = true
+codex-api.workspace = true
+codex-client.workspace = true
+codex-protocol.workspace = true
+
+# Match Codex's lock: stable Rama 0.3.0 is incompatible with its alpha.4 users.
+rama-error = "=0.3.0-alpha.4"
+rama-utils = "=0.3.0-alpha.4"
+rama-macros = "=0.3.0-alpha.4"
+
+anyhow.workspace = true
+async-trait.workspace = true
+futures-util.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+tokio = { workspace = true, features = ["net"] }
+
+reqwest = { version = "0.12", default-features = false, features = ["json", "stream", "rustls-tls"] }
+uuid = { version = "1", features = ["v4"] }
+bytes = "1"
+eventsource-stream = "0.2"
+tokio-tungstenite = { version = "0.28", default-features = false, features = ["handshake"] }
+base64 = "0.22"
+getrandom = "0.3"
+
+[dev-dependencies]
+bruh-agents.workspace = true
+bruh-core = { workspace = true, features = ["test-support"] }
+bruh-session-store.workspace = true
+tempfile = "3"
+tokio = { workspace = true, features = ["test-util"] }

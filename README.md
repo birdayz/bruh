@@ -44,7 +44,7 @@ checksums (and its signature, when `cosign` is installed), and installs the bund
 | Platform | Command |
 |---|---|
 | Arch Linux ([AUR](https://aur.archlinux.org/packages/bruh-bin)) | `yay -S bruh-bin` (or `bruh-git` for main) |
-| From source (Rust stable and a C compiler) | `cargo install --locked --git https://github.com/birdayz/bruh bruh-cli` |
+| From source (Rust stable and a C compiler; on Linux also `pkg-config` and OpenSSL's headers, `libssl-dev` or `openssl-devel`) | `cargo install --locked --git https://github.com/birdayz/bruh bruh-cli` |
 
 Run `bruh --version` to check the installed version. The web UI is embedded in the binary.
 The browser tool needs Firefox; dictation, desktop control and the VM sandbox have further
@@ -75,6 +75,7 @@ Providers are configured per instance, as `type/name`:
 |---|---|---|
 | `anthropic` | Claude | `ANTHROPIC_API_KEY` |
 | `gemini` | Gemini | `GEMINI_API_KEY` |
+| `codex` | OpenAI's GPT models on a ChatGPT plan, through the Codex backend | Sign in with ChatGPT (`bruh providers codex/default login`), or the Codex CLI's existing `~/.codex/auth.json` |
 | `google-ai-ultra` | Gemini on a Google AI Ultra plan | Sign in with Google (`bruh providers google-ai-ultra/default login`). Not usable yet: sign-in works, but Google has not yet enabled bruh's client for plan requests |
 | `openai-compat` | Any OpenAI-compatible server, including Ollama and vLLM | Optional API key |
 | `kimi-code` | Kimi, for coding work as Kimi Code membership intends | Kimi Code Console key |

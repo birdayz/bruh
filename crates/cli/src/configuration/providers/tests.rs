@@ -30,7 +30,7 @@ fn invalid_or_duplicate_registration_cannot_replace_a_kind() {
             .is_err()
     );
     let providers = extensions.instances(&Config::default()).unwrap();
-    assert_eq!(providers.names().len(), 7);
+    assert_eq!(providers.names().len(), 8);
     assert!(
         providers
             .get(&ProviderId::default_instance("offline"))
@@ -129,6 +129,8 @@ fn configuration_examples_cover_and_validate_shared_provider_settings() {
                 // without running the constructors or accessing credentials.
                 match kind.as_str() {
                     "anthropic" => decode_settings::<bruh_anthropic::Settings>(own).map(drop),
+                    "codex" => decode_settings::<bruh_codex::Settings>(own)
+                        .and_then(|settings| settings.validate()),
                     "deepseek" => decode_settings::<bruh_deepseek::Settings>(own).map(drop),
                     "openai-compat" => {
                         decode_settings::<bruh_openai_compat::Settings>(own).map(drop)

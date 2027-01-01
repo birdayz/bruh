@@ -6,6 +6,7 @@ Detailed usage and behaviour. The [README](../README.md) has the overview and qu
 crates/core       the harness: items, provider trait, tool trait, event stream, the loop
 crates/goal       native goal plugin: commands, durable state, structured stop checks
 crates/anthropic  provider: Anthropic Messages API, using an Anthropic API key
+crates/codex      provider: OpenAI's GPT models on a ChatGPT plan, through the Codex backend
 crates/kimi-code  provider: Kimi Code, using a subscription-backed Console key
 crates/google-ai  provider: Gemini, on a Google AI Ultra plan or with a Gemini API key
 crates/openai-compat  provider: OpenAI-compatible Chat Completions, including Ollama
@@ -51,7 +52,9 @@ Five things, and the loop is 40 lines of the five.
 
 ## Auth
 
-Every provider uses a credential its vendor issues for third-party use.
+Most providers use a credential their vendor issues for third-party use. `codex`
+uses the login of a vendor's own client instead; whether your plan's terms allow
+that is for you to check.
 
 - **Anthropic** (the default, `anthropic/default`): create an API key in the
   [Anthropic Console] and set `ANTHROPIC_API_KEY`, or set `api_key` on a
@@ -66,6 +69,10 @@ Every provider uses a credential its vendor issues for third-party use.
 - **Google AI** (`google-ai-ultra`, `gemini`): `bruh providers
   google-ai-ultra/default login` signs in to a Google AI Ultra plan; the `gemini`
   type uses `GEMINI_API_KEY`. See [crates/google-ai](../crates/google-ai/README.md).
+- **Codex** (`codex`): `bruh providers codex/default login` signs in with ChatGPT and
+  saves to `~/.codex/auth.json`, the file the official Codex CLI uses; an existing
+  CLI login works as it is. `auth_path` on a configured instance selects another
+  file. See [crates/codex](../crates/codex/README.md).
 - **OpenAI-compatible** (`openai-compat`): `OPENAI_API_KEY`, `OPENAI_BASE_URL`
   and `OPENAI_MODEL`, or the same settings on a configured instance.
 
