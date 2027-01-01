@@ -672,6 +672,8 @@ async fn fullscreen_quit_detaches_when_the_connection_drops_before_or_after_quit
                     && vt.screen().contains("Message bruh")
             });
             assert!(!pty.vt.screen().contains("interrupt"));
+            pty.until_volatile(|vt| vt.screen().contains("retrying in 3s"));
+            pty.until_volatile(|vt| vt.screen().contains("retrying in 2s"));
             pty.send(key::CTRL_D);
         }
         assert!(pty.wait_for_exit(Duration::from_secs(20)).success());

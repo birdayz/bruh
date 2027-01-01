@@ -632,6 +632,7 @@ async fn run(
     handles.paint(&mut terminal, &mut app)?;
     app.live = true;
     let mut painted = Instant::now();
+    let mut ticked = painted;
 
     loop {
         // A fork or picker selection adopts its route synchronously. Apply
@@ -669,6 +670,12 @@ async fn run(
             app.dirty = true;
         }
         let now = Instant::now();
+        // By its own clock: streamed text paints more often than this.
+        if app.ticking() && now >= ticked + TICK {
+            app.frame = app.frame.wrapping_add(1);
+            app.dirty = true;
+            ticked = now;
+        }
         if (app.toast_expired() || app.dirty || app.animating()) && now >= painted + FRAME {
             handles.paint(&mut terminal, &mut app)?;
             painted = Instant::now();
@@ -680,7 +687,7 @@ async fn run(
         } else if app.autoscroll != 0 {
             Some(painted + AUTOSCROLL)
         } else if app.ticking() {
-            Some(painted + TICK)
+            Some(ticked + TICK)
         } else if app.connection.counting_down() {
             Some(painted + bruh_tui::kit::COUNTDOWN)
         } else if let Some(dictating) = &app.dictation {
@@ -804,10 +811,6 @@ async fn run(
             }
             _ = tokio::time::sleep_until(wake.unwrap_or(now).into()), if wake.is_some() => {
                 app.autoscroll_tick();
-                if app.ticking() && painted.elapsed() >= TICK {
-                    app.frame = app.frame.wrapping_add(1);
-                    app.dirty = true;
-                }
                 if app.dictation.is_some() || app.connection.counting_down() {
                     app.dirty = true;
                 }
