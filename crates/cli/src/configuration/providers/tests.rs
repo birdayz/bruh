@@ -10,6 +10,17 @@ fn fixture(name: &str, kind: &'static str) -> ProviderKind<Value> {
 }
 
 #[test]
+fn claude_code_setup_checks_requirements_instead_of_asking_for_a_key() {
+    let kinds = crate::Extensions::default().initialize().unwrap().providers;
+    let kind = kinds.kind(bruh_claude_code_sdk::NAME).unwrap();
+    let setup = kind.setup();
+    assert_eq!(setup.label, "Claude Code SDK");
+    assert_eq!(setup.pay, Some(Pay::Subscription));
+    assert!(setup.key.is_none() && !kind.has_interactive());
+    assert!(kind.has_requirements());
+}
+
+#[test]
 fn invalid_or_duplicate_registration_cannot_replace_a_kind() {
     let mut extensions = crate::Extensions::default().initialize().unwrap().providers;
     let invalid = extensions.register_provider(fixture("bad/name", "bad"));
