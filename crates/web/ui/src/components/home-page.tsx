@@ -1,4 +1,4 @@
-import { useId } from "react";
+import { useId, useState } from "react";
 import { Plus, X } from "lucide-react";
 import type { McpServer, McpSettings } from "@/gen/bruh/web/v1/web_pb";
 import { colorStyle, type Project } from "@/lib/projects";
@@ -8,6 +8,7 @@ import { HomeStatus } from "./home-status";
 import { Landscape } from "./landscape";
 import { ProjectBadge, ProjectBoard, StarButton } from "./projects";
 import { ProjectSchedules } from "./project-schedules";
+import { ProviderSetup } from "./provider-setup";
 import "./home-page.css";
 
 /**
@@ -30,6 +31,10 @@ export function HomePage({
   onStar,
   onNewChat,
   onOpen,
+  onSetUp,
+  setupRevision,
+  onFirstSetup,
+  noConversations,
   error,
   onDismissError,
 }: {
@@ -53,11 +58,18 @@ export function HomePage({
   /** A new conversation in the picked project. */
   onNewChat: () => void;
   onOpen: (id: string) => void;
+  onSetUp?: () => void;
+  setupRevision?: number;
+  onFirstSetup?: (summary: string) => void;
+  /** The conversation list has arrived and is empty. */
+  noConversations?: boolean;
   /** Why the last thing asked of it failed, such as starting a conversation. */
   error: string | null;
   onDismissError: () => void;
 }) {
   const projectsId = useId();
+  const [unready, setUnready] = useState(false);
+  const firstStart = noConversations && unready && onFirstSetup;
   return (
     <main className="main-panel home-panel" inert={inert}>
       {inBar(bar, <header className="topbar home-topbar">
@@ -83,19 +95,28 @@ export function HomePage({
             </div>
             <Landscape className="home-hero-art" />
           </header>
-          <section aria-labelledby={projectsId}>
-            <h2 id={projectsId} className="home-heading">
-              Your projects <span>{projects.length || ""}</span>
-            </h2>
-            <ProjectBoard
-              projects={projects}
-              disabled={disabled}
-              onSelect={onSelectProject}
-              onOpen={onOpen}
-              onStar={onStar}
-            />
-          </section>
-          <HomeStatus mcp={mcp} mcpSettings={mcpSettings} />
+          {firstStart ? (
+            <section className="setup-first" aria-labelledby={projectsId}>
+              <h2 id={projectsId} className="home-heading">Set up a provider</h2>
+              <p>Choose the default for new conversations.</p>
+              <ProviderSetup onSaved={onFirstSetup} />
+            </section>
+          ) : (
+            <section aria-labelledby={projectsId}>
+              <h2 id={projectsId} className="home-heading">
+                Your projects <span>{projects.length || ""}</span>
+              </h2>
+              <ProjectBoard
+                projects={projects}
+                disabled={disabled}
+                onSelect={onSelectProject}
+                onOpen={onOpen}
+                onStar={onStar}
+              />
+            </section>
+          )}
+          <HomeStatus mcp={mcp} mcpSettings={mcpSettings} onSetUp={firstStart ? undefined : onSetUp}
+            setupRevision={setupRevision} onDefaultUnavailable={setUnready} />
           <ProjectSchedules onOpen={onOpen} />
         </section>
       </div>

@@ -2,7 +2,7 @@
  * Fixtures for UI iteration. `npm run demo` loads this ahead of the app, and the
  * web client's calls are then answered in memory with invented data: no host, no
  * access key, no network. It is not part of the embedded client.
- * Pages: `/` (6 projects), `/?many`, `/?empty`, `/?login`, `/c/new`, `/c/chat0`
+ * Pages: `/` (6 projects), `/?many`, `/?empty`, `/?first`, `/?login`, `/c/new`, `/c/chat0`
  * (Markdown, reasoning, tool calls), `/c/long`, `/c/cards`, `/c/merges`, `/c/schedules`, `/c/skills`, `/c/messages`, `/c/activity` (scripts summarized by what they did, RFC 0036), `/c/agents` and `/c/panel`
  * (prototype: the right-hand panel with a tree of agents and what they publish). Layout checks use
  * `?phones` for device names, `?pending` for a queued change, `?noEffort` for
@@ -45,9 +45,10 @@ type Watch = MessageInitShape<typeof WatchResponseSchema>;
 type Change = NonNullable<MessageInitShape<typeof AgentUpdateSchema>["change"]>;
 
 const search = new URLSearchParams(location.search);
-const [many, empty, login, showPhones, pending, noEffort, vendors] = [
-  "many", "empty", "login", "phones", "pending", "noEffort", "vendors",
+const [many, firstStart, login, showPhones, pending, noEffort, vendors] = [
+  "many", "first", "login", "phones", "pending", "noEffort", "vendors",
 ].map((flag) => search.has(flag));
+const empty = firstStart || search.has("empty");
 /** The provider type shown for a fictional one: itself, or under `?vendors` a real kind. */
 const kind = (type: string) => (vendors ? ({
   "aurora-plan": "claude-subscription", meridian: "codex", cobalt: "gemini", "tern-api": "grok-build",
@@ -118,6 +119,14 @@ const providers = [
     { type: "osprey-compat", models: ["osprey-30b"], quota: usage(["Daily", 0.4, 300]) },
   ] : []),
 ].map((p) => ({ ...p, type: kind(p.type) }));
+// What provider setup offers (?first shows it as a first start).
+const setupProviders = [
+  { type: "meridian", label: "Meridian", heading: "Ready", ready: true, found: "key in MERIDIAN_API_KEY", takesKey: true, keyFound: "key in MERIDIAN_API_KEY" },
+  { type: "aurora-plan", label: "Aurora", heading: "Coding subscription", summary: "sign in with your plan", interactiveLogin: true },
+  { type: "tern-api", label: "Tern", heading: "API key", summary: "Tern models", takesKey: true, keyUrl: "https://example.com/keys" },
+  { type: "cobalt", label: "Cobalt", heading: "API key", summary: "Cobalt models", takesKey: true, keyUrl: "https://example.com/keys" },
+  { type: "fennel-local", label: "OpenAI-compatible server", heading: "Local or custom server", summary: "a server of your own or a gateway", takesKey: true, address: "http://127.0.0.1:11434/v1" },
+].map(({ type, ...provider }) => ({ id: { type, name: "default" }, ...provider }));
 const servers = (empty ? [] : [
   "files", "repo", "calendar", "playlist", "wiki", "weather", "database", "design",
   ...(many ? ["chat", "drive", "issues", "printer", "docs", "lights", "maps", "mail"] : []),
@@ -1315,8 +1324,20 @@ const host: Partial<ServiceImpl<typeof BruhService>> = {
   removeMcpServer: () => ({}),
   saveMcpSettings: () => ({}),
   listProviders: () => ({
-    providers: empty ? [] : providers.map(({ type, models, off }) => ({ id: { type, name: "default" }, defaultModel: models[0], available: !off })),
+    providers: firstStart
+      ? [{ id: setupProviders[2].id, defaultModel: "tern-3-large", available: false }]
+      : empty ? [] : providers.map(({ type, models, off }) => ({ id: { type, name: "default" }, defaultModel: models[0], available: !off })),
+    defaultProvider: firstStart ? setupProviders[2].id : { type: providers[0].type, name: "default" },
   }),
+  getProviderSetup: () => ({
+    providers: setupProviders, credentialsPath: `${home}.bruh/credentials.json`, configPath: `${home}.bruh/config.yaml`,
+  }),
+  // Any key starting with "bad" is refused.
+  saveProviderSetup: async ({ key, unchecked }) => {
+    await pause(700);
+    if (!unchecked && key?.startsWith("bad")) return { result: { case: "problem", value: { message: "401: the API key was refused" } } };
+    return { result: { case: "saved", value: { model: "tern-3-large" } } };
+  },
   getProviderQuota: ({ provider }) => ({ report: providers.find((p) => p.type === provider?.type)?.quota?.() }),
   getModelInfo: ({ provider }) => {
     const { models } = providers.find((p) => p.type === provider?.type) ?? providers[0];

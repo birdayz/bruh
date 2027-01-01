@@ -24,9 +24,10 @@ function signInError(error: unknown): string {
   }
 }
 
-export function ProviderSignIn({ id, notice, onComplete }: {
+export function ProviderSignIn({ id, notice, autoFocus, onComplete }: {
   id: ProviderId;
   notice?: string;
+  autoFocus?: boolean;
   onComplete: () => void;
 }) {
   const active = useRef<AbortController | null>(null);
@@ -119,7 +120,7 @@ export function ProviderSignIn({ id, notice, onComplete }: {
           ) : <p role="status">Starting sign-in…</p>}
           <button type="button" onClick={stop}>Cancel sign-in</button>
         </>
-      ) : <button type="button" onClick={start} aria-label={"Sign in to " + providerLabel(id)}>Sign in</button>}
+      ) : <button autoFocus={autoFocus} type="button" onClick={start} aria-label={"Sign in to " + providerLabel(id)}>Sign in</button>}
     </div>
   );
 }

@@ -644,6 +644,16 @@ provider to use the server's default instance; configuring a conversation requir
 both components. Sidecars without a provider use the journal's structured ID.
 Chats are retained on disk; destructive deletion is not offered.
 
+### Provider setup
+
+[Provider setup](setup.md) replaces the projects on an empty workspace when
+the host's default provider isn't ready. Saving there starts the first
+conversation. **Set up** under Providers opens the same picker in a dialog to
+change the default without starting a conversation. A `ProviderNotReady`
+detail on `CreateConversation` opens the dialog too; after saving, retry that
+creation once, in the same directory. Dismissing setup drops any entered key
+and cancels pending requests.
+
 ### Provider sign-in
 
 The home page’s provider rows and the model picker offer **Sign in** for a

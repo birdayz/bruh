@@ -46,6 +46,7 @@ import { decodeTranscriptCache, TranscriptLog } from "./lib/transcript-cache";
 import { transcriptStorage } from "./lib/transcript-storage";
 import { forkKey } from "./lib/fork";
 import { HomePage, ProjectHero } from "./components/home-page";
+import { ProviderSetup } from "./components/provider-setup";
 import { conversationPath, createdInThisTab, linkedConversation, rememberCreated } from "./lib/route";
 import { mergeTitles, observeTitle, reuseChats, type TitleObservation } from "./lib/titles";
 import { applyListChange, toChat } from "./lib/conversation-list";
@@ -54,7 +55,7 @@ import { agentColor, waitingNotice } from "./lib/agents";
 import { ExecutionScopeContext } from "./lib/execution-calls";
 import { BrowserControl, BrowserControlAction, SessionSwitchState, type McpServer, type McpSettings, type SessionSwitch } from "./gen/bruh/web/v1/web_pb";
 import { paneWidth } from "./lib/browser";
-import type { ProviderId } from "./lib/provider";
+import { providerNotReady, type ProviderId } from "./lib/provider";
 import { blurOutside, isMobileLayout, SIDEBAR_WIDTH } from "./lib/layout";
 import { applyTheme, initialTheme, saveTheme, type Theme } from "./lib/theme";
 import { useSidebarSwipe } from "./lib/sidebar-swipe";
@@ -396,6 +397,12 @@ export default function App() {
   const [dragging, setDragging] = useState(false);
   const [uploading, setUploading] = useState(false);
   const [creating, setCreating] = useState(false);
+  // When cwd is present, retry creation in that same directory after setup.
+  const [setup, setSetup] = useState<{ start?: ProviderId; cwd?: string } | null>(null);
+  const [setupRevision, setSetupRevision] = useState(0);
+  const [setupNotice, setSetupNotice] = useState<{ id: string; summary: string }>();
+  const openSetup = useCallback(() => setSetup({}), []);
+  useEffect(() => { if (auth !== "in") setSetup(null); }, [auth]);
   const [forkSource, setForkSource] = useState<string | null>(null);
   const [forking, setForking] = useState(false);
   const [forkError, setForkError] = useState<string | null>(null);
@@ -824,14 +831,16 @@ export default function App() {
           if (isCode(e, Code.NotFound) && createdInThisTab(conversation)) {
             flush();
             let id: string | null = null;
+            const cwd = picked.current ?? "";
             try {
               ({ id } = await client.createConversation(
-                { cwd: picked.current ?? "" },
+                { cwd },
                 { signal },
               ));
               rememberCreated(id);
-            } catch {
-              // The home page takes its place instead.
+            } catch (error) {
+              const detail = providerNotReady(error);
+              if (detail && !signal.aborted) setSetup({ cwd, start: detail.chosen ? detail.provider : undefined });
             }
             if (signal.aborted) return;
             replaceAddress.current = true;
@@ -958,21 +967,27 @@ export default function App() {
     return () => window.removeEventListener("popstate", popped);
   }, [openChat, goHome]);
   /** A new conversation in `cwd`; by default in the picked project. */
-  const newChat = useCallback(async (cwd?: string) => {
+  const newChat = useCallback(async (cwd = picked.current ?? "", afterSetup?: string) => {
     if (uploadBusy.current) return;
     setCreating(true);
     try {
-      const { id } = await client.createConversation({
-        cwd: cwd ?? picked.current ?? "",
-      });
+      const { id } = await client.createConversation({ cwd });
       rememberCreated(id);
+      if (afterSetup) setSetupNotice({ id, summary: afterSetup });
       openChat(id);
     } catch (e) {
-      notify(errorMessage(e));
+      const detail = providerNotReady(e);
+      if (detail && !afterSetup) setSetup({ cwd, start: detail.chosen ? detail.provider : undefined });
+      else notify(errorMessage(e));
     } finally {
       setCreating(false);
     }
   }, [openChat, notify]);
+  function setupSaved(summary: string, cwd?: string) {
+    setSetup(null);
+    setSetupRevision((n) => n + 1);
+    if (cwd !== undefined) void newChat(cwd, summary);
+  }
   const forkChat = useCallback(async () => {
     if (!forkSource || forking) return;
     // Keep the same key until a successful response, including across reload.
@@ -1521,6 +1536,12 @@ export default function App() {
   // notice, its start page or its transcript, then the composer.
   const body = (
           <>
+            {setupNotice?.id === conversation && empty && (
+              <div className="connection-banner" role="status">
+                <span>{setupNotice.summary} · Change in Model settings</span>
+                <button aria-label="Dismiss setup notice" onClick={() => setSetupNotice(undefined)}><X size={14} /></button>
+              </div>
+            )}
             {forkNotice?.id === conversation && (
               <div className="connection-banner" role="status">
                 <span>
@@ -2015,6 +2036,10 @@ export default function App() {
               onStar={toggleStar}
               onNewChat={startChat}
               onOpen={openChat}
+              onSetUp={openSetup}
+              setupRevision={setupRevision}
+              noConversations={hasList && !chats.length && !setup && !creating}
+              onFirstSetup={(summary) => setupSaved(summary, picked.current ?? "")}
               error={state.error}
               onDismissError={dismissError}
             />
@@ -2067,6 +2092,20 @@ export default function App() {
         secrets={state.secrets}
         connected={connection === "online"}
       />
+      <Dialog open={!!setup} onOpenChange={(open) => { if (!open) setSetup(null); }}>
+        <DialogContent className="setup-dialog">
+          <DialogHeader>
+            <DialogTitle>Set up a provider</DialogTitle>
+            <DialogDescription>{setup?.start ? "Reconnect this provider or choose a new default." : "Choose the default for new conversations."}</DialogDescription>
+          </DialogHeader>
+          {setup && (
+            <ProviderSetup
+              start={setup.start}
+              onSaved={(summary) => setupSaved(summary, setup.cwd)}
+            />
+          )}
+        </DialogContent>
+      </Dialog>
       <Dialog open={!!forkSource} onOpenChange={(open) => { if (!open && !forking) setForkSource(null); }}>
         <DialogContent>
           <DialogHeader>

@@ -5,10 +5,9 @@ conversation. No environment variable and no hand-written `config.yaml`. The hos
 owns the flow; the inline terminal, the full-screen terminal and the browser only
 draw it.
 
-Status: the host's side is **implemented**: the list, the check, what is written
-and the [protocol](#protocol), including requirements. The terminals are
-**implemented** and the browser is **intended**, except where a sentence says it describes what
-exists today. [Later](#later) is not part of the first version.
+Status: **implemented** on the host, in both terminals and in the browser,
+including requirements and the [protocol](#protocol). [Later](#later) is not
+part of the first version.
 
 ## When it opens
 
