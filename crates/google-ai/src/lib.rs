@@ -948,12 +948,7 @@ impl GoogleAi {
         match status.as_str() {
             "completed" | "requires_action" => {}
             "incomplete" => {
-                return Err(ResponseFailure::new(
-                    format!("{}: Gemini stopped at the output limit", self.name()),
-                    usage,
-                    ttft,
-                )
-                .into());
+                return Err(self.output_limit(fold.measured_usage, usage, ttft));
             }
             other => {
                 return Err(ResponseFailure::new(
@@ -1007,12 +1002,7 @@ impl GoogleAi {
             }
             Some("STOP") => {}
             Some("MAX_TOKENS") => {
-                return Err(ResponseFailure::new(
-                    format!("{}: Gemini stopped at the output limit", self.name()),
-                    usage,
-                    ttft,
-                )
-                .into());
+                return Err(self.output_limit(fold.measured_usage, usage, ttft));
             }
             Some(other) => {
                 return Err(ResponseFailure::new(
@@ -1027,6 +1017,20 @@ impl GoogleAi {
         let items = fold.finish()
             .map_err(|error| Self::measured_call_error(error, measured, usage, ttft))?;
         self.finish_turn((items, usage, ttft), measured, false)
+    }
+
+    fn output_limit(
+        &self,
+        measured: bool,
+        usage: bruh_core::item::Usage,
+        ttft: Option<Duration>,
+    ) -> anyhow::Error {
+        let message = format!("{}: Gemini stopped at the output limit", self.name());
+        if measured {
+            ResponseFailure::truncated(message, usage, ttft).into()
+        } else {
+            ResponseFailure::new(message, usage, ttft).into()
+        }
     }
 
     fn measured_call_error(

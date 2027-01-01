@@ -418,18 +418,22 @@ whether an answer is owed ([input](input.md#answers)):
   error.
 
 A measured response that ended because the service discarded a tool call the
-model made (malformed or unexpected), or that was cut off at the requested
-output limit, can be a *resample* failure. Nothing of it is committed or
-executed. In a conversation step core records its usage and samples the step
-again, owed or not, within the same per-step bound and backoff as silent
-retries, then surfaces the failure.
+model made (malformed or unexpected), or that was cut off at the output limit,
+is a *resample* failure. Nothing of it is committed or executed. In a
+conversation step core records its usage and samples the step again, owed or
+not, within the same per-step bound and backoff as silent retries, then surfaces
+the failure. The turn ends at rest, so the next input goes on in the same
+session.
 
-- `ResponseFailure::resample` retries without model feedback. Use it for a
-  rejected tool call or when preserving an existing unchanged-request retry.
-- `ResponseFailure::truncated` retries a confirmed output-limit stop and
-  appends a runtime notice to the retry request: the preceding response hit the
-  output limit, no calls from it ran, and the model should continue with less
-  reasoning or shorter tool calls. The notice is not committed to history.
+- `ResponseFailure::resample` retries a rejected tool call without model
+  feedback.
+- Providers report a measured, confirmed output-limit stop as
+  `ResponseFailure::truncated`, whether the host's limit or the requested one
+  was hit. Core appends one brief runtime notice to each remaining request for
+  that step: the reply was cut off at the output limit and discarded, no tool
+  calls ran, and the model should think less and take smaller steps. This leaves
+  the prompt prefix alone. The notice never enters history. If the last attempt
+  is cut off, the error says how many attempts hit the output limit.
 
 Each provider's `README.md` names the wire reasons it maps here.
 

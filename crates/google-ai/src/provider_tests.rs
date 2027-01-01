@@ -571,7 +571,8 @@ async fn incomplete_failed_truncated_and_error_frame_streams_fail() {
         .0
         .err()
         .unwrap();
-    assert!(error.downcast_ref::<ResponseFailure>().is_some());
+    let failure = error.downcast_ref::<ResponseFailure>().unwrap();
+    assert!(failure.is_truncated() && failure.usage().output > 0);
     assert!(error.to_string().contains("output limit"));
 
     let failed = plan(|_, _| Reply::sse(summary_turn("failed"))).await;

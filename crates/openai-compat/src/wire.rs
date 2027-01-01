@@ -287,6 +287,14 @@ impl Accumulator {
     pub fn finish(self) -> Result<Response> {
         let reason = match self.finish_reason.as_deref() {
             Some(reason @ ("stop" | "tool_calls")) => reason,
+            Some("length") if self.measured_usage => {
+                return Err(ResponseFailure::truncated(
+                    "openai-compat: response cut off at the output limit (length)",
+                    self.usage,
+                    self.ttft,
+                )
+                .into());
+            }
             Some(other) => {
                 return Err(
                     self.failure(format!("openai-compat: response did not complete: {other}"))

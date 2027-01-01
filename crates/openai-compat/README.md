@@ -122,6 +122,9 @@ advertised tools and `ToolCall` history.
   calls, non-transient provider `"error"` objects, any error after usage has
   been measured (`ResponseFailure`), incomplete `finish_reason` values, missing
   `finish_reason` at `[DONE]`, and empty completions are not retryable.
+- **Output limit:** a measured `finish_reason` of `length` is an output-limit
+  resample ([provider spec](../../docs/specs/provider.md)): core samples the step
+  again with a notice to the model.
 
 ## Structured output
 

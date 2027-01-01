@@ -106,9 +106,10 @@ the same text in another status or on a request without `max_tokens`. Where the
 input alone passes the window, the second request fails the same way: one
 request wasted on a request that could not succeed anyway.
 
-A reply that still ends with `finish_reason: "length"` is a resample failure
-([provider spec](../../docs/specs/provider.md)): nothing of it is committed, and
-the step is sampled again within the retry bound, without a model-facing notice.
+A measured reply that ends with `finish_reason: "length"` is an output-limit
+resample ([provider spec](../../docs/specs/provider.md)), even if the host cut
+it off below `max_tokens`. Nothing of it is committed, and the step is sampled
+again within the retry bound with a notice to the model.
 
 ## Thinking
 

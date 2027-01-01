@@ -271,6 +271,14 @@ impl Accumulator {
         };
         match self.finish_reason.as_deref() {
             Some("stop" | "tool_calls") => {}
+            Some("length") if self.measured_usage => {
+                return Err(ResponseFailure::truncated(
+                    "kimi-code: response cut off at the output limit (length)",
+                    self.usage,
+                    self.ttft,
+                )
+                .into());
+            }
             Some(reason) => {
                 return Err(fail(format!(
                     "kimi-code: response did not complete: {reason}"
@@ -716,7 +724,7 @@ mod tests {
     fn terminal_failures_preserve_usage_and_empty_stop_is_silent() {
         let (tx, _) = bruh_core::event::channel();
 
-        // Truncated with usage -> non-silent ResponseFailure carrying usage and ttft.
+        // Truncated with usage -> output-limit resample carrying usage and ttft.
         let mut acc = Accumulator::new("k3", Instant::now() - Duration::from_secs(1));
         acc.event(
             &json!({"choices":[{"delta":{"content":"partial"},"finish_reason":"length"}],"usage":{"prompt_tokens":12,"completion_tokens":5}}),
@@ -725,7 +733,7 @@ mod tests {
         .unwrap();
         let err = acc.finish().unwrap_err();
         let failure = err.downcast_ref::<ResponseFailure>().unwrap();
-        assert!(!failure.is_silent());
+        assert!(failure.is_truncated() && !failure.is_silent());
         assert_eq!(failure.usage().input, 12);
         assert_eq!(failure.usage().output, 5);
         assert!(failure.ttft().is_some());

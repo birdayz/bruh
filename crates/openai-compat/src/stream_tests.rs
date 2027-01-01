@@ -87,6 +87,7 @@ async fn truncated_or_filtered_responses_fail_with_measured_usage_and_are_not_si
             .downcast_ref::<bruh_core::provider::ResponseFailure>()
             .expect("measured usage must be preserved on ResponseFailure");
         assert!(!failure.is_silent(), "{reason} must never be silent");
+        assert_eq!(failure.is_truncated(), reason == "length", "{reason}");
         assert_eq!(failure.usage().input, 50);
         assert_eq!(failure.usage().output, 12);
     }

@@ -293,8 +293,8 @@ impl Accumulator {
             // thinking: nothing of it is usable (a tool call may be half
             // written), so the step is sampled again, boundedly.
             Some("length") if self.measured_usage => {
-                return Err(ResponseFailure::resample(
-                    "deepseek: response did not complete: length",
+                return Err(ResponseFailure::truncated(
+                    "deepseek: response cut off at the output limit (length)",
                     self.usage,
                     self.ttft,
                 )
@@ -791,7 +791,8 @@ mod tests {
         .unwrap();
         let err = acc.finish().unwrap_err();
         let failure = err.downcast_ref::<ResponseFailure>().expect("a ResponseFailure");
-        assert!(failure.is_resample() && !failure.is_silent());
+        assert!(failure.is_truncated() && !failure.is_silent());
+        assert_eq!(failure.usage().output, 65_536);
 
         let mut acc = Accumulator::new("m", Instant::now());
         acc.event(

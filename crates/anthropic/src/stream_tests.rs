@@ -109,7 +109,7 @@ async fn output_limit_drops_both_tool_calls_and_resamples_with_a_request_only_no
     assert!(matches!(
         requests[1].as_slice(),
         [original, Item::Message { text, origin: Some(bruh_core::item::MessageOrigin::Runtime), .. }]
-            if original == &user && text.contains("hit the output limit") && text.contains("No tool calls from it ran")
+            if original == &user && text.contains("cut off at the output limit") && text.contains("without running any tool calls")
     ));
     assert_eq!(requests[2], [user, answer, Item::user("Next task")]);
 }
@@ -119,7 +119,7 @@ async fn repeated_output_limits_stop_after_two_retries() {
     let (mut agent, provider) = output_limit_agent(10);
     let (tx, _rx) = bruh_core::event::channel();
     let error = agent.run("Do the task", &tx).await.unwrap_err();
-    assert!(format!("{error:#}").contains("a truncated response after 2 retries"));
+    assert!(format!("{error:#}").contains("the reply hit the output limit 3 times"));
     assert_eq!(agent.items(), [Item::user("Do the task")]);
     assert_eq!(agent.cost().steps, 3);
     let requests = provider.requests.lock().unwrap();

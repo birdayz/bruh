@@ -562,7 +562,8 @@ async fn truncated_refused_blocked_and_error_streams_fail() {
         .err()
         .unwrap();
     assert!(error.to_string().contains("output limit"), "{error:#}");
-    assert!(error.downcast_ref::<ResponseFailure>().is_some());
+    let failure = error.downcast_ref::<ResponseFailure>().unwrap();
+    assert!(failure.is_truncated() && failure.usage().output > 0);
 
     let (provider, _) = generating(|| Reply::sse(text_turn("SAFETY"))).await;
     let error = run(&provider, request(PRO, &items, &[], None))
