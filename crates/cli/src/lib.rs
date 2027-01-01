@@ -234,10 +234,15 @@ impl Storage {
         }
     }
 
-    fn open(self, root: &Path) -> Result<Arc<dyn SessionStore>> {
+    /// `scratch` holds the sessions' scratchpads, `<root>/scratch` when `None`.
+    fn open(self, root: &Path, scratch: Option<&Path>) -> Result<Arc<dyn SessionStore>> {
         match self {
-            Self::Jsonl => Ok(Arc::new(bruh_session_store::JsonlStore::new(root)?)),
-            Self::SqliteJsonl => Ok(Arc::new(bruh_session_store::LocalStore::new(root)?)),
+            Self::Jsonl => Ok(Arc::new(bruh_session_store::JsonlStore::with_scratch(
+                root, scratch,
+            )?)),
+            Self::SqliteJsonl => Ok(Arc::new(bruh_session_store::LocalStore::with_scratch(
+                root, scratch,
+            )?)),
         }
     }
 
@@ -1257,6 +1262,16 @@ fn default_sessions_dir() -> PathBuf {
     home.join(".bruh").join("sessions")
 }
 
+/// Where session scratchpads live: `scratchpad.dir`, else `~/.bruh/scratch`.
+fn scratch_dir(config: &bruh_config::Config) -> PathBuf {
+    config.scratchpad.dir().unwrap_or_else(|| {
+        default_sessions_dir()
+            .parent()
+            .expect("sessions has a parent")
+            .join("scratch")
+    })
+}
+
 fn default_session_path() -> PathBuf {
     let secs = SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -1547,8 +1562,9 @@ async fn app(extensions: Extensions) -> Result<()> {
             .expect("sessions has a parent")
             .to_path_buf();
         let storage = opts.storage;
+        let scratch = scratch_dir(&config);
         let store = tokio::task::spawn_blocking(move || -> Result<_> {
-            let store = storage.open(&root)?;
+            let store = storage.open(&root, Some(&scratch))?;
             let notes = store.reconcile()?;
             Ok((store, notes))
         })
@@ -1760,7 +1776,7 @@ async fn app(extensions: Extensions) -> Result<()> {
             context: (!opts.no_context_files).then(|| home_dir.clone()),
             skills: skills_catalog.clone(),
             computers: Some(computer_catalog.clone()),
-            scratch_home: default_sessions_dir().parent().map(Path::to_path_buf),
+            scratch: Some(scratch_dir(&config)),
         },
         &toolbox,
         components.agent_limits.clone(),

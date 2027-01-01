@@ -220,7 +220,7 @@ async fn assert_child_scope(only: Option<&str>) {
             context: None,
             skills: Arc::default(),
             computers: None,
-            scratch_home: None,
+            scratch: None,
         },
         catalogs: catalogs.clone(),
     });

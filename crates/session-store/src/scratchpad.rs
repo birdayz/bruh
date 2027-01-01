@@ -1,6 +1,7 @@
 //! Durable scratch ownership, separate from model-writable content.
 //!
-//! `<home>/scratch/<sha256(canonical journal path)>/` is the writable root.
+//! `<root>/<sha256(canonical journal path)>/` is the writable root, where
+//! `<root>` is `<home>/scratch` unless configured elsewhere.
 //! The sibling `<hash>.owner` contains the versioned journal identity and is
 //! never inside that root. `.lock` serializes publication across processes;
 //! neither file nor content is removed on drop. A partial owner write after a
@@ -23,13 +24,24 @@ pub fn with_scratchpad(
     writer: Box<dyn SessionWriter>,
     home: &Path,
 ) -> Result<Box<dyn SessionWriter>> {
+    with_scratchpad_in(writer, &home.join("scratch"))
+}
+
+/// [`with_scratchpad`] with scratch roots below `root` (normally
+/// `<home>/scratch`). The trusted parent of `root` must exist and is
+/// canonicalized once; `root` itself is created private on first use and,
+/// like everything below it, opened without following symlinks.
+pub fn with_scratchpad_in(
+    writer: Box<dyn SessionWriter>,
+    root: &Path,
+) -> Result<Box<dyn SessionWriter>> {
     #[cfg(unix)]
     {
-        unix::wrap(writer, home)
+        unix::wrap(writer, root)
     }
     #[cfg(not(unix))]
     {
-        let _ = home;
+        let _ = root;
         Ok(writer)
     }
 }
@@ -96,7 +108,9 @@ mod unix {
 
     struct Writer {
         inner: Box<dyn SessionWriter>,
+        /// The canonical parent of the scratch container, and its name there.
         home: PathBuf,
+        container: CString,
         owner: Owner,
         // Pin the inode for the lifetime of this writer, including replacements
         // that unlink its path. This descriptor does not take a second lease.
@@ -135,8 +149,16 @@ mod unix {
 
     pub(super) fn wrap(
         mut writer: Box<dyn SessionWriter>,
-        home: &Path,
+        root: &Path,
     ) -> Result<Box<dyn SessionWriter>> {
+        let (Some(home), Some(container)) = (root.parent(), root.file_name()) else {
+            anyhow::bail!("scratch directory needs a parent: {}", root.display());
+        };
+        ensure!(
+            container != "." && container != "..",
+            "scratch directory must be named: {}",
+            root.display()
+        );
         writer.sync()?;
         let original = super::super::absolute(writer.path())?;
         let journal = open_path(&original, false)?;
@@ -151,7 +173,8 @@ mod unix {
             inner: writer,
             home: home
                 .canonicalize()
-                .context("resolve scratch application home")?,
+                .with_context(|| format!("resolve scratch parent {}", home.display()))?,
+            container: CString::new(container.as_bytes())?,
             key: format!("{:x}", Sha256::digest(canonical.as_os_str().as_bytes())),
             owner: pinned,
             _journal: journal,
@@ -201,7 +224,7 @@ mod unix {
             self.check_journal()?;
             let mut last = self.synced.lock().unwrap();
             let home = open_path(&self.home, true)?;
-            let scratch = directory(&home, c"scratch")?;
+            let scratch = directory(&home, &self.container)?;
             let lock = regular(&scratch, c".lock", true)?;
             lock.lock().context("lock scratch allocation")?;
             let _lease = super::super::Unlock(&lock);
@@ -272,7 +295,10 @@ mod unix {
             self.check_journal()?;
             // Reopen the advertised pathname, not just the anchored directory,
             // to catch a parent directory replaced during allocation.
-            let path = self.home.join("scratch").join(&self.key);
+            let path = self
+                .home
+                .join(std::ffi::OsStr::from_bytes(self.container.as_bytes()))
+                .join(&self.key);
             let current = open_path(&path, true)?;
             ensure!(
                 same_file(&content.file, &current)?,

@@ -29,7 +29,7 @@ mod scratchpad;
 pub use calls::{copy_calls, remove_calls};
 use file_writer::FileWriter;
 pub use jsonl::JsonlStore;
-pub use scratchpad::with_scratchpad;
+pub use scratchpad::{with_scratchpad, with_scratchpad_in};
 pub mod migration;
 use journal::header;
 pub use journal::load;
@@ -106,7 +106,7 @@ pub struct LocalStore(Arc<Inner>);
 struct Inner {
     db: Mutex<Connection>,
     sessions: PathBuf,
-    home: PathBuf,
+    scratch: PathBuf,
 }
 
 #[derive(Clone, PartialEq, Eq)]
@@ -138,6 +138,12 @@ impl Drop for AutomaticDb<'_> {
 impl LocalStore {
     /// `home` is the application's data directory, normally `~/.bruh`.
     pub fn new(home: &Path) -> Result<Self> {
+        Self::with_scratch(home, None)
+    }
+
+    /// [`Self::new`], with session scratchpads below `scratch` rather than
+    /// `<home>/scratch`.
+    pub fn with_scratch(home: &Path, scratch: Option<&Path>) -> Result<Self> {
         private_dir(home)?;
         let home = home.canonicalize()?;
         let sessions = home.join("sessions");
@@ -218,7 +224,7 @@ impl LocalStore {
         Ok(Self(Arc::new(Inner {
             db: Mutex::new(db),
             sessions,
-            home,
+            scratch: scratch.map_or_else(|| home.join("scratch"), Path::to_path_buf),
         })))
     }
 
@@ -285,7 +291,7 @@ impl LocalStore {
         writer
             .committed()
             .context("journal opened, but catalog registration failed")?;
-        with_scratchpad(Box::new(writer), &self.0.home)
+        with_scratchpad_in(Box::new(writer), &self.0.scratch)
     }
 }
 

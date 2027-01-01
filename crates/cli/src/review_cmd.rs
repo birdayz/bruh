@@ -254,9 +254,7 @@ pub async fn run(
             context: (!opts.no_context_files).then(|| home.clone()),
             skills: Arc::new(std::sync::OnceLock::new()),
             computers: None,
-            scratch_home: crate::default_sessions_dir()
-                .parent()
-                .map(std::path::Path::to_path_buf),
+            scratch: Some(crate::scratch_dir(&config)),
         },
         &toolbox,
         components.agent_limits.clone(),

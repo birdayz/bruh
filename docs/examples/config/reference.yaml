@@ -114,6 +114,9 @@ speech:  # Dictation settings.
 prompt:  # Optional system-prompt sections, read at session startup.
   integrity: "off"  # Do not add the instruction on solving tasks from requirements.
 
+scratchpad:  # Session working storage, placed at startup.
+  dir: null  # Keep scratchpads in ~/.bruh/scratch.
+
 #> # Named provider selection, a vault, and speech authentication from the environment.
 #> providers:  # Configured instances by provider type; own settings vary by type.
 #>   anthropic:  # An explicit map replaces this type's built-in default instance.
@@ -202,6 +205,8 @@ prompt:  # Optional system-prompt sections, read at session startup.
 #>     text: "off"  # Do not advertise the optional named text blocks.
 #> prompt:  # Optional system-prompt sections.
 #>   integrity: "on"  # Instruct the model to solve from requirements, not checks.
+#> scratchpad:  # Session working storage.
+#>   dir: ~/data/bruh-scratch  # A roomier disk; its parent must exist.
 #> compaction:  # Example of a fixed token threshold instead of a percentage.
 #>   strategy: chunked  # Summarize history in fragments.
 #>   trigger_tokens: 120000  # Token threshold, capped at 90% of a known window.

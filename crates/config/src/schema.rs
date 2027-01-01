@@ -48,6 +48,8 @@ pub struct Config {
     pub speech: SpeechSettings,
     #[serde(default, skip_serializing_if = "PromptSettings::is_default")]
     pub prompt: PromptSettings,
+    #[serde(default, skip_serializing_if = "ScratchpadSettings::is_default")]
+    pub scratchpad: ScratchpadSettings,
 }
 
 impl Default for Config {
@@ -70,13 +72,14 @@ impl Default for Config {
             secrets: SecretsSettings::default(),
             speech: SpeechSettings::default(),
             prompt: PromptSettings::default(),
+            scratchpad: ScratchpadSettings::default(),
         }
     }
 }
 
 impl Config {
     /// Keep this exhaustive: adding a field requires assigning an application owner.
-    pub fn sections(&self) -> [&'static str; 16] {
+    pub fn sections(&self) -> [&'static str; 17] {
         let Self {
             version: _,
             selection: _,
@@ -95,6 +98,7 @@ impl Config {
             secrets: _,
             speech: _,
             prompt: _,
+            scratchpad: _,
         } = self;
         [
             "version",
@@ -113,6 +117,7 @@ impl Config {
             "secrets",
             "speech",
             "prompt",
+            "scratchpad",
         ]
     }
 }
@@ -289,6 +294,58 @@ pub struct PromptSettings {
 impl PromptSettings {
     fn is_default(&self) -> bool {
         *self == Self::default()
+    }
+}
+
+/// `scratchpad`: where session scratchpads live (`docs/specs/scratchpad.md`).
+/// Read at startup.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct ScratchpadSettings {
+    /// The directory holding every session's scratchpad, in place of
+    /// `~/.bruh/scratch`. Absolute, or `~/` for the home directory. Its
+    /// parent must exist; the directory itself is created private (0700).
+    pub dir: Option<PathBuf>,
+}
+
+impl ScratchpadSettings {
+    fn is_default(&self) -> bool {
+        *self == Self::default()
+    }
+
+    /// `dir` with a leading `~/` resolved against `$HOME`.
+    pub fn dir(&self) -> Option<PathBuf> {
+        let dir = self.dir.as_ref()?;
+        Some(match dir.strip_prefix("~") {
+            Ok(rest) => std::env::var_os("HOME")
+                .map(PathBuf::from)
+                .unwrap_or_default()
+                .join(rest),
+            Err(_) => dir.clone(),
+        })
+    }
+
+    pub fn validate(&self) -> Result<(), String> {
+        let Some(dir) = self.dir() else {
+            return Ok(());
+        };
+        if !dir.is_absolute() {
+            return Err(format!(
+                "scratchpad.dir must be absolute or start with ~/: {}",
+                dir.display()
+            ));
+        }
+        if dir.file_name().is_none()
+            || dir
+                .components()
+                .any(|part| part == std::path::Component::ParentDir)
+        {
+            return Err(format!(
+                "scratchpad.dir must name a directory below another, without '..': {}",
+                dir.display()
+            ));
+        }
+        Ok(())
     }
 }
 
@@ -1507,6 +1564,7 @@ pub fn validate(mut config: Config, origin: &ConfigOrigin) -> Result<Config, Val
     config.script.validate().map_err(ValidationError::new)?;
     config.secrets.validate().map_err(ValidationError::new)?;
     config.speech.validate().map_err(ValidationError::new)?;
+    config.scratchpad.validate().map_err(ValidationError::new)?;
     for (id, provider) in &mut config.computer_providers {
         provider
             .validate(id)
@@ -4223,6 +4281,7 @@ mod tests {
                 "secrets",
                 "speech",
                 "prompt",
+                "scratchpad",
             ]
         );
         let unique: std::collections::BTreeSet<_> = sections.iter().copied().collect();

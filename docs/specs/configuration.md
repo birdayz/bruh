@@ -261,6 +261,12 @@ integrity paragraph to the system prompt ([context](context.md#prompt-shape)).
 The system prompt is composed when a session starts, so a change to `prompt`
 requires a restart.
 
+`scratchpad.dir` (unset by default) is the directory holding every session's
+scratchpad in place of `~/.bruh/scratch`, absolute or starting with `~/`
+([scratchpad](scratchpad.md)). Its parent must exist. Scratchpads are placed
+when a process starts, so a change requires a restart; existing roots are not
+moved.
+
 The `featureflags` section holds boolean switches for behaviour being rolled
 out; an unknown flag is a validation error, not silently ignored. Each flag has
 one consumer. `tools_mcp_only` (default `true`) selects MCP tool exposure; the

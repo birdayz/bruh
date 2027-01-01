@@ -13,14 +13,14 @@ use bruh_core::session_store::{
 
 use super::{
     file_writer::FileWriter, fingerprint, fork_metadata, header, load, path_text, private_dir,
-    validate_query, with_scratchpad,
+    validate_query, with_scratchpad_in,
 };
 
 #[derive(Clone)]
 pub struct JsonlStore(Arc<Inner>);
 
 struct Inner {
-    home: PathBuf,
+    scratch: PathBuf,
     sessions: PathBuf,
     registered: Mutex<HashSet<PathBuf>>,
 }
@@ -29,12 +29,18 @@ impl JsonlStore {
     /// `home` is the application's data directory, normally `~/.bruh`.
     /// This constructor never opens or even checks for a metadata database.
     pub fn new(home: &Path) -> Result<Self> {
+        Self::with_scratch(home, None)
+    }
+
+    /// [`Self::new`], with session scratchpads below `scratch` rather than
+    /// `<home>/scratch`.
+    pub fn with_scratch(home: &Path, scratch: Option<&Path>) -> Result<Self> {
         private_dir(home)?;
         let home = home.canonicalize()?;
         let sessions = home.join("sessions");
         private_dir(&sessions)?;
         Ok(Self(Arc::new(Inner {
-            home,
+            scratch: scratch.map_or_else(|| home.join("scratch"), Path::to_path_buf),
             sessions,
             registered: Mutex::new(HashSet::new()),
         })))
@@ -104,13 +110,13 @@ impl SessionStore for JsonlStore {
         let writer = FileWriter::create(path, meta)?.with_index(&self.index())?;
         self.remember(&writer.path)
             .context("journal created, but path registration failed")?;
-        with_scratchpad(Box::new(writer), &self.0.home)
+        with_scratchpad_in(Box::new(writer), &self.0.scratch)
     }
 
     fn open(&self, path: &Path) -> Result<Box<dyn SessionWriter>> {
         let writer = FileWriter::open(path)?.with_index(&self.index())?;
         self.remember(&writer.path)?;
-        with_scratchpad(Box::new(writer), &self.0.home)
+        with_scratchpad_in(Box::new(writer), &self.0.scratch)
     }
 
     fn load(&self, path: &Path) -> Result<Loaded> {
@@ -121,7 +127,10 @@ impl SessionStore for JsonlStore {
         let (writer, loaded) = FileWriter::open_and_load(path)?;
         let writer = writer.with_index(&self.index())?;
         self.remember(&writer.path)?;
-        Ok((with_scratchpad(Box::new(writer), &self.0.home)?, loaded))
+        Ok((
+            with_scratchpad_in(Box::new(writer), &self.0.scratch)?,
+            loaded,
+        ))
     }
 
     fn list(&self, query: &SessionQuery) -> Result<SessionPage> {

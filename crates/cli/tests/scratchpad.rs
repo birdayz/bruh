@@ -165,6 +165,45 @@ async fn scratch_is_outside_custom_journals_survives_resume_and_is_fresh_on_fork
 }
 
 #[tokio::test]
+async fn a_configured_directory_holds_the_scratchpad() {
+    for backend in ["jsonl", "sqlite-jsonl"] {
+        let home = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(home.path().join(".bruh")).unwrap();
+        std::fs::create_dir_all(home.path().join("disk")).unwrap();
+        std::fs::write(
+            home.path().join(".bruh/config.yaml"),
+            "scratchpad:\n  dir: ~/disk/bruh-scratch\n",
+        )
+        .unwrap();
+        let journal = home.path().join("project/configured.jsonl");
+        let source = r#"
+            import {self} from 'bruh';
+            const scratch = (await self.inspect({})).scratchpad;
+            if (!scratch || process.env.BRUH_SCRATCH !== scratch) throw new Error('scratch discovery differs');
+            return JSON.stringify({scratch});
+        "#;
+        run(
+            home.path(),
+            backend,
+            &["--session", journal.to_str().unwrap()],
+            Some(("configured", source)),
+        )
+        .await;
+        let scratch = result(&journal, "configured")["scratch"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        let disk = home.path().join("disk").canonicalize().unwrap();
+        assert!(
+            Path::new(&scratch).starts_with(disk.join("bruh-scratch")),
+            "{scratch}"
+        );
+        assert!(Path::new(&scratch).is_dir());
+        assert!(!home.path().join(".bruh/scratch").exists());
+    }
+}
+
+#[tokio::test]
 async fn no_session_clears_inherited_scratch_without_allocating_storage() {
     let home = tempfile::tempdir().unwrap();
     let source = r#"

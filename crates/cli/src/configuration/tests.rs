@@ -292,7 +292,7 @@ async fn file_reload_changes_live_agent_admission_without_replacing_the_table() 
             context: None,
             skills: Arc::new(std::sync::OnceLock::new()),
             computers: None,
-            scratch_home: None,
+            scratch: None,
         },
         &registry,
         components.agent_limits.clone(),
