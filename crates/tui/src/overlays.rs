@@ -52,6 +52,17 @@ pub trait Overlay: Send {
     fn name(&self) -> &'static str;
     fn draw(&mut self, frame: &mut Frame);
     fn key(&mut self, key: KeyEvent) -> Step;
+    /// Pasted text, for a panel with a field to put it in.
+    fn paste(&mut self, _text: &str) {}
+    /// True once each time it puts something new to the human: what was typed
+    /// before they saw it is no answer, and the frontend drops it.
+    fn asks(&mut self) -> bool {
+        false
+    }
+    /// Whether only an answer closes it: a click beside it does not.
+    fn must_answer(&self) -> bool {
+        false
+    }
     /// Resolves once there is something new to draw: a catalog arrived, a
     /// table changed, a clock ticked. Keys replayed once data arrives can
     /// also return a step. Pending forever when nothing can.
@@ -870,6 +881,10 @@ impl Overlay for Outputs {
         Box::pin(std::future::pending())
     }
 }
+
+// --------------------------------------------- secret requests and :secrets
+
+pub use crate::secrets::{ARMING, Manager as Secrets, Requests as SecretRequests, any_pending};
 
 // ------------------------------------------------------------------ F1
 

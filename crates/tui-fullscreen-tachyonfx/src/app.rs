@@ -1857,6 +1857,10 @@ impl App {
             let step = match event {
                 Event::Key(key) => host.key(key),
                 Event::Mouse(mouse) => host.mouse(mouse),
+                Event::Paste(text) => {
+                    host.panel.paste(&text);
+                    return Action::None;
+                }
                 Event::Resize(columns, _) => {
                     self.resize(columns);
                     return Action::None;
@@ -1913,6 +1917,11 @@ impl App {
 
     pub fn open_overlay(&mut self, panel: Box<dyn bruh_tui::overlays::Overlay>) {
         self.selection = None;
+        // One that opens by itself can interrupt a drag, whose end it swallows.
+        self.press = None;
+        self.clicked = false;
+        self.selecting = false;
+        self.autoscroll = 0;
         self.overlay = Some(crate::overlay::Host::new(panel));
         self.anims.push(Anim {
             target: Target::Overlay,

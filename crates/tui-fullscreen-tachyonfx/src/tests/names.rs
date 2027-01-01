@@ -128,6 +128,7 @@ async fn name_uses_the_host_revision_validates_and_rolls_back_on_failure() {
         agents: None,
         mcp_runtime: None,
         mcp_control: None,
+        secrets: None,
     };
     let mut app = super::app();
     app.name_saves = names::Saves::new(Some(host.clone()));

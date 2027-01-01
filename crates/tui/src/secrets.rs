@@ -5,10 +5,13 @@
 //! never echoed in plaintext or written to prompt history or chat drafts.
 
 use std::mem;
+use std::sync::Arc;
+use std::time::Duration;
 
 use anyhow::Result;
 use bruh_proto::pb;
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+use futures_util::future::BoxFuture;
 use pb::secret_request_info::Kind as RequestKind;
 use pb::secret_target_info::Kind as TargetKind;
 use ratatui::{
@@ -18,9 +21,11 @@ use ratatui::{
     text::{Line, Span},
     widgets::Paragraph,
 };
+use tokio::{sync::watch, task::JoinHandle, time::Instant};
 use zeroize::{Zeroize, Zeroizing};
 
-use crate::{panel, view};
+use crate::overlays::{Overlay, Step};
+use crate::{SecretControl, panel, view};
 
 pub(crate) enum PromptOutcome {
     Stay,
@@ -518,6 +523,156 @@ impl RequestPrompt {
     }
 }
 
+/// How long a request that just appeared ignores keys: they were meant for
+/// what was there before.
+pub const ARMING: Duration = Duration::from_millis(400);
+
+/// The pending requests, put to the human one at a time until none is left:
+/// the prompt, when it takes input, and the answer on its way to the host.
+pub struct Requests {
+    control: Arc<dyn SecretControl>,
+    changes: watch::Receiver<u64>,
+    /// As last synchronized: what is drawn is what a key answers.
+    state: pb::SecretState,
+    prompt: RequestPrompt,
+    arming_delay: Duration,
+    armed_at: Option<Instant>,
+    pending: Option<JoinHandle<Result<()>>>,
+    pending_id: Option<String>,
+    self_resolved_id: Option<String>,
+    asks: bool,
+}
+
+impl Requests {
+    pub fn open(control: Arc<dyn SecretControl>, arming_delay: Duration) -> Self {
+        let mut requests = Self {
+            changes: control.subscribe(),
+            state: pb::SecretState::default(),
+            control,
+            prompt: RequestPrompt::default(),
+            arming_delay,
+            armed_at: None,
+            pending: None,
+            pending_id: None,
+            self_resolved_id: None,
+            asks: false,
+        };
+        requests.sync();
+        requests
+    }
+
+    /// Take in the host's state; closed once nothing is left to answer.
+    pub(crate) fn sync(&mut self) -> Step {
+        self.state = self.control.state();
+        let changed = self.prompt.sync_requests(
+            &self.state.pending_requests,
+            self.pending_id.as_deref(),
+            self.self_resolved_id.as_deref(),
+        );
+        if !self.prompt.is_withdrawn() && !any_pending(&self.state) && self.pending.is_none() {
+            return Step::Close;
+        }
+        if changed {
+            self.self_resolved_id = None;
+            self.armed_at =
+                (!self.arming_delay.is_zero()).then(|| Instant::now() + self.arming_delay);
+            self.prompt.armed = self.armed_at.is_none();
+            self.asks = true;
+        }
+        self.prompt.default_ttl_secs = self.state.default_ttl_secs;
+        Step::Stay
+    }
+
+    fn answer(&mut self, request_id: String, answer: BoxFuture<'static, Result<()>>) {
+        self.prompt.busy = true;
+        self.pending_id = Some(request_id);
+        self.pending = Some(tokio::spawn(answer));
+    }
+}
+
+impl Overlay for Requests {
+    fn size(&self) -> (u16, Option<u16>) {
+        let active = self.prompt.active_request(&self.state.pending_requests);
+        let rows = match active.and_then(|request| request.kind.as_ref()) {
+            Some(RequestKind::Approval(info)) => info
+                .items
+                .iter()
+                .map(|item| 9 + item.warnings.len())
+                .sum::<usize>(),
+            _ => 3,
+        };
+        (96, Some(u16::try_from(rows + 14).unwrap_or(u16::MAX)))
+    }
+
+    fn name(&self) -> &'static str {
+        "secret-request"
+    }
+
+    fn draw(&mut self, frame: &mut Frame) {
+        self.prompt.draw(frame, &self.state.pending_requests);
+    }
+
+    fn key(&mut self, key: KeyEvent) -> Step {
+        match self.prompt.key(key, &self.state.pending_requests) {
+            PromptOutcome::Stay => {}
+            PromptOutcome::DismissWithdrawn => {
+                self.prompt.clear_withdrawn();
+                self.self_resolved_id = None;
+                self.asks = true;
+            }
+            PromptOutcome::Resolve(decision) => {
+                let id = decision.request_id.clone();
+                self.answer(id, self.control.resolve(decision));
+            }
+            PromptOutcome::Unlock {
+                request_id,
+                vault,
+                password,
+            } => self.answer(request_id, self.control.unlock(&vault, password)),
+        }
+        self.sync()
+    }
+
+    fn paste(&mut self, text: &str) {
+        self.prompt.paste(text, &self.state.pending_requests);
+    }
+
+    fn asks(&mut self) -> bool {
+        mem::take(&mut self.asks)
+    }
+
+    fn must_answer(&self) -> bool {
+        true
+    }
+
+    fn changed(&mut self) -> BoxFuture<'_, Step> {
+        Box::pin(async move {
+            tokio::select! {
+                _ = async { tokio::time::sleep_until(self.armed_at.unwrap()).await }, if self.armed_at.is_some() => {
+                    self.armed_at = None;
+                    self.prompt.armed = true;
+                }
+                Ok(()) = self.changes.changed() => {}
+                result = async { self.pending.as_mut().unwrap().await }, if self.pending.is_some() => {
+                    self.pending = None;
+                    let completed_id = self.pending_id.take();
+                    self.prompt.busy = false;
+                    match result {
+                        Ok(Ok(())) => {
+                            self.prompt.error = None;
+                            self.self_resolved_id = completed_id;
+                        }
+                        Ok(Err(error)) => self.prompt.error = Some(format!("{error:#}")),
+                        Err(_) => self.prompt.error = Some("secret action interrupted".into()),
+                    }
+                }
+                else => std::future::pending::<()>().await,
+            }
+            self.sync()
+        })
+    }
+}
+
 fn request_kind(req: &pb::SecretRequestInfo) -> ActiveKind {
     match req.kind {
         Some(RequestKind::Unlock(_)) => ActiveKind::Unlock,
@@ -532,7 +687,7 @@ fn shown(requests: &[pb::SecretRequestInfo]) -> impl Iterator<Item = &pb::Secret
 }
 
 /// Something is waiting for the human to answer it.
-pub(crate) fn any_pending(state: &pb::SecretState) -> bool {
+pub fn any_pending(state: &pb::SecretState) -> bool {
     shown(&state.pending_requests).next().is_some()
 }
 
@@ -1164,6 +1319,100 @@ impl Panel {
             };
             frame.render_widget(Paragraph::new(Line::from(spans)).style(style), row_area);
         }
+    }
+}
+
+/// The `:secrets` panel with the action it is running on the host.
+pub struct Manager {
+    control: Arc<dyn SecretControl>,
+    changes: watch::Receiver<u64>,
+    /// As last drawn.
+    state: pb::SecretState,
+    panel: Panel,
+    pending: Option<JoinHandle<Result<()>>>,
+}
+
+impl Manager {
+    /// `None` when the conversation has no password manager.
+    pub fn open(control: Arc<dyn SecretControl>) -> Option<Self> {
+        control.enabled().then(|| Self {
+            changes: control.subscribe(),
+            state: control.state(),
+            control,
+            panel: Panel::default(),
+            pending: None,
+        })
+    }
+
+    fn run(&mut self, notice: String, action: BoxFuture<'static, Result<()>>) {
+        self.panel.busy = true;
+        self.panel.notice = Some((notice, false));
+        self.pending = Some(tokio::spawn(action));
+    }
+}
+
+impl Overlay for Manager {
+    fn size(&self) -> (u16, Option<u16>) {
+        let rows = self.state.vaults.len() + self.state.active_leases.len();
+        (104, Some(u16::try_from(rows + 16).unwrap_or(u16::MAX)))
+    }
+
+    fn name(&self) -> &'static str {
+        "secrets"
+    }
+
+    fn draw(&mut self, frame: &mut Frame) {
+        self.state = self.control.state();
+        self.panel.sync(&self.state);
+        self.panel.draw(frame, &self.state);
+    }
+
+    fn key(&mut self, key: KeyEvent) -> Step {
+        // While an action runs the panel takes no keys, so there is only one.
+        match self.panel.key(key, &self.state) {
+            PanelOutcome::Stay => {}
+            PanelOutcome::Close => return Step::Close,
+            PanelOutcome::Unlock { vault, password } => self.run(
+                format!("Unlocking {vault}…"),
+                self.control.unlock(&vault, password),
+            ),
+            PanelOutcome::Lock(vault) => {
+                self.run(format!("Locking {vault}…"), self.control.lock(&vault))
+            }
+            PanelOutcome::Sync(vault) => {
+                self.run(format!("Syncing {vault}…"), self.control.sync(&vault))
+            }
+            PanelOutcome::Revoke(lease) => self.run(
+                match lease {
+                    Some(_) => "Revoking lease…".into(),
+                    None => "Revoking all leases…".into(),
+                },
+                self.control.revoke(lease.as_deref()),
+            ),
+        }
+        Step::Stay
+    }
+
+    fn paste(&mut self, text: &str) {
+        self.panel.paste(text);
+    }
+
+    fn changed(&mut self) -> BoxFuture<'_, Step> {
+        Box::pin(async move {
+            tokio::select! {
+                Ok(()) = self.changes.changed() => {}
+                result = async { self.pending.as_mut().unwrap().await }, if self.pending.is_some() => {
+                    self.pending = None;
+                    self.panel.action_finished(
+                        &result.unwrap_or_else(|_| Err(anyhow::anyhow!("secret action stopped"))),
+                    );
+                }
+                // Leases run out while it is open.
+                _ = tokio::time::sleep(Duration::from_secs(1)), if !self.state.active_leases.is_empty() => {}
+                else => std::future::pending::<()>().await,
+            }
+            Step::Stay
+        })
     }
 }
 
