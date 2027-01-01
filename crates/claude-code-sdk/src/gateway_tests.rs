@@ -102,10 +102,12 @@ async fn helper_failures_are_bounded_and_never_disclose_details() {
         vec!["/missing/secret-program".into(), "secret-arg".into()],
     )
     .unwrap();
-    assert_eq!(
-        format!("{:?}", missing.key(KEY_TIMEOUT).await.unwrap_err()),
-        HELPER_ERROR
-    );
+    // Debug includes an optional backtrace. Compare the entire error chain
+    // and still check that the debug rendering discloses neither argument.
+    let error = missing.key(KEY_TIMEOUT).await.unwrap_err();
+    assert_eq!(format!("{error:#}"), HELPER_ERROR);
+    let debug = format!("{error:?}");
+    assert!(!debug.contains("secret-program") && !debug.contains("secret-arg"));
     assert_eq!(
         helper("exec sleep 30")
             .key(Duration::from_millis(30))
