@@ -32,6 +32,7 @@ mod validation_tests;
 
 struct Fixture {
     builds: AtomicUsize,
+    provider_lists: AtomicUsize,
     native: Mutex<Vec<pb::ConversationOptions>>,
     script: Mutex<Value>,
     held: Arc<Held>,
@@ -373,9 +374,10 @@ impl crate::Factory for Fixture {
     }
 
     fn providers(&self) -> Vec<crate::ProviderChoice> {
+        self.provider_lists.fetch_add(1, Ordering::SeqCst);
         vec![crate::ProviderChoice {
             id: ProviderId::default_instance("mock"),
-            available: true,
+            available: !self.not_ready.load(Ordering::SeqCst),
         }]
     }
 
@@ -383,8 +385,14 @@ impl crate::Factory for Fixture {
         self.login.lock().unwrap().clone()
     }
 
-    fn first_run(&self, _: &[crate::ProviderChoice]) -> bool {
-        self.setup.lock().unwrap().is_some()
+    fn first_run(&self, providers: &[crate::ProviderChoice]) -> bool {
+        assert_eq!(providers.len(), 1);
+        assert_eq!(providers[0].id, ProviderId::default_instance("mock"));
+        assert_eq!(
+            providers[0].available,
+            !self.not_ready.load(Ordering::SeqCst)
+        );
+        self.setup.lock().unwrap().is_some() && !providers[0].available
     }
 
     fn setup(&self) -> Option<Arc<dyn crate::ProviderSetup>> {
@@ -400,6 +408,7 @@ fn fixture() -> (tempfile::TempDir, Arc<Server>, Arc<Fixture>) {
     let dir = tempfile::tempdir().unwrap();
     let factory = Arc::new(Fixture {
         builds: AtomicUsize::new(0),
+        provider_lists: AtomicUsize::new(0),
         native: Mutex::new(vec![]),
         metadata: Arc::new(MetadataGate {
             enabled: AtomicBool::new(false),

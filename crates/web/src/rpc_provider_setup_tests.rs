@@ -56,11 +56,19 @@ impl crate::ProviderSetup for Setup {
 async fn a_signed_in_browser_can_list_and_save_a_provider() {
     let (_dir, server, factory) = fixture();
     let providers = http(&server, "ListProviders", json!({})).await.unwrap();
+    let mock = json!({"type": "mock", "name": "default"});
+    assert_eq!(factory.provider_lists.load(Ordering::SeqCst), 1);
+    assert_eq!(providers["providers"][0]["id"], mock);
+    assert_eq!(providers["providers"][0]["available"], true);
     assert_ne!(providers["firstRun"], true);
     assert!(http(&server, "GetProviderSetup", json!({})).await.is_err());
     let setup = Arc::new(Setup::default());
     *factory.setup.lock().unwrap() = Some(setup.clone());
+    factory.not_ready.store(true, Ordering::SeqCst);
     let providers = http(&server, "ListProviders", json!({})).await.unwrap();
+    assert_eq!(factory.provider_lists.load(Ordering::SeqCst), 2);
+    assert_eq!(providers["providers"][0]["id"], mock);
+    assert_ne!(providers["providers"][0]["available"], true);
     assert_eq!(providers["firstRun"], true);
     let list = http(&server, "GetProviderSetup", json!({})).await.unwrap();
     assert_eq!(list["credentialsPath"], "/home/you/.bruh/credentials.json");

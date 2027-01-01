@@ -57,8 +57,10 @@ pub(crate) struct LiveProviders {
     login: Option<Arc<dyn ProviderLogin>>,
     applied: AppliedConfig,
     /// The keys setup stored: read when the process starts, replaced when it
-    /// stores one itself. None means the store could not be read, not empty.
-    keys: Arc<RwLock<(Option<StoredKeys>, Arc<Config>)>>,
+    /// stores one itself.
+    keys: Arc<RwLock<(StoredKeys, Arc<Config>)>>,
+    /// A single key update cannot fill in an unreadable startup snapshot.
+    keys_loaded: bool,
     /// Asks the reconciler for a pass, answered once it is done.
     passes: mpsc::UnboundedSender<Pass>,
     asked: Arc<Mutex<Option<mpsc::UnboundedReceiver<Pass>>>>,
@@ -76,8 +78,9 @@ impl LiveProviders {
     ) -> Result<Self> {
         let kinds = &process.providers;
         let source = Arc::new(config.clone());
-        let config =
-            &kinds.with_stored_keys(config, keys.as_ref().unwrap_or(&StoredKeys::default()));
+        let keys_loaded = keys.is_some();
+        let keys = keys.unwrap_or_default();
+        let config = &kinds.with_stored_keys(config, &keys);
         let mut registry = kinds.instances(config)?;
         for extra in &extras {
             registry.register(extra.clone());
@@ -93,6 +96,7 @@ impl LiveProviders {
             login,
             applied: AppliedConfig::from(Arc::new(config.clone())),
             keys: Arc::new(RwLock::new((keys, source))),
+            keys_loaded,
             passes,
             asked: Arc::new(Mutex::new(Some(asked))),
             #[cfg(test)]
@@ -120,19 +124,13 @@ impl LiveProviders {
 
     pub(super) fn no_stored_keys(&self) -> bool {
         let guard = self.keys.read().unwrap_or_else(|e| e.into_inner());
-        guard
-            .0
-            .as_ref()
-            .is_some_and(|keys| keys.iter().next().is_none())
+        self.keys_loaded && guard.0.iter().next().is_none()
     }
 
     /// Setup checks the address in the file, never another address’s key.
     pub(super) fn keys_for(&self, config: &Config) -> StoredKeys {
         let guard = self.keys.read().unwrap_or_else(|e| e.into_inner());
         let (stored, source) = &*guard;
-        let Some(stored) = stored else {
-            return StoredKeys::default();
-        };
         let mut keys = stored.clone();
         for (id, _) in stored.iter() {
             let Some(server) = self
@@ -207,7 +205,7 @@ impl LiveProviders {
     pub(super) fn set_key(&self, config: &Arc<Config>, id: &ProviderId, key: Option<&str>) {
         let mut guard = self.keys.write().unwrap_or_else(|e| e.into_inner());
         let (stored, source) = &mut *guard;
-        *stored = Some(stored.take().unwrap_or_default().with(id, key));
+        *stored = std::mem::take(stored).with(id, key);
         // A save for another instance must not approve any pending moves.
         let entry = config
             .providers

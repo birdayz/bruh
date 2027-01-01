@@ -96,14 +96,11 @@ impl Setup {
             && !configured(&self.live.applied().current())
             && self.live.no_stored_keys()
             && !providers.iter().any(|provider| {
-                if !provider.available {
-                    return false;
-                }
                 let Some(kind) = self.live.kinds().kind(&provider.id.kind) else {
-                    return true;
+                    return provider.available;
                 };
                 let setup = kind.setup();
-                setup.server.is_none_or(|server| {
+                setup.server.map_or(provider.available, |server| {
                     variable_set(server.variable).is_some()
                         || setup
                             .key

@@ -868,9 +868,45 @@ async fn only_a_fresh_host_without_an_account_offers_automatic_setup() {
         opts.provider = ProviderId::default_instance("anthropic");
         let default = registry.get(&opts.provider).unwrap();
         let mut factory = CliFactory::for_switches(default, registry, hub.handle(), opts);
-        factory.setup = Some(Arc::new(Setup::new(live, hub.handle(), Default::default())));
-        let providers = factory.providers();
+        let directory = tempfile::tempdir().unwrap();
+        let paths = crate::configuration::providers::Paths {
+            config: directory.path().join("config.yaml"),
+            credentials: directory.path().join("credentials.json"),
+        };
+        let _following = live.clone().follow(hub.handle(), |_| {});
+        factory.setup = Some(Arc::new(Setup::new(live, hub.handle(), paths.clone())));
+        let mut providers = factory.providers();
         assert_eq!(factory.first_run(&providers), expected == "fresh");
+        let server = ProviderId::default_instance("openai-compat");
+        if matches!(expected.as_str(), "server key" | "server address") {
+            // A server plugin might have an unmet prerequisite.
+            let choice = providers.iter_mut().find(|p| p.id == server).unwrap();
+            choice.available = false;
+            assert!(!factory.first_run(&providers));
+        }
+        if expected == "unknown" {
+            // Access restored: removing one key cannot prove there were no others.
+            std::fs::write(
+                &paths.credentials,
+                r#"{"version":1,"keys":{"gone/default":"stored","openai-compat/default":"old"}}"#,
+            )
+            .unwrap();
+            let saved = factory
+                .setup()
+                .unwrap()
+                .save(bruh_web::SetupRequest {
+                    provider: server,
+                    key: Some(String::new().into()),
+                    address: None,
+                    model: None,
+                    select: false,
+                    unchecked: true,
+                })
+                .await
+                .unwrap();
+            assert!(matches!(saved, bruh_web::SetupResult::Saved(_)));
+            assert!(!factory.first_run(&factory.providers()));
+        }
         factory.opts.provider_explicit = true;
         assert!(!factory.first_run(&providers));
         return;
