@@ -118,7 +118,7 @@ jobs:
           out/bruh --help > /dev/null
           if [ "$RUNNER_OS" = Linux ]; then file out/bruh | grep -q static; fi
           if [ "$RUNNER_OS" = macOS ]; then
-            lipo -verify_arch out/bruh x86_64 arm64
+            lipo out/bruh -verify_arch x86_64 arm64
             otool -L out/bruh
           fi
 
