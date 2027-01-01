@@ -268,7 +268,7 @@ async fn live_edits_add_rebuild_and_remove_instances_for_every_holder() {
     }
 
     loader.publish(config(serde_json::json!({"openai-compat": {
-        "work": base("https://changed.invalid/v1"),
+        "work": {"base_url": "https://work.invalid/v1", "model": "changed"},
         "keep": base("https://keep.invalid/v1"),
         "personal": {},
     }})));

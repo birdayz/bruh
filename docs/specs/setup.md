@@ -164,9 +164,16 @@ configured.
 Instances are kept or rebuilt by their effective settings, the stored key and the
 shared settings included, so replacing a key rebuilds exactly that instance. The
 host that saved it has it at once; another bruh process reads the file when it
-starts. A running host that follows a declared server address change made by
-setup stops using its cached key there; only the host that saved it knows a
-replacement key. Startup reads without creating a lock file. It rechecks the
+starts. For an existing instance declaring both server and key, an address
+change waits for setup on this host to supply the matching key (or explicitly
+none). Until then the watcher keeps that instance's previous settings together
+and reports that the change needs local setup or a restart. This includes
+edits by hand and moves made by another host: a watcher cannot know whether a
+replacement key is still coming. Other instances still reload. Removal still
+removes an instance; adding it back at another address cannot reuse the old
+cached key.
+
+Startup reads without creating a lock file. It rechecks the
 provider settings and keys under a shared lock if a writer has created the lock
 file before or during the read. If the provider settings changed in between, it
 reports that and uses no stored keys rather than pairing new keys with stale
@@ -221,14 +228,17 @@ stored key and the old selection. To move a server, it removes any old key,
 replaces and syncs the config, then writes any new key. An interrupted move may
 leave either address without a key, never the other address's key. After any
 replacement, a failure is reported as a host error, including when a directory
-sync failed and durability is uncertain.
+sync failed and durability is uncertain. After a partial move check the files
+and retry with the intended key or restart to use what is on disk.
 
 The selection is not changed when setup opened because a chosen instance was not
 ready: that instance gets its key and the conversation that asked for it opens.
 
 The save answers once the host's registry has the instance, or with an error that
 says it is saved and why this host cannot use it. The host's default for
-new conversations follows the saved selection as the provider registry adopts it.
+new conversations follows its own successful selecting saves. After the first
+such save it also follows the embedded model picker’s successful writes. Other
+changes to the selection in the file take effect at restart.
 A selecting save keeps the previous default until the pass with its intended
 key succeeds, including when a watcher sees the selection first. The saved choice
 takes precedence over the `--provider` the host was started with; that flag

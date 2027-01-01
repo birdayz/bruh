@@ -28,6 +28,8 @@ pub(crate) struct Setup {
     paths: Paths,
     #[cfg(test)]
     before_replace: Option<fn(&Paths)>,
+    #[cfg(test)]
+    before_key: Option<Arc<tokio::sync::Barrier>>,
     /// Last usable selection, over the one the host started with.
     selected: Arc<Mutex<Option<Selection>>>,
     /// One save at a time: two would overwrite each other's choice.
@@ -68,27 +70,27 @@ impl Setup {
             paths,
             #[cfg(test)]
             before_replace: None,
+            #[cfg(test)]
+            before_key: None,
             selected: Default::default(),
             saving: Default::default(),
         }
     }
 
-    /// Follow later picker edits only when the registry has their settings.
-    /// A watcher can see a setup selection before the save supplies its key.
     pub(crate) fn selected(&self) -> Option<Selection> {
-        let idle = self.saving.try_lock();
+        self.selected.lock().unwrap().clone()
+    }
+
+    /// The embedded picker's blocking worker. Serialize with selecting saves:
+    /// the watcher may see their selection before the key, or even on failure.
+    pub(crate) fn save_selection(&self, selection: Selection) -> Result<()> {
+        let _saving = self.saving.blocking_lock();
+        bruh_config::save_selection(&self.paths.config, selection.clone())?;
         let mut selected = self.selected.lock().unwrap();
-        if idle.is_ok() && selected.is_some() {
-            self.config.with_current(|current| {
-                let config = &current.value;
-                let keys = self.live.keys_for(config);
-                let expected = self.live.kinds().with_stored_keys(config, &keys);
-                if expected.providers == self.live.applied().current().providers {
-                    *selected = config.selection.clone();
-                }
-            });
+        if selected.is_some() {
+            *selected = Some(selection);
         }
-        selected.clone()
+        Ok(())
     }
 
     /// Every key a check of `request` may use.
@@ -230,6 +232,8 @@ impl Setup {
         let requested = selection.clone();
         #[cfg(test)]
         let before_replace = self.before_replace;
+        #[cfg(test)]
+        let before_key = self.before_key.clone();
         async move {
             let _saving = saving;
             let writer = live.clone();
@@ -306,7 +310,12 @@ impl Setup {
                 .settle()
                 .await
                 .context("saved, but the configuration host stopped")?;
-            config.with_current(|current| -> Result<()> {
+            #[cfg(test)]
+            if let Some(gate) = before_key {
+                gate.wait().await;
+                gate.wait().await;
+            }
+            let intended = config.with_current(|current| -> Result<Value> {
                 ensure!(
                     live.kinds().entry(&current.value, &id)? == expected,
                     "saved, but not in use: settings for `{id}` changed"
@@ -318,11 +327,20 @@ impl Setup {
                 if let Some(key) = key {
                     live.set_key(&current.value, &id, key.as_ref().map(|key| key.as_str()));
                 }
-                Ok(())
+                let effective = live
+                    .kinds()
+                    .with_stored_keys(&current.value, &live.keys_for(&current.value));
+                live.kinds().entry(&effective, &id)
             })?;
             live.settle()
                 .await
                 .context("saved, but not in use: this host could not build its providers")?;
+            if live.kinds().entry(&live.applied().current(), &id)? != intended {
+                return Err(anyhow::anyhow!(
+                    "saved, but not in use: check the server address for {id} and restart"
+                )
+                .into());
+            }
             if requested.is_some() {
                 *selected.lock().unwrap() = requested;
             }

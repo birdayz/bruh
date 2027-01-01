@@ -664,8 +664,10 @@ What differs on a daemon from the embedded host:
 - Not yet available attached: explicit `:detach` and configuration
   diagnostics.
 - A model or effort chosen attached is not saved as the next startup
-  `selection`. In process it is, and the configuration runtime then warns that
-  `selection` needs a restart (a diagnostics badge attached terminals do not show).
+  `selection`. In process it is, and after setup on this host has selected a
+  default, the embedded picker also updates that default for new conversations.
+  The configuration runtime still warns about restarting for `selection`
+  (a diagnostics badge attached terminals do not show).
 - Tools use the daemon's environment, not the attaching shell's. There is no
   client environment transfer, bundled socket-activation unit or `--drain`.
 

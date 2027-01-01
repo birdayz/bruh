@@ -70,7 +70,6 @@ impl NativePlugin for Kinds {
         let den = self.den;
         let build = move |kind: &'static str| {
             move |_: &ProviderId, settings: Settings| {
-                ensure!(settings.token.as_deref() != Some("cannot-build"), "refused");
                 Ok(Shop {
                     kind,
                     key: settings.token,
@@ -338,13 +337,25 @@ async fn a_checked_key_is_saved_and_used_at_once_without_a_question() {
         Some(selected)
     );
     // One the picker saves later is the default as well.
-    let path = fixture.dir.path().join("config.yaml");
     let picked = Selection {
         model: "big".into(),
         ..fixture.setup.selected().unwrap()
     };
-    bruh_config::save_selection(&path, picked.clone()).unwrap();
+    let fixture = Arc::new(fixture);
+    let host = fixture.clone();
+    let choice = picked.clone();
+    tokio::task::spawn_blocking(move || host.setup.save_selection(choice))
+        .await
+        .unwrap()
+        .unwrap();
     fixture.hub.handle().settle().await.unwrap();
+    // No intervening default lookup to prime a cache before the next save.
+    {
+        let pending = fixture.setup.save(with_key("club", "slow"));
+        tokio::pin!(pending);
+        assert!(futures_util::poll!(&mut pending).is_pending());
+        assert_eq!(fixture.setup.selected().as_ref(), Some(&picked));
+    }
     assert_eq!(fixture.setup.selected(), Some(picked));
     let files = fixture.files();
     // Replaced, for a conversation that asked for this instance only.
@@ -529,6 +540,8 @@ async fn a_failed_move_never_pairs_either_server_with_the_wrong_key() {
     assert_eq!(fixture.stored("den"), None);
 
     let mut fixture = Fixture::new(config, keys, NOWHERE).await;
+    fixture.saved(with_key("shop", "good")).await;
+    let previous = fixture.setup.selected().unwrap();
     fixture.setup.before_replace = Some(|paths| {
         // Only the final credential write still needs this lock.
         let lock = paths.credentials.with_extension("json.lock");
@@ -540,6 +553,11 @@ async fn a_failed_move_never_pairs_either_server_with_the_wrong_key() {
     let saved = bruh_config::load(&fixture.setup.paths.config).unwrap();
     assert_eq!(saved.providers["den"]["default"]["url"], new);
     assert_eq!(fixture.stored("den"), None);
+    fixture.hub.handle().settle().await.unwrap();
+    fixture.live.settle().await.unwrap();
+    assert_eq!(fixture.setup.selected(), Some(previous));
+    assert_eq!(fixture.settings("den")["url"], "https://old.example/v1");
+    assert_eq!(fixture.settings("den")["token"], "old-sentinel");
 }
 
 #[tokio::test]
@@ -654,37 +672,44 @@ async fn a_file_that_cannot_be_edited_or_used_is_said() {
 }
 
 #[tokio::test]
-async fn a_selection_seen_before_its_key_cannot_activate_the_old_account() {
-    let keys = r#"{"version": 1, "keys": {"shop/default": "old"}}"#;
-    let fixture = Fixture::new("version: 1\n", keys, NOWHERE).await;
+async fn a_selection_seen_before_its_key_keeps_the_old_server_until_commit() {
+    let config = "version: 1\nproviders:\n  den:\n    default:\n      url: http://old.example/v1\n";
+    let keys = r#"{"version": 1, "keys": {"den/default": "old"}}"#;
+    let mut fixture = Fixture::new(config, keys, NOWHERE).await;
     fixture.saved(request("den")).await;
     let previous = fixture.setup.selected().unwrap();
-    let id = ProviderId::default_instance("shop");
-    // Force the watcher to run between the selecting save's two steps.
-    let saving = fixture.setup.saving.lock().await;
-    let next = Selection {
-        provider: id.clone(),
-        model: "small".into(),
-        effort: None,
-    };
-    bruh_config::save_selection(&fixture.setup.paths.config, next).unwrap();
-    let hub = fixture.hub.handle();
-    hub.settle().await.unwrap();
-    fixture.live.settle().await.unwrap();
-    assert_eq!(fixture.setup.selected().as_ref(), Some(&previous));
-    hub.with_current(|current| {
-        fixture
-            .live
-            .set_key(&current.value, &id, Some("cannot-build"))
+    let old = fixture.live.registry().get(&previous.provider).unwrap();
+    let gate = Arc::new(tokio::sync::Barrier::new(2));
+    fixture.setup.before_key = Some(gate.clone());
+    let new = "https://new.example/v1";
+    let save = fixture.saved(SetupRequest {
+        address: Some(new.into()),
+        model: Some("big".into()),
+        ..with_key("den", "fresh")
     });
-    assert!(fixture.live.settle().await.is_err());
-    drop(saving);
-    assert_eq!(fixture.settings("shop")["token"], "old");
-    assert_eq!(fixture.setup.selected(), Some(previous));
+    let watcher = async {
+        gate.wait().await;
+        let hub = fixture.hub.handle();
+        assert_eq!(hub.current().value.selection.as_ref().unwrap().model, "big");
+        fixture.live.settle().await.unwrap();
+        assert_eq!(fixture.setup.selected().as_ref(), Some(&previous));
+        assert!(Arc::ptr_eq(
+            &old,
+            &fixture.live.registry().get(&previous.provider).unwrap()
+        ));
+        assert_eq!(fixture.settings("den")["token"], "old");
+        gate.wait().await;
+    };
+    tokio::join!(save, watcher);
+    assert_eq!(fixture.setup.selected().unwrap().model, "big");
+    assert_eq!(
+        fixture.settings("den"),
+        serde_json::json!({"url": new, "token": "fresh"})
+    );
 }
 
 #[tokio::test]
-async fn another_host_follows_the_address_without_sending_its_cached_key() {
+async fn another_host_reports_a_pending_move_and_keeps_the_previous_pair() {
     let config = "version: 1\nproviders:\n  den:\n    default:\n      url: http://old.example/v1\n";
     let keys = r#"{"version": 1, "keys": {"den/default": "old"}}"#;
     let fixture = Fixture::new(config, keys, NOWHERE).await;
@@ -699,7 +724,10 @@ async fn another_host_follows_the_address_without_sending_its_cached_key() {
         fixture.live.keys_for(&config),
     )
     .unwrap();
-    let _following = other.clone().follow(fixture.hub.handle(), |_| {});
+    let (notices, mut notice) = tokio::sync::mpsc::unbounded_channel();
+    let _following = other.clone().follow(fixture.hub.handle(), move |message| {
+        notices.send(message).unwrap();
+    });
     fixture
         .saved(SetupRequest {
             address: Some("https://new.example/v1".into()),
@@ -714,8 +742,31 @@ async fn another_host_follows_the_address_without_sending_its_cached_key() {
         .unwrap();
     assert_eq!(
         settings,
-        serde_json::json!({"url": "https://new.example/v1"})
+        serde_json::json!({"url": "http://old.example/v1", "token": "old"})
     );
+    assert!(notice.try_recv().unwrap().contains("restart"));
+    let other_setup = Setup::new(
+        other.clone(),
+        fixture.hub.handle(),
+        fixture.setup.paths.clone(),
+    );
+    other_setup.save(with_key("shop", "good")).await.unwrap();
+    assert_eq!(
+        other.applied().current().providers["shop"]["default"]["token"],
+        "good"
+    );
+    assert_eq!(
+        other.applied().current().providers["den"]["default"]["token"],
+        "old"
+    );
+    assert!(other_setup.save(request("den")).await.is_err());
+    let new = std::fs::read_to_string(&path).unwrap();
+    for config in ["version: 1\nproviders:\n  den: {}\n", new.as_str()] {
+        std::fs::write(&path, config).unwrap();
+        fixture.hub.handle().settle().await.unwrap();
+        other.settle().await.unwrap();
+        assert!(other.registry().get(&id).is_none());
+    }
 }
 
 #[tokio::test]

@@ -126,10 +126,14 @@ pub(crate) async fn run(opts: Opts, process: &Arc<ProcessPlugins>, start: Start)
         opts.only.as_deref(),
     );
     let vault_settings = Arc::new(std::sync::Mutex::new(vault_settings));
-    let setup = Setup::new(live_providers.clone(), hub.handle(), Default::default());
+    let setup = Arc::new(Setup::new(
+        live_providers.clone(),
+        hub.handle(),
+        Default::default(),
+    ));
     let factory = Arc::new(CliFactory {
         resumed: false,
-        setup: Some(Arc::new(setup)),
+        setup: Some(setup.clone()),
         provider,
         providers,
         provider_login,
@@ -158,7 +162,6 @@ pub(crate) async fn run(opts: Opts, process: &Arc<ProcessPlugins>, start: Start)
     // How a signal reaches the terminal: it decides whether running turns
     // are suspended or stopped.
     let (exit_tx, exit_rx) = bruh_tui::exit_channel();
-    let selection_path = bruh_config::default_path();
     let embedded = attach::Embedded {
         exit: exit_rx,
         daemon: Arc::new(move || {
@@ -166,14 +169,11 @@ pub(crate) async fn run(opts: Opts, process: &Arc<ProcessPlugins>, start: Start)
             Box::pin(async move { attach::daemon_available(&socket).await })
         }),
         save_selection: Arc::new(move |provider, model, effort| {
-            bruh_config::save_selection(
-                &selection_path,
-                bruh_config::Selection {
-                    provider: provider.clone(),
-                    model: model.to_string(),
-                    effort: effort.map(String::from),
-                },
-            )
+            setup.save_selection(bruh_config::Selection {
+                provider: provider.clone(),
+                model: model.to_string(),
+                effort: effort.map(String::from),
+            })
         }),
         notices,
     };

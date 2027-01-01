@@ -117,8 +117,7 @@ impl LiveProviders {
         &self.process.providers
     }
 
-    /// A different process can save an address in config.yaml. We follow the
-    /// address but not credentials.json: never pair it with the old cached key.
+    /// Setup checks the address in the file, never another address’s key.
     pub(super) fn keys_for(&self, config: &Config) -> StoredKeys {
         let guard = self.keys.read().unwrap_or_else(|e| e.into_inner());
         let (stored, source) = &*guard;
@@ -144,12 +143,69 @@ impl LiveProviders {
         keys
     }
 
+    /// An address in the file is only half of a move. Keep the active
+    /// instance intact until local setup installs the other half. This is
+    /// also the publication check, under the same lock as `set_key`.
+    fn effective(&self, config: &Config) -> (Config, Vec<ProviderId>) {
+        let kinds = self.kinds();
+        let mut next = kinds.with_stored_keys(config, &self.keys_for(config));
+        let active = self.applied.current();
+        let guard = self.keys.read().unwrap_or_else(|e| e.into_inner());
+        let source = &guard.1;
+        let mut waiting = Vec::new();
+        for kind in &kinds.providers {
+            let setup = kind.setup();
+            let (Some(server), Some(_)) = (setup.server, setup.key) else {
+                continue;
+            };
+            for id in super::instance_ids(kind.as_ref(), config) {
+                let address = |config: &Config| {
+                    kinds
+                        .entry(config, &id)
+                        .ok()
+                        .map(|settings| settings[server.setting].clone())
+                };
+                let desired = address(config);
+                let bound = address(source);
+                let applied = address(&active);
+                if desired == bound || desired == applied || (bound.is_none() && applied.is_none())
+                {
+                    continue;
+                }
+                let instances = next.providers.entry(id.kind.clone()).or_default();
+                if applied.is_some() {
+                    let entry = active
+                        .providers
+                        .get(&id.kind)
+                        .and_then(|entries| entries.get(&id.name));
+                    instances.insert(id.name.clone(), entry.cloned().unwrap_or_default());
+                } else {
+                    // Removed and added back at a different address.
+                    instances.remove(&id.name);
+                }
+                waiting.push(id);
+            }
+        }
+        (next, waiting)
+    }
+
     /// Use `key` for `id` from the next pass on, which this asks for. Called
     /// under the hub's acceptance lock, so that no build with the old key is
     /// published after it.
     pub(super) fn set_key(&self, config: &Arc<Config>, id: &ProviderId, key: Option<&str>) {
-        let keys = self.keys_for(config).with(id, key);
-        *self.keys.write().unwrap_or_else(|e| e.into_inner()) = (keys, config.clone());
+        let mut guard = self.keys.write().unwrap_or_else(|e| e.into_inner());
+        let (stored, source) = &mut *guard;
+        *stored = std::mem::take(stored).with(id, key);
+        // A save for another instance must not approve any pending moves.
+        let entry = config
+            .providers
+            .get(&id.kind)
+            .and_then(|entries| entries.get(&id.name));
+        Arc::make_mut(source)
+            .providers
+            .entry(id.kind.clone())
+            .or_default()
+            .insert(id.name.clone(), entry.cloned().unwrap_or_default());
         let _ = self.passes.send(oneshot::channel().0);
     }
 
@@ -214,12 +270,19 @@ impl LiveProviders {
             let mut asking = None;
             let mut updates = config.subscribe();
             let mut failed = None;
+            let mut waiting = Vec::new();
             loop {
                 let section = updates.borrow_and_update().value.clone();
-                let next = Arc::new(
-                    self.kinds()
-                        .with_stored_keys(&section, &self.keys_for(&section)),
-                );
+                let (next, pending) = self.effective(&section);
+                for id in &pending {
+                    if !waiting.contains(id) {
+                        notice(format!(
+                            "configuration providers: address change for `{id}` waits for setup here or a restart"
+                        ));
+                    }
+                }
+                waiting = pending;
+                let next = Arc::new(next);
                 let applied = self.applied.current();
                 if next.providers == applied.providers {
                     failed = None;
@@ -241,9 +304,7 @@ impl LiveProviders {
                         // either: the next pass reconciles the newer section.
                         Ok(staged) => {
                             let retired = config.with_current(|latest| {
-                                let latest = self
-                                    .kinds()
-                                    .with_stored_keys(&latest.value, &self.keys_for(&latest.value));
+                                let (latest, _) = self.effective(&latest.value);
                                 if latest.providers != staged.config.providers {
                                     return Err(staged);
                                 }
