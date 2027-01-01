@@ -567,10 +567,12 @@ in the same versioned `loaded` fact. Ordinary file reads are not activations.
 The handler maintains its loaded map and supplies user context from saved bytes;
 compaction and resume never reread SKILL.md or rerun invocation arguments.
 
-Discovery includes personal `.bruh/skills`, `.agents/skills`, and `.claude/skills`.
-Project `.claude/skills` is discovered by default from the working directory up to
-the repository root. Project `.bruh/skills` and `.agents/skills` remain opt-in;
-extra paths can be supplied explicitly. Discovery is bounded, deterministic, and
+Discovery includes personal `.bruh/skills` and `.agents/skills`. Project
+`.claude/skills` is discovered by default from the working directory up to the
+repository root; personal `~/.claude/skills` is never discovered unless opted in.
+Both follow `skills.claude` ([configuration](configuration.md)): `project` on
+and `home` off by default. Project `.bruh/skills` and `.agents/skills` remain
+opt-in; extra paths can be supplied explicitly. Discovery is bounded, deterministic, and
 canonical-path deduplicated. YAML frontmatter is optional: missing names use the
 containing folder's name, and missing descriptions use the first body paragraph.
 Documents up to 64 KiB are discoverable; aggregate generated context admission

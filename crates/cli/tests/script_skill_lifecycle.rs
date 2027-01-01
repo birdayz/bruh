@@ -149,6 +149,7 @@ fn agent(model: Arc<Model>, root: &Path, registry: Registry) -> Agent {
         cwd: root.into(),
         home: None,
         project: false,
+        claude: Default::default(),
         extra_roots: vec![root.into()],
     });
     Agent::new(model, registry, ToolCtx { cwd: root.into() })
