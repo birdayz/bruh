@@ -169,14 +169,8 @@ impl Daemon {
 
 impl Drop for Daemon {
     fn drop(&mut self) {
-        unsafe { libc::kill(self.child.id() as i32, libc::SIGTERM) };
-        let started = Instant::now();
-        while started.elapsed() < Duration::from_secs(10) {
-            if self.child.try_wait().ok().flatten().is_some() {
-                return;
-            }
-            std::thread::sleep(Duration::from_millis(50));
-        }
+        // Not SIGTERM, on which a daemon leaves a running command to its
+        // successor: after a crash the reaper ends it.
         let _ = self.child.kill();
         let _ = self.child.wait();
     }

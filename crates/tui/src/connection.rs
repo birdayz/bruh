@@ -12,7 +12,7 @@ use link::ConnectionState;
 use ratatui::style::{Color, Style};
 
 /// How often the line under the status bar counts down to the next attempt.
-pub(super) const COUNTDOWN: Duration = Duration::from_millis(500);
+pub const COUNTDOWN: Duration = Duration::from_millis(500);
 
 impl Ui {
     /// There is a connection and it is not up: the host hears nothing from
@@ -25,13 +25,9 @@ impl Ui {
 
     /// The line under the status bar counts down to an attempt.
     pub(super) fn counting_down(&self) -> bool {
-        matches!(
-            self.connection.as_ref().map(|c| c.state()),
-            Some(ConnectionState::Reconnecting {
-                retry_at: Some(_),
-                ..
-            })
-        )
+        self.connection
+            .as_ref()
+            .is_some_and(|connection| connection.state().counting_down())
     }
 
     /// Ask the adapter to try now, and say so.
@@ -63,30 +59,17 @@ impl Ui {
     /// after it has replaced what was shown.
     pub(super) fn connection_changed(&mut self, state: ConnectionState) -> Result<()> {
         let was = std::mem::replace(&mut self.connection_seen, state.clone());
-        let lost = match (&was, &state) {
-            (ConnectionState::Connected, ConnectionState::Reconnecting { error, .. }) => Some((
-                Severity::Warning,
-                format!("disconnected: {error}"),
-                format!("⚠ disconnected: {error} · reconnecting; what you type stays here"),
-                Color::Yellow,
-            )),
-            (ConnectionState::Lost { .. }, ConnectionState::Lost { .. }) => None,
-            (_, ConnectionState::Lost { error, .. }) => Some((
-                Severity::Error,
-                format!("cannot reconnect to the daemon: {error}"),
-                format!(
-                    "✗ cannot reconnect to the daemon: {error} · Enter tries again, Ctrl-D detaches"
-                ),
-                view::ERROR,
-            )),
-            _ => None,
-        };
-        if let Some((severity, diagnostic, line, color)) = lost {
+        if let Some(lost) = lost(&was, &state) {
+            let (severity, color) = if lost.for_good {
+                (Severity::Error, view::ERROR)
+            } else {
+                (Severity::Warning, Color::Yellow)
+            };
             // Whatever streamed so far is what was seen; it stays above.
             self.flush_streaming()?;
             self.flush_batch()?;
-            self.emit(vec![Line::styled(line, Style::default().fg(color))]);
-            self.diagnostic(severity, link::CONNECTION, diagnostic);
+            self.emit(vec![Line::styled(lost.line, Style::default().fg(color))]);
+            self.diagnostic(severity, link::CONNECTION, lost.diagnostic);
         }
         self.dirty = true;
         Ok(())
@@ -95,18 +78,7 @@ impl Ui {
     /// What restoring the connection found, below the conversation it
     /// brought back.
     pub(super) fn reconnected(&mut self, reconnected: &link::Reconnected, turn_ended: bool) {
-        let mut said = format!(
-            "↻ reconnected to the daemon after {}",
-            bruh_core::fmt::duration(reconnected.after)
-        );
-        if reconnected.replaced {
-            said.push_str(" · it no longer had this unsaved conversation, so this is a new one");
-        } else if reconnected.reopened {
-            said.push_str(" · it had closed the conversation and reopened it from its journal");
-        }
-        if turn_ended {
-            said.push_str(" · the turn that was running ended meanwhile");
-        }
+        let said = back(reconnected, turn_ended);
         self.emit(vec![view::note(&said)]);
         self.diagnostic(
             Severity::Info,
@@ -118,33 +90,83 @@ impl Ui {
 
     /// The line under the status bar while the connection is down.
     pub(super) fn connection_line(&self) -> Option<Line<'static>> {
-        let state = self.connection.as_ref()?.state();
-        let text = match state {
-            ConnectionState::Connected => return None,
-            ConnectionState::Reconnecting {
-                error,
-                retry_at: Some(at),
-                ..
-            } => {
-                let wait = at.saturating_duration_since(Instant::now());
-                // Most important first: narrow terminals clip the end.
-                format!(
-                    "retrying in {}s · {error} · Enter retries now · Ctrl-D detaches",
-                    wait.as_secs() + u64::from(wait.subsec_nanos() > 0)
-                )
-            }
-            ConnectionState::Reconnecting {
-                error, attempts, ..
-            } => format!("reconnecting… (attempt {attempts}) · {error}"),
-            ConnectionState::Lost { error, .. } => {
-                format!("not retrying: {error} · Enter tries again · Ctrl-D detaches")
-            }
-        };
+        let text = waiting(&self.connection.as_ref()?.state())?;
         Some(Line::styled(
             view::display_input(&text).replace('\n', " "),
             Style::default().fg(Color::Yellow),
         ))
     }
+}
+
+/// A connection just lost.
+pub struct Lost {
+    pub diagnostic: String,
+    /// For the transcript.
+    pub line: String,
+    /// Not retried until the human asks.
+    pub for_good: bool,
+}
+
+/// What a change of state means to the human, when it is a loss.
+pub fn lost(was: &ConnectionState, state: &ConnectionState) -> Option<Lost> {
+    match (was, state) {
+        (ConnectionState::Connected, ConnectionState::Reconnecting { error, .. }) => Some(Lost {
+            diagnostic: format!("disconnected: {error}"),
+            line: format!("⚠ disconnected: {error} · reconnecting; what you type stays here"),
+            for_good: false,
+        }),
+        (ConnectionState::Lost { .. }, ConnectionState::Lost { .. }) => None,
+        (_, ConnectionState::Lost { error, .. }) => Some(Lost {
+            diagnostic: format!("cannot reconnect to the daemon: {error}"),
+            line: format!(
+                "✗ cannot reconnect to the daemon: {error} · Enter tries again, Ctrl-D detaches"
+            ),
+            for_good: true,
+        }),
+        _ => None,
+    }
+}
+
+/// What restoring the connection found.
+pub fn back(reconnected: &link::Reconnected, turn_ended: bool) -> String {
+    let mut said = format!(
+        "↻ reconnected to the daemon after {}",
+        bruh_core::fmt::duration(reconnected.after)
+    );
+    if reconnected.replaced {
+        said.push_str(" · it no longer had this unsaved conversation, so this is a new one");
+    } else if reconnected.reopened {
+        said.push_str(" · it had closed the conversation and reopened it from its journal");
+    }
+    if turn_ended {
+        said.push_str(" · the turn that was running ended meanwhile");
+    }
+    said
+}
+
+/// What the terminal waits for while the connection is down.
+pub fn waiting(state: &ConnectionState) -> Option<String> {
+    Some(match state {
+        ConnectionState::Connected => return None,
+        ConnectionState::Reconnecting {
+            error,
+            retry_at: Some(at),
+            ..
+        } => {
+            let wait = at.saturating_duration_since(Instant::now());
+            // Most important first: narrow terminals clip the end.
+            format!(
+                "retrying in {}s · {error} · Enter retries now · Ctrl-D detaches",
+                wait.as_secs() + u64::from(wait.subsec_nanos() > 0)
+            )
+        }
+        ConnectionState::Reconnecting {
+            error, attempts, ..
+        } => format!("reconnecting… (attempt {attempts}) · {error}"),
+        ConnectionState::Lost { error, .. } => {
+            format!("not retrying: {error} · Enter tries again · Ctrl-D detaches")
+        }
+    })
 }
 
 /// The next change to the connection, or never without one.

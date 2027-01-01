@@ -34,8 +34,9 @@ to track progress in the session panel. Ctrl-T and Ctrl-B still open the separat
   a frame lays out only the blocks it draws. Resuming a 10,000-entry journal
   lays out what is on screen.
 - **Frames** (`lib.rs`): drawn on input at once, on streamed output at most
-  every 16 ms, every 80 ms while a turn runs (spinner, clocks), every 16 ms
-  while an effect runs, and never otherwise. Each frame is wrapped in
+  every 16 ms, every 80 ms while a turn or an agent runs (spinner, clocks) and
+  the host is heard, every 500 ms while the wait to reconnect counts down,
+  every 16 ms while an effect runs, and never otherwise. Each frame is wrapped in
   synchronized output (mode 2026).
 - **Effects** (tachyonfx): new blocks and newly streamed rows fade in, an
   expanded block sweeps open, the focused block flashes once, the phase pill
@@ -140,8 +141,15 @@ not change an already-open browser.
 
 Every row earns its place: the transcript, one blank row, the composer card
 (a padding row, the text, and a last row that only says something while
-dictating: the clock and its keys; while a turn runs: a pulse, its time, the
-running tool, Esc interrupt; or while typing a `:` command: what fits), and the status bar. No permanent key
+dictating: the clock and its keys; while the daemon is not reached: the wait
+for the next attempt; while a turn runs: a pulse, its time, the running tool,
+Esc interrupt; or while typing a `:` command: what fits), and the status bar.
+Above the composer, as inline: a row for each of up to three agents at work,
+then up to three messages and settings that wait for the running turn. The
+status bar names every agent with its state, or counts them, and counts
+background tasks, as far as there is room; it shows settings
+asked for as `(pending)`, and the remote computer the root's calls run on in
+place of the directory. No permanent key
 hints: F1 has them; the empty session points at it.
 
 ## Startup
@@ -176,6 +184,5 @@ On exit the transcript's last 2,000 rows are written to the normal screen
 
 Viewing another agent's conversation, `--think` expansion, status palette
 customization,
-`:delivery`, `:diagnostics`, `:scripts`, plugin commands, queued-message
-previews, images, the script call log past what a result itemized
+`:delivery`, `:diagnostics`, `:scripts`, plugin commands, images, the script call log past what a result itemized
 (`ListExecutionCalls`).
