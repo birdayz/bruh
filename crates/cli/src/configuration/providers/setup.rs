@@ -27,6 +27,8 @@ pub(crate) struct Setup {
     live: LiveProviders,
     config: ConfigHandle<Config>,
     paths: Paths,
+    #[cfg(test)]
+    before_replace: Option<fn(&Paths)>,
     /// A save chose the host's default, over the one it started with.
     selected: Arc<AtomicBool>,
     /// One save at a time: two would overwrite each other's choice.
@@ -65,6 +67,8 @@ impl Setup {
             live,
             config,
             paths,
+            #[cfg(test)]
+            before_replace: None,
             selected: Default::default(),
             saving: Default::default(),
         }
@@ -214,6 +218,8 @@ impl Setup {
         let (live, config, paths) = (self.live.clone(), self.config.clone(), self.paths.clone());
         let selected = self.selected.clone();
         let requested = selection.clone();
+        #[cfg(test)]
+        let before_replace = self.before_replace;
         async move {
             let _saving = saving;
             let writer = live.clone();
@@ -243,6 +249,10 @@ impl Setup {
                             let now = if address.is_some() { None } else { key };
                             changed = bruh_config::save_key(&paths.credentials, &target, now)?;
                         }
+                        #[cfg(test)]
+                        if let Some(inject) = before_replace {
+                            inject(&paths);
+                        }
                         Ok(())
                     },
                     || {
@@ -260,6 +270,10 @@ impl Setup {
                         Refused::Error(
                             error.context("config.yaml saved, but the new key could not be stored"),
                         )
+                    } else if changed && address.is_some() {
+                        Refused::Error(error.context(
+                            "old key removed, but config.yaml could not be replaced and no new key was stored",
+                        ))
                     } else if changed {
                         Refused::Error(
                             error.context(
@@ -296,12 +310,12 @@ impl Setup {
                 }
                 Ok(())
             })?;
-            if requested.is_some() {
-                selected.store(true, Ordering::SeqCst);
-            }
             live.settle()
                 .await
                 .context("saved, but not in use: this host could not build its providers")?;
+            if requested.is_some() {
+                selected.store(true, Ordering::SeqCst);
+            }
             Ok(())
         }
     }

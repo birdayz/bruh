@@ -451,7 +451,8 @@ export type SaveProviderSetupRequest = Message$1<"bruh.web.v1.SaveProviderSetupR
   key?: string | undefined;
 
   /**
-   * For a server; absent keeps the one in use. A new address without a key
+   * Required with a nonempty server key, even if the address is unchanged.
+   * Otherwise absent keeps the current address. A new address without a key
    * has none: a stored key is not sent to another server.
    *
    * @generated from field: optional string address = 3;

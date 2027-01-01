@@ -46,9 +46,6 @@ pub fn credentials_path() -> PathBuf {
 /// Never pair that snapshot with keys saved for different server addresses.
 pub fn load_startup_keys(config_path: &Path, startup: &Config) -> Result<StoredKeys> {
     let path = config_path.with_file_name("credentials.json");
-    if !path.try_exists()? {
-        return Ok(StoredKeys::default());
-    }
     let _lock = config_write_lock(config_path)?;
     ensure!(
         load(config_path)?.providers == startup.providers,
@@ -145,6 +142,32 @@ mod tests {
         }
         assert!(save_key(&path, &id("one"), None).unwrap());
         assert_eq!(stored(&path), [("fixture/two".into(), "second".into())]);
+    }
+
+    #[test]
+    fn startup_waits_for_the_first_key_after_the_config_rename() {
+        let dir = tempfile::tempdir().unwrap();
+        let config = dir.path().join("config.yaml");
+        let lock = config_write_lock(&config).unwrap();
+        std::fs::write(&config, "version: 1\n").unwrap();
+        let startup = load(&config).unwrap();
+        let (send, received) = std::sync::mpsc::channel();
+        std::thread::scope(|scope| {
+            scope.spawn(|| send.send(load_startup_keys(&config, &startup)).unwrap());
+            assert!(matches!(
+                received.recv_timeout(std::time::Duration::from_millis(100)),
+                Err(std::sync::mpsc::RecvTimeoutError::Timeout)
+            ));
+            save_key(
+                &dir.path().join("credentials.json"),
+                &id("first"),
+                Some("key"),
+            )
+            .unwrap();
+            drop(lock);
+            let keys = received.recv().unwrap().unwrap();
+            assert_eq!(keys.iter().next(), Some((&id("first"), "key")));
+        });
     }
 
     #[test]

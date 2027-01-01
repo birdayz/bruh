@@ -494,6 +494,48 @@ async fn a_server_key_is_bound_to_the_confirmed_address_across_restarts() {
 }
 
 #[tokio::test]
+async fn a_failed_move_never_pairs_either_server_with_the_wrong_key() {
+    let config =
+        "version: 1\nproviders:\n  den:\n    default:\n      url: https://old.example/v1\n";
+    let keys = r#"{"version": 1, "keys": {"den/default": "old"}}"#;
+    let new = "https://new.example/v1";
+    let moving = || SetupRequest {
+        address: Some(new.into()),
+        ..with_key("den", "fresh")
+    };
+    let mut fixture = Fixture::new(config, keys, NOWHERE).await;
+    fixture.setup.before_replace = Some(|paths| {
+        // Unlink only the staged config so its rename will fail.
+        for entry in std::fs::read_dir(paths.config.parent().unwrap()).unwrap() {
+            let entry = entry.unwrap();
+            if entry.file_name().to_string_lossy().starts_with(".tmp") {
+                std::fs::remove_file(entry.path()).unwrap();
+            }
+        }
+    });
+    let error = fixture.save(moving()).await.err().unwrap();
+    assert!(error.to_string().contains("old key removed"), "{error}");
+    assert_eq!(
+        std::fs::read_to_string(&fixture.setup.paths.config).unwrap(),
+        config
+    );
+    assert_eq!(fixture.stored("den"), None);
+
+    let mut fixture = Fixture::new(config, keys, NOWHERE).await;
+    fixture.setup.before_replace = Some(|paths| {
+        // Only the final credential write still needs this lock.
+        let lock = paths.credentials.with_extension("json.lock");
+        std::fs::remove_file(&lock).unwrap();
+        std::fs::create_dir(lock).unwrap();
+    });
+    let error = fixture.save(moving()).await.err().unwrap();
+    assert!(error.to_string().contains("config.yaml saved"), "{error}");
+    let saved = bruh_config::load(&fixture.setup.paths.config).unwrap();
+    assert_eq!(saved.providers["den"]["default"]["url"], new);
+    assert_eq!(fixture.stored("den"), None);
+}
+
+#[tokio::test]
 async fn an_uneditable_address_leaves_the_old_key_alone() {
     let config = "version: 1\nproviders: {den: {default: {url: 'https://old.example/v1'}}}\n";
     let keys = r#"{"version": 1, "keys": {"den/default": "old"}}"#;
@@ -588,6 +630,9 @@ async fn a_file_that_cannot_be_edited_or_used_is_said() {
     }
 
     // Valid YAML, but the host cannot build this other provider from it.
+    let keys = r#"{"version": 1, "keys": {"shop/default": "old"}}"#;
+    let fixture = Fixture::new("version: 1\n", keys, NOWHERE).await;
+    let config = fixture.dir.path().join("config.yaml");
     let broken = "version: 1\nproviders:\n  club:\n    default: {nothing: known}\n";
     std::fs::write(&config, broken).unwrap();
     fixture.hub.handle().settle().await.unwrap();
@@ -595,6 +640,8 @@ async fn a_file_that_cannot_be_edited_or_used_is_said() {
     let error = format!("{error:#}");
     assert!(error.starts_with("saved, but not in use"), "{error}");
     assert!(error.contains("club"), "{error}");
+    assert_eq!(fixture.settings("shop")["token"], "old");
+    assert!(fixture.setup.selected().is_none());
 }
 
 #[tokio::test]

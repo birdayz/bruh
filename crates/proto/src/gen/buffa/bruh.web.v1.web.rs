@@ -6866,7 +6866,8 @@ pub struct SaveProviderSetupRequest {
     /// Field 2: `key`
     #[serde(rename = "key", skip_serializing_if = "::core::option::Option::is_none")]
     pub key: ::core::option::Option<::buffa::alloc::string::String>,
-    /// For a server; absent keeps the one in use. A new address without a key
+    /// Required with a nonempty server key, even if the address is unchanged.
+    /// Otherwise absent keeps the current address. A new address without a key
     /// has none: a stored key is not sent to another server.
     ///
     /// Field 3: `address`

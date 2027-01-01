@@ -268,7 +268,8 @@ message SaveProviderSetupRequest {
   // A secret: never log a request that holds one. Absent keeps the stored
   // key, empty removes it.
   optional string key = 2;
-  // For a server; absent keeps the one in use. A new address without a key
+  // Required with a nonempty server key, even if the address is unchanged.
+  // Otherwise absent keeps the current address. A new address without a key
   // has none: a stored key is not sent to another server.
   optional string address = 3;
   // The provider's default when empty.

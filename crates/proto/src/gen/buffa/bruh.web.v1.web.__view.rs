@@ -4681,7 +4681,8 @@ pub struct SaveProviderSetupRequestView<'a> {
     ///
     /// Field 2: `key`
     pub key: ::core::option::Option<&'a str>,
-    /// For a server; absent keeps the one in use. A new address without a key
+    /// Required with a nonempty server key, even if the address is unchanged.
+    /// Otherwise absent keeps the current address. A new address without a key
     /// has none: a stored key is not sent to another server.
     ///
     /// Field 3: `address`
@@ -5049,7 +5050,8 @@ impl SaveProviderSetupRequestOwnedView {
     pub fn key(&self) -> ::core::option::Option<&'_ str> {
         self.0.reborrow().key
     }
-    /// For a server; absent keeps the one in use. A new address without a key
+    /// Required with a nonempty server key, even if the address is unchanged.
+    /// Otherwise absent keeps the current address. A new address without a key
     /// has none: a stored key is not sent to another server.
     ///
     /// Field 3: `address`

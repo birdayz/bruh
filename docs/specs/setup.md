@@ -317,7 +317,7 @@ message SetupRequirement {
 message SaveProviderSetupRequest {
   ProviderIdentity provider = 1;
   optional string key = 2;  // a secret: never log a request that holds one
-  optional string address = 3;  // for a server, with its key
+  optional string address = 3;  // required with a nonempty server key, even unchanged
   string model = 4;         // empty: the provider's default
   bool select = 5;          // make it the selection
   bool unchecked = 6;       // save although the check failed
