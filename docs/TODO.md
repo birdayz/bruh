@@ -252,6 +252,18 @@ F1–F5 of the message-delivery assessment are fixed. Remaining, from comparing 
 
 ---
 
+## Codex provider — OpenAI's route for open-source clients
+
+- [ ] Move `codex` to ChatGPT plan usage through "Sign in with ChatGPT". Today it
+      signs in with the Codex CLI's OAuth client ID and calls
+      `chatgpt.com/backend-api` ([README](../crates/codex/README.md#which-login-this-uses)).
+      OpenAI documents a route for open-source apps
+      ([overview](https://developers.openai.com/siwc/token-sharing-open-source)):
+      each user registers bruh as a client at sign-in, and requests go to
+      `https://api.openai.com/v1/responses`, not to `backend-api`
+      ([models and inference](https://developers.openai.com/siwc/token-sharing-open-source/models-and-inference)).
+      It is a preview and has no image generation.
+
 ## Code review (RFC 0021) — follow-ups
 
 - [ ] **GitHub App for CI.** Reviews in CI should post as a bot identity, not the user.

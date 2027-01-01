@@ -12,11 +12,12 @@
 # BRUH_BUILD_COMMIT is compiled in (`bruh --version` shows it); default: the
 # source's git HEAD. Needs Docker.
 #
-# For CI's cache only; release.yml sets neither, so a release builds from nothing:
+# For CI's cache only; release.yml sets none of them, so a release builds from nothing:
 # BRUH_BUILD_TARGET_DIR keeps cargo's target directory there instead of in a
-# temporary one, and BRUH_BUILD_CARGO_REGISTRY is mounted as the image's cargo
-# registry (downloaded crates). CI's static job builds only this cached way; the
-# uncached path is what a release takes.
+# temporary one, and BRUH_BUILD_CARGO_REGISTRY and BRUH_BUILD_CARGO_GIT are mounted
+# as the image's cargo registry (downloaded crates) and git directory (the git
+# dependencies, some 600 MB with openai/codex). CI's static job builds only this
+# cached way; the uncached path is what a release takes.
 set -eu
 
 src=$(cd "$1" && pwd)
@@ -39,6 +40,12 @@ if [ -n "${BRUH_BUILD_CARGO_REGISTRY:-}" ]; then
 	registry=$(cd "$BRUH_BUILD_CARGO_REGISTRY" && pwd)
 	set -- -v "$registry:/usr/local/cargo/registry"
 fi
+git=
+if [ -n "${BRUH_BUILD_CARGO_GIT:-}" ]; then
+	mkdir -p "$BRUH_BUILD_CARGO_GIT"
+	git=$(cd "$BRUH_BUILD_CARGO_GIT" && pwd)
+	set -- "$@" -v "$git:/usr/local/cargo/git"
+fi
 
 docker run --rm \
 	-v "$src:/src:ro" \
@@ -56,6 +63,7 @@ docker run --rm \
 		strip -o /out/bruh /target/release/bruh
 		chown -R $(id -u):$(id -g) /out/bruh /target
 		[ -z '$registry' ] || chown -R $(id -u):$(id -g) /usr/local/cargo/registry
+		[ -z '$git' ] || chown -R $(id -u):$(id -g) /usr/local/cargo/git
 	"
 
 case "$(file -b "$out/bruh")" in
