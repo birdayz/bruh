@@ -1,6 +1,6 @@
 # Terminal panels
 
-The descriptions below cover the default inline terminal. With `--fullscreen`,
+The descriptions below cover `--inline`. In full screen (the default),
 [the supported panels](../../crates/tui-fullscreen-tachyonfx/README.md) open
 as overlays above the transcript. F1 and `:help` show key bindings followed by
 the command catalog generated from full-screen completion. The session panel

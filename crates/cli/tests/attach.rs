@@ -56,7 +56,8 @@ fn fullscreen_can_interrupt_an_unresponsive_host_during_startup() {
 fn interactive_terminal_automatically_attaches_to_a_running_daemon() {
     let daemon = Daemon::start(r#"{"steps":[{"text":"Automatic attachment works."}]}"#);
     let mut pty = daemon.auto_terminal(&[]);
-    pty.until_within(Duration::from_secs(60), |vt| vt.prompt().is_some());
+    until_shown(&mut pty, "Message bruh");
+    assert!(pty.vt.styled_document().2.is_some());
     pty.type_text("hello");
     pty.send(key::ENTER);
     until_shown(&mut pty, "Automatic attachment works.");
@@ -69,7 +70,7 @@ fn interactive_terminal_automatically_attaches_to_a_running_daemon() {
 #[test]
 fn fullscreen_and_inline_share_a_daemon_conversation() {
     let daemon = Daemon::start_with(harness::daemon::Setup {
-        config: Some("tui:\n  renderer: fullscreen\n"),
+        config: Some("tui:\n  renderer: inline\n"),
         ..harness::daemon::Setup::new(
             r#"{"steps":[
                 {"text":"First answer from the daemon."},
@@ -77,7 +78,7 @@ fn fullscreen_and_inline_share_a_daemon_conversation() {
             ]}"#,
         )
     });
-    let mut full = daemon.terminal(&[]);
+    let mut full = daemon.terminal(&["--fullscreen"]);
     until_shown(&mut full, "Message bruh");
     assert!(full.vt.styled_document().2.is_some());
     full.type_text("first question");
@@ -85,9 +86,9 @@ fn fullscreen_and_inline_share_a_daemon_conversation() {
     until_shown(&mut full, "First answer from the daemon.");
     let journal = journal_with_input(&daemon, "first question");
 
-    // Override the config without disabling automatic attachment. The second
+    // Use the configured renderer with automatic attachment. The second
     // terminal sees history; the first watches the second's turn live.
-    let mut inline = daemon.auto_terminal(&["--inline", "--resume", journal.to_str().unwrap()]);
+    let mut inline = daemon.auto_terminal(&["--resume", journal.to_str().unwrap()]);
     until_shown(&mut inline, "First answer from the daemon.");
     assert!(inline.vt.styled_document().2.is_none());
     inline.type_text("second question");
@@ -210,7 +211,7 @@ fn two_terminals_watch_the_same_turn_and_attaching_mid_tool_keeps_it_live() {
     first.send(key::ENTER);
     until_shown(&mut first, "tool-started");
     let journal = daemon.journals()[0].display().to_string();
-    let mut second = daemon.terminal(&["--resume", &journal]);
+    let mut second = daemon.terminal(&["--inline", "--resume", &journal]);
     // The running call's spinner never lets the terminal settle; wait for a
     // whole frame (outside a synchronized update) that shows the call running.
     second.until_volatile_within(Duration::from_secs(20), |vt| {
@@ -480,7 +481,8 @@ fn stopping_after_a_picker_switch_targets_the_lower_numbered_selected_turn() {
         // The old high-numbered turn must still be alive, not the accidental
         // target of a stale monotonic frontend turn id.
         let journal = journal_with_input(&daemon, "hold high turn four");
-        let mut watching_high = daemon.terminal(&["--resume", journal.to_str().unwrap()]);
+        let mut watching_high =
+            daemon.terminal(&["--inline", "--resume", journal.to_str().unwrap()]);
         watching_high.until_volatile_within(Duration::from_secs(20), |vt| {
             vt.status().contains("stop-alpha") && vt.status().contains("TOOLCLL")
         });
@@ -651,7 +653,7 @@ async fn losing_the_connection_shows_it_quits_at_once_and_keeps_daemon_work_aliv
     ]}"#,
     );
     let relay = Relay::start(&daemon);
-    let mut pty = daemon.terminal(&["--socket", relay.path.to_str().unwrap()]);
+    let mut pty = daemon.terminal(&["--inline", "--socket", relay.path.to_str().unwrap()]);
     pty.until_within(Duration::from_secs(20), |vt| vt.prompt().is_some());
     pty.type_text("hold this turn through a connection loss");
     pty.send(key::ENTER);
@@ -985,7 +987,7 @@ fn ctrl_m_shows_the_daemons_mcp_servers_attached() {
         ),
         ..harness::daemon::Setup::new(r#"{"steps":[]}"#)
     });
-    let mut pty = daemon.terminal(&[]);
+    let mut pty = daemon.terminal(&["--inline"]);
     // Without the kitty protocol, Ctrl-M is Enter.
     pty.vt.kitty = true;
     pty.until_within(Duration::from_secs(20), |vt| vt.prompt().is_some());

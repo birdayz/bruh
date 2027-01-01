@@ -1065,6 +1065,7 @@ fn clipboard_survives_edit_queue_stream_history_and_session_replay() {
         let mut command = std::process::Command::new(env!("CARGO_BIN_EXE_bruh"));
         command
             .args([
+                "--inline",
                 "--provider",
                 "mock/default",
                 "--no-browser",
@@ -6244,6 +6245,7 @@ fn status_and_title_session_name_follow_resume_rename_and_unset() {
     let mut command = std::process::Command::new(env!("CARGO_BIN_EXE_bruh"));
     command
         .args([
+            "--inline",
             "--provider",
             "mock/default",
             "--no-browser",

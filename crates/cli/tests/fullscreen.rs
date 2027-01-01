@@ -1,4 +1,4 @@
-//! The full-screen renderer (`bruh --fullscreen`), end to end on a pty.
+//! The default full-screen renderer, end to end on a pty.
 
 #![cfg(unix)]
 

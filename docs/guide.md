@@ -110,10 +110,10 @@ cargo build --release
 
 ### Full-screen terminal
 
-Run `bruh --fullscreen` for a scrollable transcript in the alternate screen.
-Inline is the default. To use full screen every time, set `tui.renderer` to
-`fullscreen` in `~/.bruh/config.yaml`. Run `bruh --inline` to switch back for
-one session. Both flags work with `--attach` and `--resume`; neither changes
+`bruh` opens a scrollable full-screen transcript by default, with or without a
+running daemon. Run `bruh --inline` for native terminal scrollback, or set
+`tui.renderer: inline` in `~/.bruh/config.yaml` to keep it. `bruh --fullscreen`
+overrides that setting. Both flags work with `--attach` and `--resume`; neither changes
 one-shot or plain output. With `TERM=dumb` bruh always stays inline.
 
 Press **Ctrl-G** or type `:panel` to show the session's live progress beside
@@ -370,7 +370,7 @@ window_padding_width 0
 
 Foot 1.27 cannot bottom-align its grid.
 
-### Terminal resizing
+### Inline terminal resizing
 
 After a width change settles, the TUI rewraps the displayed conversation, including
 Markdown lists and tables. A height-only change, such as a phone's on-screen
@@ -386,7 +386,7 @@ even while a response is streaming.
 
 ```yaml
 tui:
-  renderer: inline              # inline (default) | fullscreen
+  renderer: inline              # default: fullscreen
   scrollback-items: 30          # 0 rewrites everything
   resize-scrollback: preserve   # default: rebuild; keeps earlier terminal history
   theme: auto                   # full screen only: auto | dark | light

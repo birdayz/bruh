@@ -84,7 +84,7 @@ palette:  # Null colors use the frontend's defaults.
     pool: null  # Use the default pool of agent colors.
 
 tui:  # Terminal display policy, read when the terminal starts.
-  renderer: inline  # Use native scrollback, or fullscreen for an alternate screen.
+  renderer: fullscreen  # Use inline for native terminal scrollback.
   resize-scrollback: rebuild  # Reflow native scrollback on terminal resize.
   scrollback-items: 30  # Max entries rebuilt or restored; 0 writes them all.
   theme: auto  # Fullscreen background: auto (detect), dark, or light.

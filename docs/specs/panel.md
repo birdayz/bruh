@@ -122,7 +122,7 @@ opening it closes the pane.
 
 ## Terminal
 
-**Full screen** (`bruh --fullscreen`, opt-in; inline stays the default).
+**Full screen** (the default, or `bruh --fullscreen`).
 Ctrl-G or `:panel` toggles the session panel. Closed by default, it takes no
 space when hidden. Wide terminals show a right-hand column beside the
 conversation. On a narrow terminal it becomes a dismissible overlay instead

@@ -83,6 +83,11 @@ def main():
             "version: 1\nmcp:\n  docs:\n    stdio:\n      command: /nonexistent/offline-fixture\n"
             "  weather:\n    enabled: false\n    http:\n      url: https://example.com/mcp\n"
             "  workspace:\n    enabled: false\n    stdio:\n      command: offline-fixture\n")
+    # The resize checks inspect every resumed entry in native scrollback.
+    config = root / "home" / ".bruh" / "config.yaml"
+    config.parent.mkdir(exist_ok=True)
+    with config.open("a") as out:
+        out.write("tui:\n  renderer: inline\n  scrollback-items: 0\n")
     if streaming:
         answer = "| Heading | Value |\n| --- | --- |\n" + "".join(
             f"| record-{i:02} | detail {i:02} |\n" for i in range(70)) + "\n\nStream finished."

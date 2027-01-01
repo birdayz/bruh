@@ -1,8 +1,8 @@
 # bruh-tui-fullscreen-tachyonfx
 
-`bruh --fullscreen` opts into a scrollable alternate screen. Inline remains
-the default. If you set `tui.renderer: fullscreen` in the [config](../../docs/specs/config.md#terminal-renderer),
-`bruh --inline` switches back for one run. `TERM=dumb` always stays inline.
+`bruh` uses a scrollable alternate screen by default. Run `bruh --inline` for
+native scrollback or set `tui.renderer: inline` in the [config](../../docs/specs/config.md#terminal-renderer).
+`bruh --fullscreen` switches back for one run. `TERM=dumb` always stays inline.
 Ratatui draws the viewport; tachyonfx adds short effects.
 
 Markdown links in assistant messages use native terminal hyperlinks (OSC 8).

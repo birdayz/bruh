@@ -856,8 +856,8 @@ fn is_default<T: Default + PartialEq>(value: &T) -> bool {
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum TuiRenderer {
-    #[default]
     Inline,
+    #[default]
     Fullscreen,
 }
 
@@ -3784,11 +3784,11 @@ mod tests {
     }
 
     #[test]
-    fn tui_renderer_defaults_to_inline_and_round_trips() {
+    fn tui_renderer_defaults_to_fullscreen_and_round_trips() {
         let default: Config = serde_yaml::from_str("version: 1\n").unwrap();
-        assert_eq!(default.tui.renderer, TuiRenderer::Inline);
-        let set: Config = serde_yaml::from_str("tui: {renderer: fullscreen}").unwrap();
-        assert_eq!(set.tui.renderer, TuiRenderer::Fullscreen);
+        assert_eq!(default.tui.renderer, TuiRenderer::Fullscreen);
+        let set: Config = serde_yaml::from_str("tui: {renderer: inline}").unwrap();
+        assert_eq!(set.tui.renderer, TuiRenderer::Inline);
         let saved = serde_yaml::to_string(&set).unwrap();
         assert_eq!(serde_yaml::from_str::<Config>(&saved).unwrap(), set);
         assert!(serde_yaml::from_str::<Config>("tui: {renderer: other}").is_err());

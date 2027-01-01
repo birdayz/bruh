@@ -82,6 +82,7 @@ async fn real_terminal_fork_has_independent_messaging_and_native_grant_until_fro
     let mut command = std::process::Command::new(env!("CARGO_BIN_EXE_bruh"));
     command
         .args([
+            "--inline",
             "--provider",
             "mock/default",
             "--no-context-files",

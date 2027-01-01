@@ -1,4 +1,4 @@
-//! The opt-in full-screen terminal renderer: `bruh --fullscreen`.
+//! The default full-screen terminal renderer.
 //!
 //! A client of `BruhService` exactly as the inline terminal is (RFC 0037):
 //! it is handed the same [`link::Start`] and [`link::Root`] by whoever
