@@ -372,6 +372,60 @@ async fn requirements_need_confirmation_then_retry_and_continue_automatically() 
 }
 
 #[tokio::test]
+async fn installation_needs_a_drawn_disclosure_even_after_a_resize() {
+    let mut host = host(Vec::new());
+    Arc::get_mut(&mut host)
+        .unwrap()
+        .offer
+        .providers
+        .last_mut()
+        .unwrap()
+        .requirements = true;
+    let mut setup = open(&host, Some("plugin")).await;
+    assert_eq!(advance(&mut setup).await, Step::Stay);
+    let View::Requirements(lines) = &mut setup.view else {
+        panic!("expected checklist")
+    };
+    lines[0].action = "Enter downloads the SDK bridge dependencies from npm".into();
+    for i in 1..=4 {
+        lines.insert(
+            0,
+            pb::SetupRequirement {
+                met: true,
+                text: format!("Passed {i}"),
+                ..Default::default()
+            },
+        );
+    }
+    press(&mut setup, KeyCode::Enter);
+    let roomy = drawn(&mut setup, 80, 24);
+    assert!(
+        roomy.contains("Passed 4") && roomy.contains("from npm"),
+        "{roomy}"
+    );
+    assert!(setup.asks());
+    setup.event(Event::Resize(20, 10));
+    press(&mut setup, KeyCode::Enter);
+    let tiny = drawn(&mut setup, 20, 10);
+    assert!(
+        tiny.contains("Enlarge terminal") && !tiny.contains("Enter install"),
+        "{tiny}"
+    );
+    press(&mut setup, KeyCode::Enter);
+    assert_eq!(*host.preparations.lock().unwrap(), [false]);
+    let short = drawn(&mut setup, 80, 12);
+    assert!(
+        short.contains("✗ Local tool")
+            && short.contains("from npm")
+            && short.contains("Enter install"),
+        "{short}"
+    );
+    assert!(setup.asks());
+    press(&mut setup, KeyCode::Enter);
+    assert_eq!(*host.preparations.lock().unwrap(), [false, true]);
+}
+
+#[tokio::test]
 async fn a_selection_cannot_land_in_a_different_session() {
     let host = host(vec![saved("m")]);
     let inbox = Arc::new(fake::Queue::new());

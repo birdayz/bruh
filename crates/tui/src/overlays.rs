@@ -61,6 +61,8 @@ pub trait Overlay: Send {
     fn name(&self) -> &'static str;
     fn draw(&mut self, frame: &mut Frame);
     fn key(&mut self, key: KeyEvent) -> Step;
+    /// A resize can invalidate a prompt before the next frame is drawn.
+    fn resized(&mut self) {}
     /// Pasted text, for a panel with a field to put it in.
     fn paste(&mut self, _text: &str) {}
     /// True once each time it puts something new to the human: what was typed

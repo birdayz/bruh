@@ -23,6 +23,9 @@ impl App {
         // A split can briefly collapse during a resize. Don't reflow the
         // transcript or move its anchor until the minimum layout fits.
         if area.width < 12 || area.height < 6 {
+            if let Some(host) = &mut self.overlay {
+                host.panel.resized();
+            }
             self.map = Default::default();
             self.anims.clear();
             self.dirty = false;

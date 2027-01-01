@@ -2088,6 +2088,7 @@ impl App {
                     return Action::None;
                 }
                 Event::Resize(columns, _) => {
+                    host.panel.resized();
                     self.resize(columns);
                     return Action::None;
                 }

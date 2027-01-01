@@ -62,6 +62,8 @@ pub struct Setup {
     /// Why the last call came to nothing.
     problem: Option<String>,
     asks: bool,
+    /// The current frame disclosed the missing item and the full download action.
+    install_shown: bool,
     done: Option<Done>,
     /// The conversation the result is selected in, as it was when this opened.
     conversation: Option<(Arc<dyn link::Queue>, u64)>,
@@ -128,6 +130,7 @@ impl Setup {
             view: View::List,
             problem: None,
             asks: false,
+            install_shown: false,
             done: None,
             conversation: None,
         }
@@ -150,6 +153,10 @@ impl Setup {
     pub(crate) fn event(&mut self, event: Event) -> Step {
         match event {
             Event::Key(key) if key.kind == KeyEventKind::Press => self.key(key),
+            Event::Resize(..) => {
+                self.resized();
+                Step::Stay
+            }
             Event::Paste(text) => {
                 self.paste(&text);
                 Step::Stay
@@ -238,6 +245,7 @@ impl Setup {
             ..Default::default()
         });
         self.problem = None;
+        self.install_shown = false;
         self.work = Some(Work::Prepare {
             stream,
             progress: "Checking requirements…".into(),
@@ -724,20 +732,55 @@ impl Overlay for Setup {
             View::Requirements(requirements) => {
                 let mut lines = Vec::new();
                 for item in requirements {
-                    let mark = if item.met { "✓" } else { "✗" };
-                    lines.push(Line::raw(format!("{mark} {}", item.text)));
-                    if !item.met {
-                        if !item.error.is_empty() {
-                            lines.push(Line::styled(
-                                item.error.clone(),
-                                Style::default().fg(view::ERROR),
-                            ));
-                        }
-                        lines.push(Line::styled(item.action.clone(), panel::title()));
-                        break;
+                    if item.met {
+                        lines.extend(view::wrap_line(
+                            Line::raw(format!("✓ {}", item.text)),
+                            width,
+                        ));
+                        continue;
                     }
+                    let missing = view::wrap_line(Line::raw(format!("✗ {}", item.text)), width);
+                    let action: Vec<_> = item
+                        .action
+                        .lines()
+                        .flat_map(|line| {
+                            view::wrap_line(Line::styled(line.to_string(), panel::title()), width)
+                        })
+                        .collect();
+                    let needed = missing.len() + action.len();
+                    if item.installable && !busy {
+                        if needed > top.height as usize
+                            || top.width == 0
+                            || item.action.trim().is_empty()
+                            || action.iter().any(|line| line.width() > width)
+                        {
+                            self.install_shown = false;
+                            frame.render_widget(ratatui::widgets::Clear, frame.area());
+                            frame.render_widget(
+                                Paragraph::new(
+                                    "Enlarge terminal to confirm installation · Esc back",
+                                )
+                                .wrap(Wrap { trim: false }),
+                                frame.area(),
+                            );
+                            return;
+                        }
+                        self.asks |= !self.install_shown;
+                        self.install_shown = true;
+                    }
+                    lines.extend(missing);
+                    if !item.error.is_empty() {
+                        let error =
+                            Line::styled(item.error.clone(), Style::default().fg(view::ERROR));
+                        let room = (top.height as usize).saturating_sub(needed);
+                        lines.extend(view::wrap_line(error, width).into_iter().take(room));
+                    }
+                    lines.extend(action);
+                    break;
                 }
-                frame.render_widget(Paragraph::new(lines).wrap(Wrap { trim: false }), top);
+                // The first missing item and its action come before passed checks.
+                let end = lines.len();
+                scrolled(frame, top, lines, end);
             }
             View::Connect(form) => {
                 let lines = self.connect(form);
@@ -807,7 +850,9 @@ impl Overlay for Setup {
                             .iter()
                             .find(|line| !line.met)
                             .is_some_and(|line| line.installable);
-                        self.prepare(install);
+                        if !install || self.install_shown {
+                            self.prepare(install);
+                        }
                     }
                     _ => {}
                 }
@@ -833,6 +878,10 @@ impl Overlay for Setup {
             }
             _ => {}
         }
+    }
+
+    fn resized(&mut self) {
+        self.install_shown = false;
     }
 
     fn asks(&mut self) -> bool {
