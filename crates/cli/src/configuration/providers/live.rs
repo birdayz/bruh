@@ -59,6 +59,8 @@ pub(crate) struct LiveProviders {
     /// The keys setup stored: read when the process starts, replaced when it
     /// stores one itself.
     keys: Arc<RwLock<(StoredKeys, Arc<Config>)>>,
+    /// A single key update cannot fill in an unreadable startup snapshot.
+    keys_loaded: bool,
     /// Asks the reconciler for a pass, answered once it is done.
     passes: mpsc::UnboundedSender<Pass>,
     asked: Arc<Mutex<Option<mpsc::UnboundedReceiver<Pass>>>>,
@@ -72,10 +74,12 @@ impl LiveProviders {
         process: Arc<ProcessPlugins>,
         config: &Config,
         extras: Vec<Arc<dyn Provider>>,
-        keys: StoredKeys,
+        keys: Option<StoredKeys>,
     ) -> Result<Self> {
         let kinds = &process.providers;
         let source = Arc::new(config.clone());
+        let keys_loaded = keys.is_some();
+        let keys = keys.unwrap_or_default();
         let config = &kinds.with_stored_keys(config, &keys);
         let mut registry = kinds.instances(config)?;
         for extra in &extras {
@@ -92,6 +96,7 @@ impl LiveProviders {
             login,
             applied: AppliedConfig::from(Arc::new(config.clone())),
             keys: Arc::new(RwLock::new((keys, source))),
+            keys_loaded,
             passes,
             asked: Arc::new(Mutex::new(Some(asked))),
             #[cfg(test)]
@@ -115,6 +120,11 @@ impl LiveProviders {
 
     pub(super) fn kinds(&self) -> &ProviderKinds {
         &self.process.providers
+    }
+
+    pub(super) fn no_stored_keys(&self) -> bool {
+        let guard = self.keys.read().unwrap_or_else(|e| e.into_inner());
+        self.keys_loaded && guard.0.iter().next().is_none()
     }
 
     /// Setup checks the address in the file, never another address’s key.

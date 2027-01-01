@@ -92,7 +92,9 @@ long press, a second finger or a zoomed page, and to the browser's sheet.
 
 The home page, at `/`, is the host at a glance, with no conversation open and
 none created. **Providers** lists every configured instance (`ListProviders`)
-and its default model, ready instances first. For each ready instance, show
+and its default model, ready instances first. Only the host’s explicit
+`ListProvidersResponse.first_run` permits [automatic setup](setup.md#when-it-opens);
+an unavailable provider is not evidence that setup is needed. For each ready instance, show
 what its subscription has left: one line per active quota meter with the
 remaining fraction, scope labels and reset time. Label stale values. Opening Home
 reads quota once per instance; **Refresh usage** reads again with `refresh`.

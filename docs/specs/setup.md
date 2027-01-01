@@ -12,29 +12,40 @@ exists today. [Later](#later) is not part of the first version.
 
 ## When it opens
 
-Setup opens when a conversation cannot start because its provider is not ready,
-and when asked for. Nothing else opens it.
+Setup opens automatically only for a first start with nothing set up. Otherwise
+it opens only when the person asks for it. A provider becoming unavailable is
+not a first start, and bruh never silently switches to a different account.
+
+The host decides in `ListProvidersResponse.first_run`. It must have no chosen
+startup provider, saved selection, configured provider instance (even an empty
+settings object), stored key or usable provider. A disabled kind with no
+instances is not an account. A configured instance or stored key counts even
+when unavailable. A ready account, including one using an environment key,
+counts even if it is not the default. A server kind that works without a key
+counts only with an explicit address or key: the stock fallback address and a
+server discovered there are not choices. Use the existing list's readiness;
+never probe, list models or start an installer for this decision. An absent
+flag, failed list or unavailable credential store cannot authorize setup.
 
 `CreateConversation` refuses an instance that is not ready with
 `FAILED_PRECONDITION` and a typed `ProviderNotReady` detail: the instance, why,
 and whether anyone chose it (`--provider`, the saved `selection`, the journal
-being resumed) or it is only the built-in default. The frontend opens setup
-instead of failing, on that instance if it was chosen, otherwise on the list.
-After a save it sends the same `CreateConversation` once more. A start with a
-ready provider makes no extra call and asks nothing. When resuming into a new
-journal, the host checks the saved provider before it makes the copy, so
-cancelling leaves no destination and a retry can use the same path. A new copy
-needs an unused journal and settings path: it cannot take over an existing
-settings file or share the source's.
+being resumed) or it is only the built-in default. Only an unchosen refusal
+and a true `first_run` can open the provider list. Otherwise show the error
+and how to start setup deliberately. After a first-run save retry the same
+creation once. A ready start makes no extra call. A resumed conversation never
+opens setup automatically. When resuming into a new journal, the host checks
+the saved provider before making the copy, so failure leaves no destination.
+A new copy needs an unused journal and settings path: it cannot take over an
+existing settings file or share the source's.
 
 An instance that supports interactive sign-in and was chosen still opens its
 conversation before it is ready, as today
 ([daemon](daemon.md#provider-sign-in)). One that is only the built-in default
 does not.
 
-The browser's home page shows setup in place of its projects while the host's
-default instance (`ListProvidersResponse.default_provider`) is not ready and no
-conversation exists.
+The browser's home page can show automatic setup only when `first_run` is true
+and no conversation exists.
 
 To open it later: `:setup` in either terminal, or **Set up** in the home page's
 Providers section. Leaving it (Esc) saves nothing; at first run the terminal then
@@ -236,8 +247,7 @@ replacement, a failure is reported as a host error, including when a directory
 sync failed and durability is uncertain. After a partial move check the files
 and restart to use what is on disk before retrying.
 
-The selection is not changed when setup opened because a chosen instance was not
-ready: that instance gets its key and the conversation that asked for it opens.
+Saving with `select: false` updates that instance without changing the selection.
 
 The save answers once the host's registry has the instance, or with an error that
 says it is saved and why this host cannot use it. The host's default for
@@ -358,7 +368,9 @@ message ProviderNotReady {
   string reason = 2;
   bool chosen = 3;
 }
-// ListProvidersResponse gains: ProviderIdentity default_provider = 2;
+// ListProvidersResponse gains:
+//   ProviderIdentity default_provider = 2;
+//   bool first_run = 3;  // only true authorizes automatic setup
 ```
 
 A key or an address is at most 8 KiB, trimmed, and holds no control characters; an

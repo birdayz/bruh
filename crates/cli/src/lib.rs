@@ -668,17 +668,21 @@ mod auto_attach_tests {
 
 /// The keys setup stored. A file that cannot be read is reported and not used:
 /// the instances that need it are not ready, and say so.
-fn stored_keys(config: &bruh_config::Config, notice: impl Fn(String)) -> bruh_config::StoredKeys {
-    bruh_config::load_startup_keys(&bruh_config::default_path(), config).unwrap_or_else(|error| {
-        notice(format!("stored provider keys are not used: {error:#}"));
-        Default::default()
-    })
+fn stored_keys(
+    config: &bruh_config::Config,
+    notice: impl Fn(String),
+) -> Option<bruh_config::StoredKeys> {
+    bruh_config::load_startup_keys(&bruh_config::default_path(), config)
+        .inspect_err(|error| notice(format!("stored provider keys are not used: {error:#}")))
+        .ok()
 }
 
 /// `config` with the keys setup stored, for what does not follow changes.
 fn with_stored_keys(process: &ProcessPlugins, config: &bruh_config::Config) -> bruh_config::Config {
     let keys = stored_keys(config, |message| eprintln!("{message}"));
-    process.providers.with_stored_keys(config, &keys)
+    process
+        .providers
+        .with_stored_keys(config, &keys.unwrap_or_default())
 }
 
 /// A run that cannot ask needs a ready provider; say how to choose one.

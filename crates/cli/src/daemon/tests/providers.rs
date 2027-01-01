@@ -852,6 +852,115 @@ async fn a_superseded_provider_build_is_not_published() {
     hub.close().await;
 }
 
+#[tokio::test]
+async fn only_a_fresh_host_without_an_account_offers_automatic_setup() {
+    use bruh_web::Factory as _;
+    const CHILD: &str = "BRUH_FIRST_RUN_FIXTURE";
+    if let Ok(expected) = std::env::var(CHILD) {
+        let config = bruh_config::load(&bruh_config::default_path()).unwrap();
+        let process = Arc::new(crate::Extensions::default().initialize().unwrap());
+        let live = crate::live_providers(&process, &config, |_| {}).unwrap();
+        let hub = ConfigHub::start(bruh_config::MemoryLoader::new(config))
+            .await
+            .unwrap();
+        let registry = live.registry();
+        let mut opts = web_browser_opts(crate::Command::Web);
+        opts.provider = ProviderId::default_instance("anthropic");
+        let default = registry.get(&opts.provider).unwrap();
+        let mut factory = CliFactory::for_switches(default, registry, hub.handle(), opts);
+        let directory = tempfile::tempdir().unwrap();
+        let paths = crate::configuration::providers::Paths {
+            config: directory.path().join("config.yaml"),
+            credentials: directory.path().join("credentials.json"),
+        };
+        let _following = live.clone().follow(hub.handle(), |_| {});
+        factory.setup = Some(Arc::new(Setup::new(live, hub.handle(), paths.clone())));
+        let mut providers = factory.providers();
+        assert_eq!(factory.first_run(&providers), expected == "fresh");
+        let server = ProviderId::default_instance("openai-compat");
+        if matches!(expected.as_str(), "server key" | "server address") {
+            // A server plugin might have an unmet prerequisite.
+            let choice = providers.iter_mut().find(|p| p.id == server).unwrap();
+            choice.available = false;
+            assert!(!factory.first_run(&providers));
+        }
+        if expected == "unknown" {
+            // Access restored: removing one key cannot prove there were no others.
+            std::fs::write(
+                &paths.credentials,
+                r#"{"version":1,"keys":{"gone/default":"stored","openai-compat/default":"old"}}"#,
+            )
+            .unwrap();
+            let saved = factory
+                .setup()
+                .unwrap()
+                .save(bruh_web::SetupRequest {
+                    provider: server,
+                    key: Some(String::new().into()),
+                    address: None,
+                    model: None,
+                    select: false,
+                    unchecked: true,
+                })
+                .await
+                .unwrap();
+            assert!(matches!(saved, bruh_web::SetupResult::Saved(_)));
+            assert!(!factory.first_run(&factory.providers()));
+        }
+        factory.opts.provider_explicit = true;
+        assert!(!factory.first_run(&providers));
+        return;
+    }
+
+    // Real stock readiness, without the developer's credentials or tools.
+    for (yaml, keys, variable, expected) in [
+        ("", "", "", "fresh"),
+        ("providers: {deepseek: {default: {}}}", "", "", "configured"),
+        (
+            "selection: {provider: {type: anthropic, name: default}, model: m}",
+            "",
+            "",
+            "chosen",
+        ),
+        (
+            "",
+            r#"{"version":1,"keys":{"gone/default":"stored"}}"#,
+            "",
+            "stored",
+        ),
+        ("", "broken", "", "unknown"),
+        ("", "", "DEEPSEEK_API_KEY", "other ready"),
+        ("", "", "OPENAI_API_KEY", "server key"),
+        ("", "", "OPENAI_BASE_URL", "server address"),
+    ] {
+        let home = tempfile::tempdir().unwrap();
+        let dir = home.path().join(".bruh");
+        std::fs::create_dir(&dir).unwrap();
+        if !yaml.is_empty() {
+            std::fs::write(dir.join("config.yaml"), format!("version: 1\n{yaml}\n")).unwrap();
+        }
+        if !keys.is_empty() {
+            std::fs::write(dir.join("credentials.json"), keys).unwrap();
+        }
+        let mut child = std::process::Command::new(std::env::current_exe().unwrap());
+        child
+            .args(["--exact", std::thread::current().name().unwrap()])
+            .env_clear()
+            .env(CHILD, expected)
+            .env("HOME", home.path())
+            .env("PATH", home.path());
+        if !variable.is_empty() {
+            child.env(variable, "https://example.invalid/v1");
+        }
+        let output = child.output().unwrap();
+        let log = String::from_utf8_lossy(&output.stdout);
+        assert!(
+            output.status.success() && log.contains("1 passed"),
+            "{expected}: {log}"
+        );
+    }
+}
+
 /// What first-run setup relies on (docs/specs/setup.md): a typed refusal, and a
 /// saved provider that new conversations run on without a restart.
 #[tokio::test]

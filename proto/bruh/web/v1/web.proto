@@ -186,6 +186,8 @@ message ListProvidersResponse {
   repeated Provider providers = 1;
   // What a conversation that names no provider runs on.
   ProviderIdentity default_provider = 2;
+  // Host permits automatic setup for a fresh, unchosen start. False if absent.
+  bool first_run = 3;
 }
 
 // A configured instance, identified by both its provider type and instance name.

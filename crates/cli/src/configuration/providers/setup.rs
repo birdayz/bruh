@@ -78,6 +78,37 @@ impl Setup {
         }
     }
 
+    /// An implicit server reports ready even with nothing listening. Only a
+    /// chosen endpoint or credential makes it evidence of prior setup; never
+    /// probe it (or list models) just to decide whether to offer setup.
+    pub(crate) fn first_run(&self, providers: &[bruh_web::ProviderChoice]) -> bool {
+        let config = self.config.current();
+        let configured = |config: &Config| {
+            config
+                .providers
+                .values()
+                .any(|instances| !instances.is_empty())
+        };
+        !providers.is_empty()
+            && self.selected().is_none()
+            && config.value.selection.is_none()
+            && !configured(&config.value)
+            && !configured(&self.live.applied().current())
+            && self.live.no_stored_keys()
+            && !providers.iter().any(|provider| {
+                let Some(kind) = self.live.kinds().kind(&provider.id.kind) else {
+                    return provider.available;
+                };
+                let setup = kind.setup();
+                setup.server.map_or(provider.available, |server| {
+                    variable_set(server.variable).is_some()
+                        || setup
+                            .key
+                            .is_some_and(|key| variable_set(key.variable).is_some())
+                })
+            })
+    }
+
     pub(crate) fn selected(&self) -> Option<Selection> {
         self.selected.lock().unwrap().clone()
     }
