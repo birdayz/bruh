@@ -37,6 +37,7 @@ fn fullscreen_can_interrupt_an_unresponsive_host_during_startup() {
     let mut cmd = std::process::Command::new(env!("CARGO_BIN_EXE_bruh"));
     cmd.args(["--fullscreen", "--attach", "--socket"])
         .arg(socket)
+        .env("TERM", "xterm-256color")
         .env("HOME", home.path())
         .current_dir(home.path());
     let mut pty = Pty::spawn(cmd, 100, 25).unwrap();
@@ -63,6 +64,71 @@ fn interactive_terminal_automatically_attaches_to_a_running_daemon() {
     pty.send(key::CTRL_D);
     pty.wait_for_exit(Duration::from_secs(20));
     assert_eq!(daemon.journals().len(), 1);
+}
+
+#[test]
+fn fullscreen_and_inline_share_a_daemon_conversation() {
+    let daemon = Daemon::start_with(harness::daemon::Setup {
+        config: Some("tui:\n  renderer: fullscreen\n"),
+        ..harness::daemon::Setup::new(
+            r#"{"steps":[
+                {"text":"First answer from the daemon."},
+                {"text":"Both terminals see this."}
+            ]}"#,
+        )
+    });
+    let mut full = daemon.terminal(&[]);
+    until_shown(&mut full, "Message bruh");
+    assert!(full.vt.styled_document().2.is_some());
+    full.type_text("first question");
+    full.send(key::ENTER);
+    until_shown(&mut full, "First answer from the daemon.");
+    let journal = journal_with_input(&daemon, "first question");
+
+    // Override the config without disabling automatic attachment. The second
+    // terminal sees history; the first watches the second's turn live.
+    let mut inline = daemon.auto_terminal(&["--inline", "--resume", journal.to_str().unwrap()]);
+    until_shown(&mut inline, "First answer from the daemon.");
+    assert!(inline.vt.styled_document().2.is_none());
+    inline.type_text("second question");
+    inline.send(key::ENTER);
+    for pty in [&mut inline, &mut full] {
+        until_shown(pty, "Both terminals see this.");
+        assert!(shows(pty, "second question"), "{}", pty.vt.screen());
+        pty.send(key::CTRL_D);
+        assert!(pty.wait_for_exit(Duration::from_secs(20)).success());
+        assert!(pty.vt.styled_document().2.is_none());
+    }
+    assert_eq!(daemon.journals().len(), 1);
+    assert_eq!(user_inputs(&journal), ["first question", "second question"]);
+}
+
+#[test]
+fn fullscreen_auto_attach_recovers_the_draft_and_history_after_a_daemon_restart() {
+    let mut daemon = Daemon::start(r#"{"steps":[{"text":"History before restart."}]}"#);
+    let mut pty = daemon.auto_terminal(&["--fullscreen"]);
+    until_shown(&mut pty, "Message bruh");
+    assert!(pty.vt.styled_document().2.is_some());
+    pty.type_text("before");
+    pty.send(key::ENTER);
+    until_shown(&mut pty, "History before restart.");
+    pty.type_text("draft across restart");
+    until_shown(&mut pty, "draft across restart");
+    daemon.stop();
+    pty.until_volatile(|vt| vt.screen().contains("disconnected · Enter retries"));
+    daemon.start_again(r#"{"steps":[{"text":"Answer after restart."}]}"#);
+    until_shown(&mut pty, "reconnected to the daemon");
+    assert!(shows(&pty, "History before restart."));
+    assert!(shows(&pty, "draft across restart"));
+    pty.send(key::ENTER);
+    until_shown(&mut pty, "Answer after restart.");
+    pty.send(key::CTRL_D);
+    assert!(pty.wait_for_exit(Duration::from_secs(20)).success());
+    assert_eq!(daemon.journals().len(), 1);
+    assert_eq!(
+        user_inputs(&daemon.journals()[0]),
+        ["before", "draft across restart"]
+    );
 }
 
 #[test]

@@ -562,7 +562,9 @@ Both renderers show this panel; full screen shows it as a card.
 ## The attached terminal
 
 The interactive terminal runs on a daemon or on [the embedded
-host](#the-embedded-host). Inline is the default. `--fullscreen` selects an
+host](#the-embedded-host). Both use the client terminal's [renderer
+selection](config.md#terminal-renderer). Neither `--inline` nor `--fullscreen`
+prevents automatic attachment. Inline is the default. Full screen uses an
 alternate screen with its own scrollback, composer and [session panel](panel.md).
 The key, banner and display descriptions below describe inline unless noted;
 see the [full-screen guide](../../crates/tui-fullscreen-tachyonfx/README.md)

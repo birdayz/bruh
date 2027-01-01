@@ -193,9 +193,10 @@ checkpoint. On retry, the chunked engine reuses completed
 fragments only if the new operation still summarizes in fragments and the
 transcript begins with the completed prefix.
 
-Retry policy is pinned for an operation, not changed during a backoff. The palette, the TUI's `resize-scrollback` and `scrollback-items`
-policy, and the full-screen `theme` and `colors` are read by a terminal when it starts, which keeps them: a change applies
-to the next terminal (RFC 0037, stage 2). Their sections are still owned here,
+Retry policy is pinned for an operation, not changed during a backoff. The
+terminal reads the palette, `tui.renderer`, `resize-scrollback`, `scrollback-items`
+and the full-screen `theme` and `colors` at startup. A change applies to the
+next terminal (RFC 0037, stage 2). Their sections are still owned here,
 so an edit to them is accepted, not reported as needing a restart.
 `palette.turns.user` and `palette.turns.bruh` are ordered `#rrggbb` background
 pools, with turn-rotated preferences and a perceptual-distance heuristic to avoid
