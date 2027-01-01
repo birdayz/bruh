@@ -10,6 +10,7 @@
 
 mod app;
 mod blocks;
+mod clipboard;
 mod commands;
 mod composer;
 mod draw;
@@ -638,6 +639,7 @@ async fn run(
     let mut browser_graphics = BrowserGraphics::default();
     let mut root = Some(root);
     let mut pending_fork = None;
+    let mut copying: Option<BoxFuture<'static, clipboard::Outcome>> = None;
     let mut readiness: Option<Readiness> = None;
     let mut suspended = false;
     let mut suspend_requested = false;
@@ -839,6 +841,14 @@ async fn run(
                 }
                 app.dirty = true;
             }
+            outcome = async { copying.as_mut().unwrap().await }, if copying.is_some() => {
+                copying = None;
+                match outcome {
+                    clipboard::Outcome::Copied(message) => app.toast(message),
+                    clipboard::Outcome::Requested => app.say("copy requested (OSC 52)"),
+                    clipboard::Outcome::Failed(error) => app.command_error(format!("copy failed: {error}")),
+                }
+            }
             Some(update) = task_news.recv() => app.task_update(update),
             news = next_dictation(&mut app.dictation) => {
                 action = app.dictation_news(news);
@@ -1028,13 +1038,8 @@ async fn run(
                 break;
             }
             Action::Copy(text) => {
-                term::copy(&text);
-                let lines = text.lines().count();
-                app.toast(if lines > 1 {
-                    format!("copied {lines} lines")
-                } else {
-                    format!("copied {} chars", text.chars().count())
-                });
+                app.toast = None;
+                copying = Some(Box::pin(clipboard::copy(text)));
             }
             Action::Open(panel) => handles.open(&mut app, panel),
             Action::CycleEffort => {

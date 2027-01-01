@@ -284,15 +284,6 @@ impl Drop for Guard {
     }
 }
 
-/// Put `text` on the system clipboard (OSC 52).
-pub fn copy(text: &str) {
-    let mut out = std::io::stdout();
-    let _ = execute!(
-        out,
-        crossterm::clipboard::CopyToClipboard::to_clipboard_from(text.as_bytes())
-    );
-}
-
 fn colour(colour: Color) -> Option<CColor> {
     Some(match colour {
         Color::Reset => return None,
