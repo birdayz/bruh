@@ -421,7 +421,7 @@ cost per trial 30%, each relative to the best harness for that model and effort.
 The `hlb-*` suites run bruh the same way:
 
 - **Same tasks.** Both benchmarks are checked out at the board's commits (`hlb-tb21`,
-  `hlb-deepswe` in `tbench.toml`). The board's smoke, pilot and full task lists
+  `hlb-deepswe` in `tbench.toml`). The board's smoke, pilot, full and Lite task lists
   are copied into `hlb_subsets.json`.
 - **Same model and effort.** DeepSeek-V4.1-Flash (`deepseek/deepseek-flash`) at high
   effort, through DeepSeek's own API (`DEEPSEEK_API_KEY`). The board serves this model
@@ -461,6 +461,14 @@ DEEPSEEK_API_KEY=$(cat <deepinfra key file>) uv run bench/tbench.py run hlb-di-t
 uv run bench/hlb_score.py bench/runs/<tb-run> bench/runs/<swe-run> --arm bruh-deepinfra
 uv run bench/hlb_score.py bench/runs/<tb-run> bench/runs/<swe-run> --arm opencode-deepinfra
 ```
+
+**Leaderboard Lite.** The board runs a community harness on three setups before a full
+evaluation, one attempt on each of 137 tasks (the `lite` lists in `hlb_subsets.json`).
+The `hlb-lite-*` suites are two of them, on DeepInfra with the same key:
+DeepSeek-V4.1-Flash low and Inkling 2 Mini max. The third, GLM-5.3-Flash low, has no
+suite: DeepInfra serves it at FP4, and the board admits only FP8 providers for it.
+`hlb_score.py` prices Inkling as the board's own cells are priced, which is not the
+DeepInfra price Lite uses.
 
 To A/B a change on these tasks, run both arms in one job against a pinned baseline
 build (the `bruh-pinned` arm reads `bench/dist/bruh-baseline`):

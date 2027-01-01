@@ -36,6 +36,12 @@ const CONNECT_TIMEOUT: Duration = Duration::from_secs(30);
 /// Per-chunk SSE read-idle timeout. DeepSeek sends `: keep-alive` comments
 /// while a request is queued, which count as data.
 const READ_IDLE_TIMEOUT: Duration = Duration::from_secs(600);
+/// The models DeepInfra was seen to refuse a 31st image for (README, Request limits).
+const DEEPINFRA_IMAGE_LIMITED: [&str; 3] = [
+    "deepseek-ai/DeepSeek-V4.1-Flash",
+    "zai-org/GLM-5.3-Flash",
+    "thinkingmachines/Inkling-2-Mini",
+];
 /// Total request timeout for fetching `/models`.
 const CATALOG_TIMEOUT: Duration = Duration::from_secs(30);
 /// `Retry-After` delays above this are reported rather than waited out.
@@ -318,22 +324,22 @@ impl Provider for DeepSeek {
 
     /// DeepInfra rejected a chat request with 33 images (limit 30), and one
     /// with 18 PNGs totaling 48,492,484 base64 bytes (HTTP 413, limit 45 MB).
-    /// Use decimal MB conservatively; acceptance at either boundary is unverified.
+    /// Use decimal MB conservatively; acceptance at the byte boundary is unverified.
     async fn request_limits(&self, model: &str) -> RequestLimits {
-        let matches_route = model == "deepseek-ai/DeepSeek-V4.1-Flash"
-            && reqwest::Url::parse(&self.base_url).is_ok_and(|url| {
-                url.scheme() == "https"
-                    && url.host_str() == Some("api.deepinfra.com")
-                    && url.port().is_none()
-                    && url.path().trim_end_matches('/') == "/v1/openai"
-                    && url.username().is_empty()
-                    && url.password().is_none()
-                    && url.query().is_none()
-                    && url.fragment().is_none()
-            });
+        let matches_route = reqwest::Url::parse(&self.base_url).is_ok_and(|url| {
+            url.scheme() == "https"
+                && url.host_str() == Some("api.deepinfra.com")
+                && url.port().is_none()
+                && url.path().trim_end_matches('/') == "/v1/openai"
+                && url.username().is_empty()
+                && url.password().is_none()
+                && url.query().is_none()
+                && url.fragment().is_none()
+        });
         RequestLimits {
-            images: matches_route.then_some(30),
-            bytes: matches_route.then_some(45_000_000),
+            images: (matches_route && DEEPINFRA_IMAGE_LIMITED.contains(&model)).then_some(30),
+            bytes: (matches_route && model == "deepseek-ai/DeepSeek-V4.1-Flash")
+                .then_some(45_000_000),
             ..Default::default()
         }
     }
@@ -763,6 +769,17 @@ mod tests {
             ("https://API.DEEPINFRA.COM:443/v1/openai/", MODEL, Some(30)),
             (
                 "https://api.deepinfra.com/v1/openai",
+                "zai-org/GLM-5.3-Flash",
+                Some(30),
+            ),
+            (
+                "https://api.deepinfra.com/v1/openai",
+                "thinkingmachines/Inkling-2-Mini",
+                Some(30),
+            ),
+            (DEFAULT_BASE_URL, "zai-org/GLM-5.3-Flash", None),
+            (
+                "https://api.deepinfra.com/v1/openai",
                 "deepseek-flash",
                 None,
             ),
@@ -786,7 +803,8 @@ mod tests {
                 .request_limits(model)
                 .await;
             assert_eq!(limits.images, expected, "{base} {model}");
-            assert_eq!(limits.bytes, expected.map(|_| 45_000_000), "{base} {model}");
+            let bytes = expected.filter(|_| model == MODEL).map(|_| 45_000_000);
+            assert_eq!(limits.bytes, bytes, "{base} {model}");
         }
     }
 

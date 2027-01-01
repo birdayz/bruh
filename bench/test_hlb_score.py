@@ -7,6 +7,7 @@ import json
 import subprocess
 import tempfile
 import threading
+import tomllib
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
@@ -37,6 +38,13 @@ class BoardPricing(unittest.TestCase):
         # Both job model ids reach it: DeepSeek's own and DeepInfra's.
         self.assertEqual({hlb_score.MODELS[m] for m in ("deepseek-flash", "deepseek-ai/DeepSeek-V4.1-Flash")},
                          {"deepseek-ai/DeepSeek-V4.1-Flash"})
+
+    def test_every_hlb_suite_has_a_price(self):
+        suites = tomllib.loads((hlb_score.ROOT / "bench" / "tbench.toml").read_text())["suites"]
+        for name, suite in suites.items():
+            if name.startswith("hlb-"):
+                with self.subTest(suite=name):
+                    hlb_score.board_pricing(hlb_score.MODELS[suite["model"].split("/", 1)[1]])
 
     def test_board_rows_recompute_to_their_published_cost(self):
         _, price = hlb_score.board_pricing("deepseek-ai/DeepSeek-V4.1-Flash")
