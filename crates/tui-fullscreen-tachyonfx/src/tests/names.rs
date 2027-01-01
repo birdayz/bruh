@@ -83,13 +83,64 @@ impl link::CommandSource for Host {
         unreachable!()
     }
     fn prepare(&self, _: &str) -> Result<Option<pb::SendResponse>> {
-        unreachable!()
+        anyhow::bail!("plugin refused\nplugin details")
     }
     fn statuses(&self) -> Vec<pb::PluginStatusInfo> {
         unreachable!()
     }
     fn subscribe(&self) -> watch::Receiver<u64> {
         unreachable!()
+    }
+}
+
+impl bruh_tui::BrowserProfile for Host {
+    fn list(&self) -> Result<Vec<pb::BrowserProfile>> {
+        anyhow::bail!("list failed")
+    }
+    fn select(&self, _: &str) -> Result<String> {
+        anyhow::bail!("profile refused\nprofile details")
+    }
+    fn unlink(&self) -> Result<String> {
+        unreachable!()
+    }
+}
+
+fn diagnostics(handles: &Handles, app: &mut crate::app::App) -> String {
+    use crossterm::event::KeyCode;
+    app.event(super::key(KeyCode::Left));
+    assert!(app.message.is_none());
+    handles.open(app, commands::Panel::Diagnostics);
+    let mut terminal = ratatui::Terminal::new(ratatui::backend::TestBackend::new(110, 30)).unwrap();
+    let shown = super::draw(app, &mut terminal);
+    app.event(super::key(KeyCode::Esc));
+    shown
+}
+
+#[test]
+fn immediate_refusals_keep_the_full_error_after_the_next_key() {
+    let mut handles = handles();
+    handles.browser_profile = Some(current());
+    let mut app = super::app();
+    app.selected(link::Selected::Failed(
+        "switch refused\nswitch details".into(),
+    ));
+    assert_eq!(app.message.as_deref(), Some("switch refused"));
+    handles.command(&mut app, commands::parse(":cd -"), None);
+    handles.plugin(&mut app, ":goal ship");
+    assert_eq!(app.message.as_deref(), Some("plugin refused"));
+    assert_eq!(app.composer.text(), ":goal ship");
+    handles.browser_profile(&mut app, Some("profile".into()));
+    assert_eq!(app.message.as_deref(), Some("profile refused"));
+    assert!(app.blocks.is_empty());
+    assert_eq!(app.diagnostics.lock().unwrap().tally().unwrap().1, 4);
+    let shown = diagnostics(&handles, &mut app);
+    for expected in [
+        "switch details",
+        "No previous directory",
+        "plugin details",
+        "profile details",
+    ] {
+        assert!(shown.contains(expected), "{shown}");
     }
 }
 
@@ -192,6 +243,16 @@ async fn name_uses_the_host_revision_validates_and_rolls_back_on_failure() {
     assert_eq!(
         app.message.as_deref(),
         Some("session name not saved: rename refused")
+    );
+
+    let shown = diagnostics(&handles, &mut app);
+    assert!(
+        shown.contains("cannot contain control characters"),
+        "{shown}"
+    );
+    assert!(
+        shown.contains("session name not saved: rename refused"),
+        "{shown}"
     );
 
     handles.command(&mut app, commands::parse(":name -"), None);

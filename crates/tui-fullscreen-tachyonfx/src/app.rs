@@ -1310,6 +1310,18 @@ impl App {
         self.dirty = true;
     }
 
+    pub fn selected(&mut self, result: link::Selected) {
+        match result {
+            link::Selected::Done => self.switching = true,
+            link::Selected::Changed => {
+                self.message =
+                    Some("session changed while the panel was open; reopen it to select".into());
+            }
+            link::Selected::Said(message) => self.message = Some(message),
+            link::Selected::Failed(error) => self.command_error(error),
+        }
+    }
+
     pub fn command_error(&mut self, message: String) {
         self.say(&message);
         self.diagnostic(Severity::Error, "command", message);

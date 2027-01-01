@@ -400,16 +400,14 @@ impl Handles {
         if let Some(source) = source {
             // Deliberately synchronous: another selection must not overtake
             // an import or unlink that is already underway.
-            app.message = Some(
-                match bruh_tui::apply_browser_profile(control.as_ref(), &source) {
-                    Ok(message) => message,
-                    Err(error) => format!("{error:#}"),
-                },
-            );
+            match bruh_tui::apply_browser_profile(control.as_ref(), &source) {
+                Ok(message) => app.message = Some(message),
+                Err(error) => app.command_error(format!("{error:#}")),
+            }
         } else {
             match bruh_tui::overlays::BrowserProfiles::open(control.as_ref()) {
                 Ok(panel) => app.open_overlay(Box::new(panel)),
-                Err(error) => app.message = Some(format!("{error:#}")),
+                Err(error) => app.command_error(format!("{error:#}")),
             }
         }
         app.dirty = true;
@@ -886,16 +884,7 @@ async fn run(
                 // A newer selection wins even before its generation changes.
                 // The host can still save a fork it has already started.
                 pending_fork = None;
-                match inbox.select_session(generation, path) {
-                    link::Selected::Done => app.switching = true,
-                    link::Selected::Changed => {
-                        app.message = Some(
-                            "session changed while the panel was open; reopen it to select".into(),
-                        );
-                    }
-                    link::Selected::Said(message) => app.message = Some(message),
-                    link::Selected::Failed(error) => app.command_error(error),
-                }
+                app.selected(inbox.select_session(generation, path));
             }
             Action::BrowserProfile(source) => handles.browser_profile(&mut app, source),
             Action::Browser => {
@@ -952,7 +941,7 @@ async fn run(
                 match departure {
                     BrowserDeparture::Back => match result {
                         Ok(message) => app.message = message,
-                        Err(error) => app.message = Some(format!("Browser: {error:#}")),
+                        Err(error) => app.command_error(format!("Browser: {error:#}")),
                     },
                     BrowserDeparture::Recovery(recovery) => {
                         apply_recovery(

@@ -5,6 +5,18 @@ use bruh_tui::link::{
     ActionKind, AgentTable as _, CommandSource as _, PendingKind, Queue as _, action,
 };
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 3)]
+async fn an_owned_link_reports_a_synchronous_switch_refusal_as_a_failure() {
+    let fixture = controlled(Arc::new(Controlled::default()));
+    let (mut link, _root, _elsewhere, _recoveries) = make_link(fixture.client.clone(), "a");
+    Arc::get_mut(&mut link).unwrap().owned = true;
+    let result = link.select_session(link.snapshot().generation, "/other.jsonl".into());
+    let bruh_tui::link::Selected::Failed(error) = result else {
+        panic!("{result:?}")
+    };
+    assert!(error.contains("switch_session\nnot available"), "{error}");
+}
+
 fn session(id: &str, turn: Option<u64>) -> pb::Snapshot {
     pb::Snapshot {
         session_path: Some(format!("/{id}.jsonl")),
