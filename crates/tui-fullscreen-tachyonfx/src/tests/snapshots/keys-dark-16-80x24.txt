@@ -7,13 +7,13 @@
       Shift-/Alt-/Ctrl-Enter, Ctrl-J   new line
       Ctrl-Space                       dictate (Enter sends, Esc stops)
       Esc                              stop the running turn
+      ↑/↓                              move a line, then earlier messages
+      Ctrl-U / Ctrl-W                  delete to the start / a word
       Ctrl-C                           clear, or quit when empty
-      Ctrl-D                           quit
+      Ctrl-D                           quit, when empty
       Shift-Tab                        next reasoning effort
       :                                command line; Tab completes
     Panels
-      Ctrl-F  (:fork)                  fork the conversation and open the fo
-      Ctrl-N  (:browser)               view the browser
 ▎   ↑↓ PgUp/PgDn scroll  ·  Esc close
 ▎
 ▎
@@ -60,15 +60,15 @@
 14   4..39  LightBlue on Reset
 14  78..80  DarkGray on Reset
 15   0..2   DarkGray on Reset
+15   4..39  LightBlue on Reset
 15  78..80  DarkGray on Reset
 16   0..2   DarkGray on Reset
-16   4..10  LightBlue on Reset bold
+16   4..39  LightBlue on Reset
 16  78..80  DarkGray on Reset
 17   0..2   DarkGray on Reset
-17   4..39  LightBlue on Reset
 17  78..80  DarkGray on Reset
 18   0..2   DarkGray on Reset
-18   4..39  LightBlue on Reset
+18   4..10  LightBlue on Reset bold
 18  78..80  DarkGray on Reset
 19   0..2   DarkGray on Reset
 19  78..80  DarkGray on Reset

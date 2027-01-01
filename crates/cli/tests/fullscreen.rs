@@ -6,7 +6,7 @@ mod harness;
 
 use std::time::Duration;
 
-use harness::{Session, key};
+use harness::{Session, key, says};
 use serde_json::json;
 
 const WAIT: Duration = Duration::from_secs(60);
@@ -42,7 +42,13 @@ fn fullscreen_asks_for_a_locked_vault_by_itself_and_keeps_the_draft() {
     pty.send(key::ENTER);
     pty.type_text("my draft");
     pty.until_volatile_within(WAIT, |vt| vt.screen().contains("my draft"));
+    // It waits for the panel that is open.
+    pty.send(b"\x1bOP");
+    pty.until_volatile_within(WAIT, |vt| vt.screen().contains("Keys"));
     std::fs::write(Session::directory().join("ask-now"), "").unwrap();
+    pty.pump_for(Duration::from_millis(500));
+    assert!(pty.vt.screen().contains("Keys"));
+    pty.send(key::ESC);
     pty.until_volatile_within(WAIT, |vt| {
         vt.screen().contains("fixture reason") && vt.screen().contains("Enter unlock")
     });
@@ -72,4 +78,53 @@ fn fullscreen_opens_the_secrets_panel() {
     pty.send(b"\x1b[200~pasted\x1b[201~");
     pty.until_volatile_within(WAIT, |vt| vt.screen().contains("••••••"));
     assert!(!pty.vt.screen().contains("pasted"));
+}
+
+#[test]
+fn fullscreen_keeps_what_is_typed_before_the_first_frame() {
+    let mut pty = Session::new(&says("ok")).start_fullscreen_unready();
+    pty.type_text("typed early");
+    pty.until_volatile_within(WAIT, |vt| {
+        vt.screen().contains("typed early") && vt.screen().contains("mock-1")
+    });
+}
+
+#[test]
+fn fullscreen_names_the_window_after_the_session_and_gives_it_back() {
+    let mut pty = Session::new(&says("ok")).session().start_fullscreen();
+    pty.type_text("hello");
+    pty.send(key::ENTER);
+    pty.until_volatile_within(WAIT, |vt| vt.screen().contains("1 step"));
+    pty.type_text(":name harbour work");
+    pty.send(key::ENTER);
+    pty.until_volatile_within(WAIT, |vt| {
+        vt.titles
+            .last()
+            .is_some_and(|title| title == "harbour work - bruh")
+    });
+    pty.send(key::CTRL_D);
+    pty.wait_for_exit(WAIT);
+    assert!(pty.written().contains("\u{1b}[23;2t"));
+}
+
+#[test]
+fn fullscreen_paints_over_what_another_program_wrote() {
+    let mut pty = Session::new(&says("ok")).start_fullscreen();
+    for redraw in [&b"\x0c"[..], b":redraw\r"] {
+        pty.vt.feed(b"\x1b7\x1b[2;3HFOREIGN\x1b8");
+        assert!(pty.vt.screen().contains("FOREIGN"));
+        pty.send(redraw);
+        pty.until_volatile_within(WAIT, |vt| {
+            !vt.screen().contains("FOREIGN") && vt.screen().contains("Message bruh")
+        });
+    }
+}
+
+#[test]
+fn fullscreen_does_not_type_a_late_background_reply() {
+    let mut pty = Session::new(&says("ok")).start_fullscreen();
+    pty.send(b"\x1b]11;rgb:1e1e/2020/2a2a\x1b\\");
+    pty.type_text("after");
+    pty.until_volatile_within(WAIT, |vt| vt.screen().contains("after"));
+    assert!(!pty.vt.screen().contains("11;"));
 }

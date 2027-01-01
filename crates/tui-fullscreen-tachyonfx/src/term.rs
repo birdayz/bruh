@@ -4,7 +4,7 @@
 //! one is gone.
 
 use std::backtrace::{Backtrace, BacktraceStatus};
-use std::fs::OpenOptions;
+use std::fs::{File, OpenOptions};
 use std::io::{Read, Write};
 use std::os::fd::AsRawFd;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -13,7 +13,7 @@ use std::time::{Duration, Instant};
 
 use anyhow::Result;
 use crossterm::event::{
-    DisableBracketedPaste, DisableMouseCapture, EnableBracketedPaste, EnableMouseCapture,
+    DisableBracketedPaste, DisableMouseCapture, EnableBracketedPaste, EnableMouseCapture, Event,
     KeyboardEnhancementFlags, PopKeyboardEnhancementFlags, PushKeyboardEnhancementFlags,
 };
 use crossterm::style::{
@@ -27,6 +27,7 @@ use crossterm::{execute, queue};
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::Line;
 
+use crate::keys::{self, Keys};
 use crate::theme;
 
 /// The terminal as this frontend sets it up; restored on drop, panics
@@ -36,6 +37,11 @@ pub struct Guard {
     /// Held panics are reported by [`report_panics`] after the scrollback,
     /// not when the alternate screen goes.
     report_later: bool,
+    /// Keys the query for the background read, and whether its reply may
+    /// still come: the key reader starts with them.
+    early: (Vec<Event>, bool),
+    /// After raw mode, which goes back to this one when it ends.
+    _quiet: Option<Quiet>,
 }
 
 /// While the alternate screen is ours, a panic's message is held and written
@@ -82,86 +88,119 @@ pub fn report_panics() {
 
 /// The terminal's colours: its depth and, unless `BRUH_THEME` or the
 /// configuration says, whether its background is light, asked before
-/// anything else reads the terminal.
-fn detect_output(colours: crate::Colours) {
+/// anything else reads the terminal. Returns the keys read while asking, and
+/// whether the reply may still come.
+fn detect_output(colours: crate::Colours, quiet: Option<&Quiet>) -> (Vec<Event>, bool) {
     let env = |k: &str| std::env::var(k).ok();
-    let forced = colours.theme.is_some()
-        || matches!(env("BRUH_THEME").as_deref(), Some("dark" | "light"));
-    let background = if forced {
-        None
-    } else {
-        // The DA1 fence ends the wait as soon as a terminal answers; the
-        // deadline is for a slow link, so a late reply is not left as input.
-        query_background(Duration::from_secs(1))
-    };
+    let forced =
+        colours.theme.is_some() || matches!(env("BRUH_THEME").as_deref(), Some("dark" | "light"));
+    // The DA1 fence ends the wait as soon as a terminal answers; the deadline
+    // is for a slow link.
+    let reply = quiet
+        .filter(|_| !forced)
+        .and_then(|quiet| quiet.query_background(Duration::from_secs(1)));
+    let background = reply.as_deref().and_then(theme::parse_osc11);
     theme::set_output(theme::Output {
         kind: theme::kind_from(env, colours.theme, background),
         depth: theme::depth_from(env, colours.depth),
         // Once a process: the palette a terminal starts with is the one it keeps.
         kept: theme::kept(colours.kept).leak(),
     });
+    let late = reply.is_some() && background.is_none();
+    (keys::typed(&reply.unwrap_or_default()), late)
 }
 
-/// The terminal's background (OSC 11), with a DA1 query behind it: every
-/// terminal answers DA1, so a terminal that ignores OSC 11 costs one round
-/// trip, not the timeout.
-fn query_background(timeout: Duration) -> Option<[u8; 3]> {
-    let tty = OpenOptions::new()
-        .read(true)
-        .write(true)
-        .open("/dev/tty")
-        .ok()?;
-    let fd = tty.as_raw_fd();
-    // SAFETY: termios is plain data; tcgetattr fills it for an open fd.
-    let mut original: libc::termios = unsafe { std::mem::zeroed() };
-    if unsafe { libc::tcgetattr(fd, &mut original) } != 0 {
-        return None;
-    }
-    let mut raw = original;
-    // SAFETY: both only touch the struct and the open fd.
-    unsafe { libc::cfmakeraw(&mut raw) };
-    if unsafe { libc::tcsetattr(fd, libc::TCSANOW, &raw) } != 0 {
-        return None;
-    }
-    struct Restore(i32, libc::termios);
-    impl Drop for Restore {
-        fn drop(&mut self) {
-            // SAFETY: the fd outlives this guard; the struct is the saved mode.
-            unsafe { libc::tcsetattr(self.0, libc::TCSANOW, &self.1) };
+/// The terminal before raw mode, while the conversation opens: Ctrl-C still
+/// interrupts, and what is typed waits for the key reader without being
+/// echoed into the frame. Dropped, the terminal is as it was found.
+struct Quiet {
+    tty: File,
+    original: libc::termios,
+}
+
+impl Quiet {
+    fn enter() -> Option<Self> {
+        let tty = OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open("/dev/tty")
+            .ok()?;
+        // SAFETY: termios is plain data; tcgetattr fills it for an open fd.
+        let mut original: libc::termios = unsafe { std::mem::zeroed() };
+        if unsafe { libc::tcgetattr(tty.as_raw_fd(), &mut original) } != 0 {
+            return None;
         }
+        let quiet = Quiet { tty, original };
+        quiet.set(&quiet.mode()).then_some(quiet)
     }
-    let _restore = Restore(fd, original);
-    (&tty).write_all(b"\x1b]11;?\x1b\\\x1b[c").ok()?;
-    let deadline = Instant::now() + timeout;
-    let mut reply = Vec::new();
-    let mut chunk = [0u8; 64];
-    while !theme::has_da1_reply(&reply) && reply.len() < 4096 {
-        let Some(left) = deadline.checked_duration_since(Instant::now()) else {
-            break;
-        };
-        let mut poll = libc::pollfd {
-            fd,
-            events: libc::POLLIN,
-            revents: 0,
-        };
-        let ms = left.as_millis().clamp(1, i32::MAX as u128) as i32;
-        // SAFETY: one pollfd, owned here.
-        match unsafe { libc::poll(&mut poll, 1, ms) } {
-            0 => break,
-            n if n < 0 => {
-                if std::io::Error::last_os_error().kind() == std::io::ErrorKind::Interrupted {
-                    continue;
+
+    fn mode(&self) -> libc::termios {
+        let mut mode = self.original;
+        mode.c_lflag &= !(libc::ECHO | libc::ICANON);
+        mode.c_iflag &= !libc::ICRNL;
+        mode
+    }
+
+    fn set(&self, mode: &libc::termios) -> bool {
+        // SAFETY: the file is open and the struct was filled by tcgetattr.
+        unsafe { libc::tcsetattr(self.tty.as_raw_fd(), libc::TCSANOW, mode) == 0 }
+    }
+
+    /// What the terminal sent when asked for its background (OSC 11), with a
+    /// DA1 query behind it: every terminal answers DA1, so one that ignores
+    /// OSC 11 costs one round trip, not the timeout.
+    fn query_background(&self, timeout: Duration) -> Option<Vec<u8>> {
+        let mut raw = self.original;
+        // SAFETY: only touches the struct.
+        unsafe { libc::cfmakeraw(&mut raw) };
+        if !self.set(&raw) {
+            return None;
+        }
+        let reply = self.ask(timeout);
+        self.set(&self.mode());
+        reply
+    }
+
+    fn ask(&self, timeout: Duration) -> Option<Vec<u8>> {
+        let mut tty = &self.tty;
+        tty.write_all(b"\x1b]11;?\x1b\\\x1b[c").ok()?;
+        let deadline = Instant::now() + timeout;
+        let mut reply = Vec::new();
+        let mut chunk = [0u8; 64];
+        while !theme::has_da1_reply(&reply) && reply.len() < 4096 {
+            let Some(left) = deadline.checked_duration_since(Instant::now()) else {
+                break;
+            };
+            let mut poll = libc::pollfd {
+                fd: tty.as_raw_fd(),
+                events: libc::POLLIN,
+                revents: 0,
+            };
+            let ms = left.as_millis().clamp(1, i32::MAX as u128) as i32;
+            // SAFETY: one pollfd, owned here.
+            match unsafe { libc::poll(&mut poll, 1, ms) } {
+                0 => break,
+                n if n < 0 => {
+                    if std::io::Error::last_os_error().kind() == std::io::ErrorKind::Interrupted {
+                        continue;
+                    }
+                    break;
                 }
-                return None;
+                _ => {}
             }
-            _ => {}
+            match tty.read(&mut chunk) {
+                Ok(0) | Err(_) => break,
+                Ok(n) => reply.extend_from_slice(&chunk[..n]),
+            }
         }
-        match (&tty).read(&mut chunk) {
-            Ok(0) | Err(_) => break,
-            Ok(n) => reply.extend_from_slice(&chunk[..n]),
-        }
+        Some(reply)
     }
-    theme::parse_osc11(&reply)
+}
+
+impl Drop for Quiet {
+    fn drop(&mut self) {
+        self.set(&self.original);
+    }
 }
 
 fn restore(enhanced: bool) {
@@ -183,10 +222,13 @@ fn restore(enhanced: bool) {
 impl Guard {
     pub fn enter(colours: crate::Colours) -> Result<Self> {
         hold_panics();
-        detect_output(colours);
+        let quiet = Quiet::enter();
+        let early = detect_output(colours, quiet.as_ref());
         let guard = Guard {
             enhanced: false,
             report_later: false,
+            early,
+            _quiet: quiet,
         };
         OWNED.store(true, Ordering::SeqCst);
         execute!(std::io::stdout(), EnterAlternateScreen)?;
@@ -200,7 +242,7 @@ impl Guard {
 
     /// Keep terminal-generated signals (especially Ctrl-C) during the open
     /// RPC. Switch to raw input only when the key reader can take over.
-    pub fn start_input(&mut self) -> Result<()> {
+    pub fn start_input(&mut self) -> Result<Keys> {
         enable_raw_mode()?;
         // Asked before any reader exists to swallow the terminal's answer.
         let enhanced = matches!(
@@ -216,7 +258,8 @@ impl Guard {
             )?;
         }
         self.enhanced = enhanced;
-        Ok(())
+        let (early, late) = std::mem::take(&mut self.early);
+        Ok(Keys::start(early, late))
     }
 
     /// Mouse reporting on, or off for the terminal's own selection and
@@ -277,7 +320,10 @@ fn colour(colour: Color) -> Option<CColor> {
 pub fn write_gutter(out: &mut impl Write, bar: Option<(&str, Color)>) -> std::io::Result<()> {
     match bar {
         Some((glyph, c)) => {
-            let c = theme::output().style(Style::default().fg(c)).fg.unwrap_or(c);
+            let c = theme::output()
+                .style(Style::default().fg(c))
+                .fg
+                .unwrap_or(c);
             if let Some(c) = colour(c) {
                 queue!(out, SetForegroundColor(c))?;
             }
@@ -354,8 +400,9 @@ mod tests {
         assert!(joined.is_err());
         let held = std::mem::take(&mut *HELD.lock().unwrap_or_else(PoisonError::into_inner));
         assert!(
-            held.iter()
-                .any(|t| t.starts_with("thread 'held' panicked at ") && t.contains("held for later")),
+            held.iter().any(
+                |t| t.starts_with("thread 'held' panicked at ") && t.contains("held for later")
+            ),
             "{held:?}"
         );
     }

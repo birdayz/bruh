@@ -298,6 +298,12 @@ impl Session {
         self.launch(false)
     }
 
+    /// As [`Self::start_unready`], full screen.
+    #[allow(dead_code)]
+    pub fn start_fullscreen_unready(self) -> Pty {
+        self.launch(true)
+    }
+
     pub fn start_fullscreen(self) -> Pty {
         let mut pty = self.launch(true);
         pty.until_within(std::time::Duration::from_secs(60), |vt| {

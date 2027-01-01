@@ -50,8 +50,8 @@ to the terminal (`theme::Output`), detected once before the first frame:
 - **Light or dark**: `BRUH_THEME=dark|light`, else `tui.theme` in the
   config, else the background the terminal reports (OSC 11, followed by DA1
   so a terminal that ignores it costs one round trip; at most 1 s), else
-  `COLORFGBG`, else dark. Keys typed while that reply is awaited, before the
-  first frame, are read with it and dropped. On a light background every colour keeps its hue and chroma and has its Oklab
+  `COLORFGBG`, else dark. Keys typed while that reply is awaited are kept, and
+  a reply that comes too late for the first frame is dropped, not typed. On a light background every colour keeps its hue and chroma and has its Oklab
   lightness turned around, so the page is light, text dark, and fades still
   run between the same roles. Unit tests hold text roles to WCAG AA
   (the dimmest metadata to 3.9:1) on every surface in both themes.
@@ -92,7 +92,8 @@ state, drawing and keys and the same calls on the connection, drawn into a
 centred card over the dimmed transcript (sized to the panel's content, at
 most 85% of the screen; the panel's header compacted to one row). Keys go to
 the panel until it closes; Esc (where a panel has levels, Esc goes back one)
-or a click outside closes it and the composer has the keys again; the wheel
+or a click outside closes it, unless it must be answered, and the composer
+has the keys again; the wheel
 moves through a panel's rows.
 
 | key | panel |
@@ -155,11 +156,13 @@ Dropping it restores the terminal even if startup fails.
 | right click | extend the selection (Shift-click where the terminal reports it) |
 | `⧉ copy` on a code block, `⧉` on a hovered block | copy that code block / the whole block |
 | click on a tool heading, `▸` | expand / collapse in place |
+| ↑ / ↓ in the composer | a line up or down, then through the messages sent |
 | Tab, then j/k, Enter, y, c, g/G | keyboard focus in the transcript |
 | Shift + drag | the terminal's own selection |
-| Alt-M | mouse reporting off (native selection and scrolling) and on |
+| Alt-M | mouse reporting off (native selection and scrolling; ↑/↓ scroll instead of recalling) and on |
+| Ctrl-L, `:redraw` | paint the whole screen again |
 | Esc | clear the selection, stop the turn |
-| Ctrl-C / Ctrl-D | clear the composer or quit / quit |
+| Ctrl-C / Ctrl-D | clear the composer or quit / quit when it is empty |
 
 On exit the transcript's last 2,000 rows are written to the normal screen
 (`BRUH_FULLSCREEN_SCROLLBACK`: a number, `all` or `0`).
@@ -167,8 +170,8 @@ On exit the transcript's last 2,000 rows are written to the normal screen
 ## Not here
 
 Provider sign-in from the picker, viewing another agent's conversation,
-prompt history, `--think` expansion, status palette
-customization, setting the window title,
+`--think` expansion, status palette
+customization,
 `:delivery`, `:diagnostics`, `:scripts`, plugin commands, queued-message
 previews, images, the script call log past what a result itemized
 (`ListExecutionCalls`).

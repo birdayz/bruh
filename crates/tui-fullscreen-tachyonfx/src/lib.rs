@@ -13,6 +13,7 @@ mod blocks;
 mod commands;
 mod composer;
 mod draw;
+mod keys;
 mod overlay;
 mod sidebar;
 mod term;
@@ -27,7 +28,7 @@ use std::time::{Duration, Instant};
 use anyhow::Result;
 use bruh_core::action::Settings;
 use bruh_proto::pb;
-use bruh_tui::{BrowserGraphics, BrowserWake, ExitRequest, FinalSession, Keys, Options};
+use bruh_tui::{BrowserGraphics, BrowserWake, ExitRequest, FinalSession, Options};
 use bruh_tui::{link, names, selection};
 use crossterm::terminal::{BeginSynchronizedUpdate, EndSynchronizedUpdate};
 use futures_util::future::BoxFuture;
@@ -388,6 +389,7 @@ impl Handles {
             | Command::TogglePanel
             | Command::Browser
             | Command::BrowserProfile(_)
+            | Command::Redraw
             | Command::Quit
             | Command::Say(_) => {}
         }
@@ -545,8 +547,8 @@ async fn run(
         mut terminal,
         mut guard,
     } = screen;
-    guard.start_input()?;
-    let mut keys = Keys::start();
+    let mut keys = guard.start_input()?;
+    let mut title = bruh_tui::title::Title::new(std::io::stdout());
     let mut browser_graphics = BrowserGraphics::default();
     let mut root = Some(root);
     let mut pending_fork = None;
@@ -580,6 +582,7 @@ async fn run(
         if app.exit_ready(offline()) {
             break;
         }
+        title.set(app.title.as_deref())?;
         handles.ask_secrets(&mut app);
         // Keys typed before a request was seen do not answer it, and keys
         // typed for one that is gone do not land in the composer.
@@ -801,7 +804,7 @@ async fn run(
                     app.message = Some("this session has no browser to show".into());
                     continue;
                 }
-                browser_graphics.negotiate(&mut keys).await;
+                browser_graphics.negotiate(&mut keys.reader).await;
                 let mut departure = BrowserDeparture::Back;
                 let result = browser_graphics.show(view.as_ref(), "root", app.mouse, async || {
                     inbox.frame_boundary();
@@ -934,6 +937,11 @@ async fn run(
                 inbox.push_action(link::action(link::ActionKind::CycleEffort(true)));
             }
             Action::Command(command) => handles.command(&mut app, command, root.as_ref()),
+            Action::Redraw => {
+                let size = terminal.size()?;
+                terminal.resize(size.into())?;
+                app.dirty = true;
+            }
             Action::ToggleMouse => {
                 app.mouse = !app.mouse;
                 guard.mouse(app.mouse);

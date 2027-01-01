@@ -587,7 +587,7 @@ fn f1_opens_the_keys_panel_over_a_dimmed_transcript_and_esc_gives_the_composer_b
     )));
     let shown = draw(&mut app, &mut terminal);
     assert!(
-        shown.contains("Keys") && shown.contains("Ctrl-P"),
+        shown.contains("Keys") && shown.contains("Ctrl-Space"),
         "{shown}"
     );
     // Keys go to the panel, not the composer.
@@ -597,7 +597,7 @@ fn f1_opens_the_keys_panel_over_a_dimmed_transcript_and_esc_gives_the_composer_b
     assert!(app.overlay.is_none());
     assert_eq!(app.focus, crate::app::Focus::Composer);
     let shown = draw(&mut app, &mut terminal);
-    assert!(!shown.contains("Ctrl-P"), "{shown}");
+    assert!(!shown.contains("Ctrl-Space"), "{shown}");
 }
 
 #[test]
@@ -669,7 +669,7 @@ fn a_fork_opens_with_its_own_composer_and_restores_each_draft() {
     let fork = Path::new("/sessions/fork.jsonl");
     let mut app = app();
     app.composer.paste("source draft");
-    app.composer.home();
+    app.composer.go(bruh_tui::kit::Input::home);
     app.title = Some("source title".into());
     app.running_turn = Some(42);
     app.turn_started = Some(std::time::Instant::now());
@@ -1421,4 +1421,93 @@ async fn ctrl_c_takes_the_dictated_words_back_and_esc_keeps_them() {
         }
         assert_eq!(app.composer.text(), kept);
     }
+}
+
+#[test]
+fn the_composer_edits_and_recalls_as_the_inline_terminal_does() {
+    use crossterm::event::{Event, KeyCode, KeyEvent};
+    let ctrl = |c| Event::Key(KeyEvent::new(KeyCode::Char(c), KeyModifiers::CONTROL));
+    let mut app = app();
+    app.composer.paste("first");
+    assert_eq!(
+        app.event(key(KeyCode::Enter)),
+        Action::Submit("first".into())
+    );
+    app.composer.paste(":pwd");
+    app.event(key(KeyCode::Enter));
+
+    // Up recalls what was sent, Down returns to the draft.
+    app.composer.paste("draft");
+    app.event(key(KeyCode::Up));
+    assert_eq!(app.composer.text(), ":pwd");
+    app.event(key(KeyCode::Up));
+    assert_eq!(app.composer.text(), "first");
+    app.event(key(KeyCode::Down));
+    app.event(key(KeyCode::Down));
+    assert_eq!(app.composer.text(), "draft");
+
+    // A wheel without mouse reporting arrives as arrows, and recalls nothing.
+    app.mouse = false;
+    app.event(key(KeyCode::Up));
+    assert_eq!(app.composer.text(), "draft");
+    app.mouse = true;
+
+    // Ctrl-D does not throw a draft away, Ctrl-H is Backspace, Ctrl-U
+    // deletes up to the caret.
+    assert_eq!(app.event(ctrl('d')), Action::None);
+    app.event(ctrl('h'));
+    assert_eq!(app.composer.text(), "draf");
+    app.event(key(KeyCode::Left));
+    app.event(ctrl('u'));
+    assert_eq!(app.composer.text(), "f");
+
+    // Esc leaves the command line.
+    app.composer.clear();
+    app.composer.paste(":mc");
+    app.event(key(KeyCode::Esc));
+    assert!(app.composer.is_empty());
+    assert_eq!(app.event(ctrl('d')), Action::Quit);
+}
+
+#[test]
+fn a_panel_that_opens_during_a_drag_ends_it() {
+    let mut app = app();
+    app.load(&[assistant("some text to select")], 0);
+    app.autoscroll = 1;
+    app.open_overlay(Box::new(bruh_tui::overlays::Help::open(Vec::new())));
+    assert_eq!(app.autoscroll, 0);
+}
+
+#[test]
+fn what_was_sent_is_recalled_in_its_own_session() {
+    use crossterm::event::KeyCode;
+    use std::path::Path;
+    let (first, second) = (Path::new("/s/first.jsonl"), Path::new("/s/second.jsonl"));
+    let switch = |from: &Path| bruh_tui::link::Recovery {
+        switch_from: Some(from.into()),
+        switched_to: None,
+        reloaded: false,
+        items: vec![],
+        human_turns: 0,
+        status: pb::AgentStatus::default(),
+        context_files: vec![],
+        context_measured: true,
+        running_turn: None,
+        streaming_text: String::new(),
+        streaming_reasoning: String::new(),
+        title: None,
+        title_revision: 0,
+        applied: None,
+        reconnected: None,
+        earlier: None,
+    };
+    let mut app = app();
+    app.composer.paste("only here");
+    app.event(key(KeyCode::Enter));
+    app.recover(&switch(first), Some(second));
+    app.event(key(KeyCode::Up));
+    assert!(app.composer.is_empty());
+    app.recover(&switch(second), Some(first));
+    app.event(key(KeyCode::Up));
+    assert_eq!(app.composer.text(), "only here");
 }

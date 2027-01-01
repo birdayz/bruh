@@ -42,6 +42,10 @@ fn fullscreen_can_interrupt_an_unresponsive_host_during_startup() {
     let mut pty = Pty::spawn(cmd, 100, 25).unwrap();
     until_shown(&mut pty, "opening the session");
     assert!(pty.vt.styled_document().2.is_some());
+    // What is typed meanwhile waits for the composer, not echoed into the frame.
+    pty.type_text("typed early");
+    pty.pump_for(Duration::from_millis(300));
+    assert!(!pty.vt.screen().contains("typed"));
     pty.send(key::CTRL_C);
     pty.wait_for_exit(Duration::from_secs(5));
     assert!(pty.vt.styled_document().2.is_none());

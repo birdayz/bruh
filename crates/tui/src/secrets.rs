@@ -1,7 +1,7 @@
 //! Secret approval/unlock prompt and `:secrets` management panel.
 //!
-//! Presentation and pure navigation only; I/O is dispatched through
-//! [`crate::SecretControl`]. Passwords are held in [`zeroize::Zeroizing`] and
+//! [`RequestPrompt`] and [`Panel`] are presentation and navigation only;
+//! [`Requests`] and [`Manager`] run them against [`crate::SecretControl`]. Passwords are held in [`zeroize::Zeroizing`] and
 //! never echoed in plaintext or written to prompt history or chat drafts.
 
 use std::mem;

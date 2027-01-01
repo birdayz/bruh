@@ -448,7 +448,7 @@ usage are still journaled/accounted on completion or cancellation. Naming has a
 bounded timeout, creates no Started/TurnEnd/stop-check cycle, and emits a typed
 session-name event only after a successful metadata update. Frontends check its
 session identity/revision and preserve pending optimistic manual edits. Names
-update the terminal status, inline window title and web conversation title without polling or
+update the terminal status, window title and web conversation title without polling or
 rewriting the conversation. A truncated first-message preview is only a display
 fallback, never a persisted manual name.
 

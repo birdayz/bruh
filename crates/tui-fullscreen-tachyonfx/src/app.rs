@@ -10,7 +10,7 @@ use std::time::{Duration, Instant};
 use bruh_core::provider::ProviderId;
 use bruh_proto::pb;
 use bruh_tui::Palette;
-use bruh_tui::kit::{self, Places};
+use bruh_tui::kit::{self, Input, Places};
 use bruh_tui::link::{self, Change, News};
 use bruh_tui::names;
 use crossterm::event::{
@@ -158,6 +158,8 @@ pub enum Action {
     QuitBackground,
     Copy(String),
     ToggleMouse,
+    /// Paint every cell again.
+    Redraw,
     /// Open a panel over the transcript.
     Open(Panel),
     /// A `:` command for the root's queue or the session.
@@ -630,7 +632,8 @@ impl App {
                 {
                     self.session_drafts.insert(path.to_owned(), kept);
                 }
-            } else if !left.is_empty() {
+            } else if !left.is_empty() || !self.session_drafts.contains_key(previous) {
+                // Its history too; an empty one does not replace a kept draft.
                 self.session_drafts.insert(previous.clone(), left);
             }
             self.completion = None;
@@ -1979,7 +1982,15 @@ impl App {
         }
         self.message = None;
         match key.code {
-            KeyCode::Char('d') if ctrl => return Action::Quit,
+            // A draft is not thrown away with the conversation.
+            KeyCode::Char('d') if ctrl => {
+                return if self.composer.is_empty() {
+                    Action::Quit
+                } else {
+                    Action::None
+                };
+            }
+            KeyCode::Char('l') if ctrl => return Action::Redraw,
             KeyCode::Char('c') | KeyCode::Char('C') if ctrl && shift => {
                 return self.copy_selection();
             }
@@ -2038,6 +2049,10 @@ impl App {
                     return Action::Stop;
                 }
                 if self.focus == Focus::Composer {
+                    if kit::is_command(self.composer.text()) {
+                        self.composer.clear();
+                        self.completion = None;
+                    }
                     return Action::Stop;
                 }
                 self.focus = Focus::Composer;
@@ -2145,8 +2160,8 @@ impl App {
                         Action::None
                     };
                 }
+                self.composer.edit(Input::submit);
                 if kit::is_command(&text) {
-                    self.composer.clear();
                     return match commands::parse(&text) {
                         Command::Quit => Action::Quit,
                         Command::Fork => Action::Fork,
@@ -2155,6 +2170,7 @@ impl App {
                             Action::None
                         }
                         Command::Browser => Action::Browser,
+                        Command::Redraw => Action::Redraw,
                         Command::BrowserProfile(source) => Action::BrowserProfile(source),
                         Command::Open(panel) => Action::Open(panel),
                         Command::Say(said) => {
@@ -2164,36 +2180,40 @@ impl App {
                         command => Action::Command(command),
                     };
                 }
-                self.composer.clear();
                 self.selection = None;
                 return Action::Submit(text);
             }
-            KeyCode::Backspace => self.composer.backspace(),
-            KeyCode::Delete => self.composer.delete(),
-            KeyCode::Left => self.composer.left(),
-            KeyCode::Right => self.composer.right(),
-            KeyCode::Home => self.composer.home(),
-            KeyCode::End => self.composer.end(),
-            KeyCode::Char('a') if ctrl => self.composer.home(),
-            KeyCode::Char('e') if ctrl => self.composer.end(),
-            KeyCode::Char('u') if ctrl => self.composer.clear(),
+            // What Ctrl-H always meant to a terminal, and some Backspace keys send.
+            KeyCode::Char('h') if ctrl => self.composer.edit(Input::backspace),
+            KeyCode::Backspace => self.composer.edit(Input::backspace),
+            KeyCode::Delete => self.composer.edit(Input::delete),
+            KeyCode::Left => self.composer.go(Input::left),
+            KeyCode::Right => self.composer.go(Input::right),
+            KeyCode::Home => self.composer.go(Input::home),
+            KeyCode::End => self.composer.go(Input::end),
+            KeyCode::Char('a') if ctrl => self.composer.go(Input::home),
+            KeyCode::Char('e') if ctrl => self.composer.go(Input::end),
+            KeyCode::Char('u') if ctrl => self.composer.edit(Input::kill_to_start),
             KeyCode::Char('w') if ctrl => self.composer.delete_word(),
-            KeyCode::Up => {
-                if !self.composer.up() {
-                    if self.composer.is_empty() && !self.mouse {
-                        // A wheel with mouse reporting off arrives as arrows.
-                        self.scroll_by(-NOTCH);
-                    } else if self.composer.is_empty() && !self.blocks.is_empty() {
-                        self.focus = Focus::Transcript;
-                        self.focus_block(self.blocks.len() - 1);
-                    }
+            // A wheel with mouse reporting off arrives as arrows: past the
+            // draft's lines they scroll, and recall nothing into it.
+            KeyCode::Up if !self.mouse => {
+                if !self.composer.go(Input::up) {
+                    self.scroll_by(-NOTCH);
                 }
             }
-            KeyCode::Down => {
-                if !self.composer.down() && self.composer.is_empty() && !self.mouse {
+            KeyCode::Down if !self.mouse => {
+                if !self.composer.go(Input::down) {
                     self.scroll_by(NOTCH);
                 }
             }
+            KeyCode::Up => {
+                if !self.composer.up() && !self.blocks.is_empty() {
+                    self.focus = Focus::Transcript;
+                    self.focus_block(self.blocks.len() - 1);
+                }
+            }
+            KeyCode::Down => self.composer.down(),
             KeyCode::Tab if kit::is_command(self.composer.text()) => self.complete(),
             KeyCode::Tab if !self.blocks.is_empty() => {
                 self.focus = Focus::Transcript;

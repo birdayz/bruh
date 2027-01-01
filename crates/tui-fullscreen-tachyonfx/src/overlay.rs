@@ -1,7 +1,7 @@
 //! A panel over the transcript: the inline terminal's panel
 //! (`bruh_tui::overlays`) drawn into a centred card. The transcript behind it
 //! dims; keys go to the panel until it closes; Esc, or a click outside it,
-//! closes it and the composer has the keys again.
+//! closes it (unless it must be answered) and the composer has the keys again.
 
 use bruh_tui::overlays::{Overlay, Step};
 use crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers, MouseEvent, MouseEventKind};
