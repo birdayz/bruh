@@ -338,7 +338,7 @@ def main():
                                        stdout=subprocess.PIPE, text=True)
             pointer_reply("ready")
         app = [str(pathlib.Path(sys.argv[1]).resolve()),
-               "--provider", "mock/default", "--no-context-files",
+               "--inline", "--provider", "mock/default", "--no-context-files",
                "--no-browser", "--no-desktop", "--resume", str(root / "resume.jsonl")]
         app += ["--storage", "sqlite-jsonl"] if panels or clipboard else ["--no-session"]
         if kind == "kitty":

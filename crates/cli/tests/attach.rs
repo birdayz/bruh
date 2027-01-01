@@ -70,7 +70,7 @@ fn interactive_terminal_automatically_attaches_to_a_running_daemon() {
 #[test]
 fn fullscreen_and_inline_share_a_daemon_conversation() {
     let daemon = Daemon::start_with(harness::daemon::Setup {
-        config: Some("tui:\n  renderer: fullscreen\n"),
+        config: Some("tui:\n  renderer: inline\n"),
         ..harness::daemon::Setup::new(
             r#"{"steps":[
                 {"text":"First answer from the daemon."},
@@ -78,7 +78,7 @@ fn fullscreen_and_inline_share_a_daemon_conversation() {
             ]}"#,
         )
     });
-    let mut full = daemon.terminal(&[]);
+    let mut full = daemon.terminal(&["--fullscreen"]);
     until_shown(&mut full, "Message bruh");
     assert!(full.vt.styled_document().2.is_some());
     full.type_text("first question");
@@ -86,9 +86,9 @@ fn fullscreen_and_inline_share_a_daemon_conversation() {
     until_shown(&mut full, "First answer from the daemon.");
     let journal = journal_with_input(&daemon, "first question");
 
-    // Override the config without disabling automatic attachment. The second
+    // Use the configured renderer with automatic attachment. The second
     // terminal sees history; the first watches the second's turn live.
-    let mut inline = daemon.auto_terminal(&["--inline", "--resume", journal.to_str().unwrap()]);
+    let mut inline = daemon.auto_terminal(&["--resume", journal.to_str().unwrap()]);
     until_shown(&mut inline, "First answer from the daemon.");
     assert!(inline.vt.styled_document().2.is_none());
     inline.type_text("second question");

@@ -369,7 +369,7 @@ window_padding_width 0
 
 Foot 1.27 cannot bottom-align its grid.
 
-### Terminal resizing
+### Inline terminal resizing
 
 After a width change settles, the TUI rewraps the displayed conversation, including
 Markdown lists and tables. A height-only change, such as a phone's on-screen
@@ -385,7 +385,7 @@ even while a response is streaming.
 
 ```yaml
 tui:
-  renderer: fullscreen          # fullscreen (default) | inline
+  renderer: inline              # default: fullscreen
   scrollback-items: 30          # 0 rewrites everything
   resize-scrollback: preserve   # default: rebuild; keeps earlier terminal history
   theme: auto                   # full screen only: auto | dark | light
