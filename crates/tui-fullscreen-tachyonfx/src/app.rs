@@ -275,6 +275,8 @@ pub struct App {
     /// Initial history is in: blocks from now on are new, and fade in.
     pub live: bool,
     pub quit: Quit,
+    /// A turn failed: whether its provider wants a login is still to ask.
+    pub sign_in_due: bool,
     /// Human turns this terminal sent, for the exit summary.
     pub sent: usize,
     /// The panel open over the transcript.
@@ -441,6 +443,7 @@ impl App {
             frame: 0,
             live: false,
             quit: Quit::default(),
+            sign_in_due: false,
             sent: 0,
             overlay: None,
             speech: None,
@@ -650,6 +653,7 @@ impl App {
             ));
         }
         self.switching = false;
+        self.sign_in_due = false;
         let same_turn = self.running_turn.is_some()
             && self.running_turn == recovery.running_turn
             && recovery.switch_from.is_none();
@@ -1237,6 +1241,7 @@ impl App {
         let stopped = ended.reason.as_known() == Some(pb::turn_ended::Reason::REASON_STOPPED);
         let failed = !ended.error.is_empty();
         if failed && !stopped {
+            self.sign_in_due = true;
             self.push(Kind::Note {
                 rows: vec![Line::styled(
                     format!("✘ {}", ended.error),
@@ -1896,6 +1901,7 @@ impl App {
         match step {
             Step::Stay => {}
             Step::Close => self.close_overlay(),
+            Step::Copy(text) => return Action::Copy(text),
             Step::Said(said) => {
                 self.close_overlay();
                 self.message = Some(said);

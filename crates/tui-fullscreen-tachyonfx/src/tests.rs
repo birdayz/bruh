@@ -1511,3 +1511,28 @@ fn what_was_sent_is_recalled_in_its_own_session() {
     app.event(key(KeyCode::Up));
     assert_eq!(app.composer.text(), "only here");
 }
+
+#[test]
+fn only_a_failed_turn_asks_whether_its_provider_wants_a_login() {
+    use bruh_tui::link::{Change, News};
+    use pb::turn_ended::Reason;
+    for (error, reason, due) in [
+        ("401 Unauthorized", Reason::default(), true),
+        ("", Reason::default(), false),
+        ("interrupted", Reason::REASON_STOPPED, false),
+    ] {
+        let mut app = app();
+        app.load(&[user("hello")], 1);
+        app.news(News::Started(1), Default::default);
+        let ended = pb::TurnEnded {
+            error: error.into(),
+            reason: reason.into(),
+            ..Default::default()
+        };
+        app.news(
+            News::Root(Change::TurnEnded(Box::new(ended))),
+            Default::default,
+        );
+        assert_eq!(app.sign_in_due, due, "{error:?}");
+    }
+}

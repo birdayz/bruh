@@ -111,6 +111,9 @@ moves through a panel's rows.
 (`:compact`, `:effort [level]`, `:name [text|-]`, `:cd`, `:pwd`, the panels,
 `:secrets`, `:q`); Tab completes and the composer's last row lists what fits.
 
+Ctrl-P signs in to a provider that wants a login, and a turn that fails for
+want of one offers it.
+
 A secret approval or vault unlock an agent waits for opens its prompt by
 itself, once no other panel is open. It stays until it is answered; the draft
 is kept.
@@ -169,8 +172,7 @@ On exit the transcript's last 2,000 rows are written to the normal screen
 
 ## Not here
 
-Provider sign-in from the picker, viewing another agent's conversation,
-`--think` expansion, status palette
+Viewing another agent's conversation, `--think` expansion, status palette
 customization,
 `:delivery`, `:diagnostics`, `:scripts`, plugin commands, queued-message
 previews, images, the script call log past what a result itemized

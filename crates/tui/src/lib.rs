@@ -2572,7 +2572,7 @@ fn needs_login(list: &pb::ListProvidersResponse, provider: &ProviderId) -> bool 
 }
 
 /// Whether the host can sign in to `provider` interactively.
-fn supports_login(list: &pb::ListProvidersResponse, provider: &ProviderId) -> bool {
+pub fn supports_login(list: &pb::ListProvidersResponse, provider: &ProviderId) -> bool {
     listed(list, provider).is_some_and(|provider| provider.interactive_login)
 }
 
@@ -2639,170 +2639,41 @@ fn login(
     })
 }
 
-/// Run one provider's browser login on a full-screen panel. The second factor
-/// — a security key, a passkey — is the browser's business; this only hands
-/// over the URL and waits for the redirect or a pasted code. Hold the modal
-/// until dismissal even if the provider finishes while a paste is in flight.
-/// `None` when the human cancelled.
+/// Run one provider's browser login ([`overlays::SignIn`]) on `panel`. `None`
+/// when the human cancelled.
 async fn sign_in(
     panel: &mut impl ProviderPanel,
     keys: &mut Keys,
     providers: &Arc<dyn link::Providers>,
     provider: &ProviderId,
 ) -> Result<Option<Result<()>>> {
-    let (url_tx, mut url_rx) = tokio::sync::oneshot::channel();
-    let mut url_pending = true;
-    let (manual_tx, manual_rx) = tokio::sync::oneshot::channel();
-    let mut manual_tx = Some(manual_tx);
-    let mut authorization_url: Option<String> = None;
-    let mut authorization = Input::new();
-    let mut authenticating = login(providers.clone(), provider.clone(), url_tx, manual_rx);
-    let title = format!("Sign in to {}", provider.label());
-    let notice = listed(&providers.list(), provider)
-        .filter(|entry| entry.interactive_login)
-        .and_then(|entry| entry.login_notice.clone());
-    let mut clipboard = None;
-    let completed = loop {
-        panel.draw(|f| {
-            let area = panel::shell(
-                f,
-                &title,
-                "Model / browser authorization",
-                panel::hints(&[
-                    ("Enter", "submit"),
-                    ("Ctrl-Y", "copy URL"),
-                    ("Esc", "cancel"),
-                ]),
-            );
-            let mut text = match &authorization_url {
-                None => vec![Line::styled("Starting sign-in…", panel::muted())],
-                Some(url) => vec![
-                    Line::styled(
-                        "Finish signing in in the browser; a security key or passkey \
-                         prompt appears there.",
-                        panel::muted(),
-                    ),
-                    Line::styled(
-                        clipboard.unwrap_or("Open this authorization URL (Ctrl-Y copies it):"),
-                        panel::muted(),
-                    ),
-                    Line::raw(url.as_str()),
-                    Line::raw(""),
-                    Line::styled(
-                        "If the browser is elsewhere, paste the final redirect URL or \
-                         authorization code:",
-                        panel::title(),
-                    ),
-                    Line::raw(if manual_tx.is_some() {
-                        format!("> {}", "•".repeat(authorization.text().chars().count()))
-                    } else {
-                        "Code submitted; waiting for the provider…".into()
-                    }),
-                ],
-            };
-            if let Some(notice) = &notice {
-                text.splice(0..0, notice.lines().map(Line::raw).chain([Line::raw("")]));
-            }
-            f.render_widget(
-                Paragraph::new(text).wrap(ratatui::widgets::Wrap { trim: false }),
-                area,
-            );
-        })?;
-        tokio::select! {
-            result = &mut authenticating => break Some(result),
-            url = &mut url_rx, if url_pending => {
-                // A oneshot is consumed on either success or sender closure.
-                // Login may finish without ever publishing a URL; never poll
-                // that completed receiver again while authentication continues.
-                url_pending = false;
-                authorization_url = url.ok();
-            }
-            event = keys.read_event() => match event {
-                Some(Ok(TermEvent::Key(key))) if key.kind == KeyEventKind::Press => {
-                    let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
-                    match key.code {
-                        KeyCode::Esc => break None,
-                        KeyCode::Char('c') if ctrl => break None,
-                        KeyCode::Char('y') if ctrl => {
-                            if let Some(url) = &authorization_url {
-                                clipboard = Some(if panel.copy_url(url).is_ok() {
-                                    "Clipboard copy requested:"
-                                } else {
-                                    "Clipboard unavailable; open this URL manually:"
-                                });
-                            }
-                        }
-                        KeyCode::Enter if authorization_url.is_some() && !authorization.is_empty() => {
-                            if let Some(tx) = manual_tx.take() {
-                                let _ = tx.send(authorization.text().to_string());
-                                authorization.clear();
-                            }
-                        }
-                        KeyCode::Char(c) if !ctrl && authorization_url.is_some() && manual_tx.is_some() => {
-                            authorization.insert(c);
-                        }
-                        KeyCode::Backspace => authorization.backspace(),
-                        KeyCode::Delete => authorization.delete(),
-                        KeyCode::Left => authorization.left(),
-                        KeyCode::Right => authorization.right(),
-                        KeyCode::Home => authorization.home(),
-                        KeyCode::End => authorization.end(),
-                        _ => {}
-                    }
-                }
-                Some(Ok(TermEvent::Paste(text))) if authorization_url.is_some() && manual_tx.is_some() => {
-                    authorization.insert_str(&text);
-                }
-                Some(Ok(_)) => {}
-                Some(Err(_)) | None => return Ok(None),
-            }
+    use overlays::{Overlay as _, SignIn, Step};
+    let mut sign_in = SignIn::open(providers.clone(), provider.clone());
+    loop {
+        panel.draw(|frame| sign_in.draw(frame))?;
+        if sign_in.asks() && !keys.drain() {
+            break;
         }
-    };
-    drop(authenticating);
-    drop(authorization);
-    drop(authorization_url);
-    drop(url_rx);
-    drop(manual_tx);
-
-    // After an automatic callback, a pasted redirect and Enter may already
-    // be queued or still arrive while the human is looking at this panel.
-    // Enter is never dismissal: only a fresh Esc (or Ctrl-C) releases input.
-    if let Some(result) = &completed
-        && keys.drain()
-    {
-        let status = if result.is_ok() {
-            "Sign-in complete"
-        } else {
-            "Sign-in failed"
-        };
-        let dismiss = |key: KeyEvent| {
-            key.kind == KeyEventKind::Press
-                && (key.code == KeyCode::Esc
-                    || (key.code == KeyCode::Char('c')
-                        && key.modifiers.contains(KeyModifiers::CONTROL)))
-        };
-        loop {
-            panel.draw(|f| {
-                let area = panel::shell(
-                    f,
-                    &title,
-                    "Model / browser authorization",
-                    panel::hints(&[("Esc", "close")]),
-                );
-                f.render_widget(
-                    Paragraph::new(vec![Line::raw(status), Line::raw("Press Esc to continue.")]),
-                    area,
-                );
-            })?;
-            match keys.read_event().await {
-                Some(Ok(TermEvent::Key(key))) if dismiss(key) => break,
-                Some(Ok(_)) => {}
+        let step = tokio::select! {
+            step = sign_in.changed() => step,
+            event = keys.read_event() => match event {
+                Some(Ok(TermEvent::Key(key))) if key.kind == KeyEventKind::Press => sign_in.key(key),
+                Some(Ok(TermEvent::Paste(text))) => {
+                    sign_in.paste(&text);
+                    Step::Stay
+                }
+                Some(Ok(_)) => Step::Stay,
                 Some(Err(_)) | None => break,
-            }
+            },
+        };
+        match step {
+            Step::Said(_) => break,
+            Step::Copy(url) if panel.copy_url(&url).is_err() => sign_in.not_copied(),
+            _ => {}
         }
     }
     let _ = keys.drain();
-    Ok(completed)
+    Ok(sign_in.outcome())
 }
 
 /// What the picker offers for provider `name`, as `entry` (its listing, when

@@ -557,6 +557,7 @@ authorization material is stored in the journal or published via `Watch`. The
 terminal sign-in panel masks manual input. When the provider finishes, the
 panel keeps terminal input until explicitly dismissed with Esc, discarding
 any pasted callback and trailing keystrokes instead of passing them to chat.
+Both renderers show this panel; full screen shows it as a card.
 
 ## The attached terminal
 
