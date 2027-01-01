@@ -94,7 +94,7 @@ def build():
         shutil.copy(path, OUT)
     icons = SITE / "icons"
     shutil.copy(icons / "LICENSE", OUT / "lucide-license.txt")
-    for name in ("tui-coding.gif", "web-script.png", "web-approval.png"):
+    for name in ("tui-coding.gif", "web-approval.png"):
         shutil.copy(ROOT / "docs/images" / name, OUT)
 
     env = Environment(loader=FileSystemLoader(SITE), autoescape=True, undefined=StrictUndefined)

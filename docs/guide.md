@@ -156,7 +156,7 @@ usage. No Node runtime or separate client installation is needed.
 See [web setup, Tailscale access, and verification](web.md).
 
 To keep conversations running when a terminal disconnects, start a daemon and
-attach explicitly:
+attach to it:
 
 ```sh
 bruh daemon                                # owner-only Unix socket; no TCP listener
@@ -167,7 +167,9 @@ bruh daemon --web                          # also serve the browser on 127.0.0.1
 
 `--http` also enables HTTP, as does `--listen <IP:port>`; `bruh web` keeps its
 browser-first behavior. `--socket <path>` selects the socket on the server and
-attached client. Ordinary `bruh` remains in-process. Attached terminals and
+attached client. Plain `bruh` also attaches when a daemon is running, unless it
+was given an option a daemon cannot take, such as `--no-session`; without a
+daemon it runs in-process. Attached terminals and
 browsers use the same typed Protobuf `BruhService` and `Watch` stream, with no
 second protocol or exact-build handshake. A signal or terminal loss detaches
 without stopping daemon work; normal Quit stops the current turn before
@@ -658,8 +660,9 @@ Use the [MCP example](examples/config/mcp.yaml) to add servers to
 an installed process; `http` connects to a service.
 
 Both transports use the official [`rmcp` Rust SDK](https://github.com/modelcontextprotocol/rust-sdk).
-HTTP means Streamable HTTP, not the older HTTP+SSE transport. HTTPS is required
-except for loopback development servers.
+HTTP means Streamable HTTP, with a fallback to the older HTTP+SSE transport when
+a server rejects it; `transport: streamable_http` or `transport: sse` selects one.
+HTTPS is required except for loopback development servers.
 
 **Ctrl-M** (or **`:mcp`**) opens the server list. Use ↑/↓ and Enter to open a
 server's details, see its state and tool count, and choose an action:
