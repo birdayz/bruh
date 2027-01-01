@@ -220,7 +220,7 @@ flags change plain or one-shot output.
 
 ### Full-screen colours
 
-The full-screen terminal (`--fullscreen`) draws Tokyo Night and adapts each
+The full-screen terminal draws Tokyo Night and adapts each
 frame to the terminal. `tui` says what to adapt to; `auto` (the default)
 detects it:
 

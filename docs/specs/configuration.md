@@ -238,7 +238,7 @@ refuse nesting remain direct rather than becoming unreachable.
 This is an exposure policy, not the destructive `--only` allow-list. The managed
 policy is shared by existing and future child agents, applies to late tool
 registration, and changes at the next model-step snapshot in CLI/TUI and
-web. Omitting the section restores standard mode; invalid modes retain the last
+web. Omitting the section restores script mode; invalid modes retain the last
 accepted configuration. Nestable source-nested tools stay nested in non-standard
 modes, and the no-coordinator fallback is unchanged. Minimal and script modes
 therefore also override a request to advertise MCP tools directly while `script`
