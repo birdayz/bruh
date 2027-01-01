@@ -10,6 +10,8 @@ use anyhow::Result;
 use bruh_core::provider::ProviderId;
 use bruh_proto::pb;
 use crossterm::event::{Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
+#[cfg(not(test))]
+use crossterm::terminal::size as terminal_size;
 use futures_util::future::BoxFuture;
 use futures_util::{StreamExt, stream::BoxStream};
 use pb::__buffa::oneof::save_provider_setup_response::Result as Saved;
@@ -22,6 +24,12 @@ use ratatui::widgets::{Paragraph, Wrap};
 use crate::input::Input;
 use crate::overlays::{CHANGED, Overlay, SignIn, Step, select_action};
 use crate::{link, panel, view};
+
+// In-memory test frames do not belong to the developer's terminal.
+#[cfg(test)]
+fn terminal_size() -> std::io::Result<(u16, u16)> {
+    Ok((u16::MAX, u16::MAX))
+}
 
 pub const RETRY_HINT: &str = "Use :setup to check or change your provider.";
 
@@ -62,8 +70,8 @@ pub struct Setup {
     /// Why the last call came to nothing.
     problem: Option<String>,
     asks: bool,
-    /// The current frame disclosed the missing item and the full download action.
-    install_shown: bool,
+    /// Terminal size when the missing item and full download action were shown.
+    install_shown: Option<(u16, u16)>,
     done: Option<Done>,
     /// The conversation the result is selected in, as it was when this opened.
     conversation: Option<(Arc<dyn link::Queue>, u64)>,
@@ -130,7 +138,7 @@ impl Setup {
             view: View::List,
             problem: None,
             asks: false,
-            install_shown: false,
+            install_shown: None,
             done: None,
             conversation: None,
         }
@@ -245,7 +253,7 @@ impl Setup {
             ..Default::default()
         });
         self.problem = None;
-        self.install_shown = false;
+        self.install_shown = None;
         self.work = Some(Work::Prepare {
             stream,
             progress: "Checking requirements…".into(),
@@ -754,7 +762,7 @@ impl Overlay for Setup {
                             || item.action.trim().is_empty()
                             || action.iter().any(|line| line.width() > width)
                         {
-                            self.install_shown = false;
+                            self.install_shown = None;
                             frame.render_widget(ratatui::widgets::Clear, frame.area());
                             frame.render_widget(
                                 Paragraph::new(
@@ -765,8 +773,13 @@ impl Overlay for Setup {
                             );
                             return;
                         }
-                        self.asks |= !self.install_shown;
-                        self.install_shown = true;
+                        // The live fullscreen panel is a card, smaller than the terminal.
+                        let area = frame.area();
+                        let shown = terminal_size()
+                            .ok()
+                            .filter(|&(w, h)| w >= area.width && h >= area.height);
+                        self.asks |= shown.is_some() && self.install_shown != shown;
+                        self.install_shown = shown;
                     }
                     lines.extend(missing);
                     if !item.error.is_empty() {
@@ -850,9 +863,16 @@ impl Overlay for Setup {
                             .iter()
                             .find(|line| !line.met)
                             .is_some_and(|line| line.installable);
-                        if !install || self.install_shown {
-                            self.prepare(install);
+                        // Input can beat SIGWINCH to the reader. Never accept Enter
+                        // against the pre-resize disclosure in that case.
+                        if install
+                            && (self.install_shown.is_none()
+                                || self.install_shown != terminal_size().ok())
+                        {
+                            self.install_shown = None;
+                            return Step::Stay;
                         }
+                        self.prepare(install);
                     }
                     _ => {}
                 }
@@ -881,7 +901,7 @@ impl Overlay for Setup {
     }
 
     fn resized(&mut self) {
-        self.install_shown = false;
+        self.install_shown = None;
     }
 
     fn asks(&mut self) -> bool {
