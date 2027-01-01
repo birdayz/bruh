@@ -39,10 +39,13 @@ pub struct Done {
 impl Done {
     /// A resume or explicit model can override the one offered by setup.
     pub fn greeting(&self, model: &str) -> String {
-        format!(
-            "{} · {model}{} · Ctrl-P changes the model",
-            self.label, self.stored
-        )
+        let tail = format!("{} · Ctrl-P: model", self.stored);
+        let room = 80usize.saturating_sub(Line::raw(tail.as_str()).width());
+        let mut name = format!("{} · {model}", self.label);
+        if Line::raw(name.as_str()).width() > room {
+            name = format!("{}/{model}", self.provider.label());
+        }
+        format!("{}{tail}", view::clip_columns(&name, room))
     }
 }
 
@@ -221,7 +224,7 @@ impl Setup {
             self.view = View::Connect(self.form());
         } else if row.interactive_login {
             let Some(id) = self.id() else { return };
-            let sign_in = SignIn::open(self.providers.clone(), id);
+            let sign_in = SignIn::with_notice(self.providers.clone(), id, row.login_notice.clone());
             self.view = View::SignIn(Box::new(sign_in));
         } else {
             self.view = View::Connect(Form::default());
@@ -273,11 +276,15 @@ impl Setup {
         let key = form.map(|form| form.key.text().trim()).unwrap_or_default();
         let address = form
             .map(|form| form.address.text().trim())
-            .filter(|address| row.address.as_deref().is_some_and(|used| !key.is_empty() || used != *address));
+            .filter(|address| {
+                row.address
+                    .as_deref()
+                    .is_some_and(|used| !key.is_empty() || used != *address)
+            });
         let request = pb::SaveProviderSetupRequest {
             provider: row.id.clone(),
             // Left empty, the key in use stays, unless it is another address's.
-            key: (!key.is_empty() || address.is_some()).then(|| key.to_string()),
+            key: (row.takes_key && (!key.is_empty() || address.is_some())).then(|| key.to_string()),
             address: address.map(String::from),
             model,
             select: self.selects(),
@@ -768,7 +775,7 @@ impl Overlay for Setup {
             return Step::Close;
         }
         if matches!(self.work, Some(Work::Save(..) | Work::Prepare { .. })) {
-            // Dropping the call cancels it; nothing is saved before its end.
+            // Esc can cancel the check, not a commit already in progress.
             if key.code == KeyCode::Esc {
                 self.work = None;
             }

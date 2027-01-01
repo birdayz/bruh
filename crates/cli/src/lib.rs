@@ -172,6 +172,7 @@ Keys (interactive):
                         cannot report shift-enter)
   enter, mid-turn       queue the message behind the one running
   ctrl-p                provider/model/effort picker
+  :setup                set up a provider or change its credentials
   ctrl-f                fork the current session and open the fork
   ctrl-o                a script's whole trace: source, every call with its
                         arguments and result, logs, returned value (:scripts)

@@ -634,7 +634,9 @@ impl App {
     fn draw_status(&mut self, buf: &mut Buffer, area: Rect) {
         // Setup already names the provider and model. Give the greeting the
         // whole line so the key location and model shortcut are visible.
-        if self.after_setup && !self.opening && self.toast.is_none()
+        if self.setup_greeting == self.message
+            && !self.opening
+            && self.toast.is_none()
             && let Some(message) = &self.message
         {
             self.map.pill = Rect::default();

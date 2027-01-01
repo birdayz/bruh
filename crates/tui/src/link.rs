@@ -160,7 +160,7 @@ pub trait Setup: Send + Sync {
         &self,
         request: pb::PrepareProviderSetupRequest,
     ) -> BoxStream<'static, Result<pb::PrepareProviderSetupResponse>>;
-    /// Dropping it before the host saved leaves everything as it was.
+    /// Dropping the check cancels it. A write already started still finishes.
     fn save(
         &self,
         request: pb::SaveProviderSetupRequest,

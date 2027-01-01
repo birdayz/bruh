@@ -81,7 +81,7 @@ fn start(home: &Path, env: &[(&str, &str)], args: &[&str]) -> Pty {
         .envs(env.iter().copied())
         .args(args)
         .current_dir(home);
-    Pty::spawn(cmd, 100, 32).unwrap()
+    Pty::spawn(cmd, 80, 24).unwrap()
 }
 
 fn shows(pty: &mut Pty, text: &str) {
@@ -105,7 +105,7 @@ fn a_new_user_enters_a_key_and_gets_an_answer_in_both_terminals() {
         pty.send(b"\x15");
         pty.send(&key::paste(GOOD));
         pty.send(key::ENTER);
-        shows(&mut pty, "Ctrl-P changes the model");
+        shows(&mut pty, "Ctrl-P: model");
         assert!(!pty.vt.screen().contains("Set up a provider"));
         pty.type_text("hi");
         pty.send(key::ENTER);
@@ -139,6 +139,10 @@ fn a_new_user_enters_a_key_and_gets_an_answer_in_both_terminals() {
 }
 
 fn choose_deepseek(pty: &mut Pty) {
+    choose_key(pty, "› DeepSeek");
+}
+
+fn choose_key(pty: &mut Pty, target: &str) {
     let marked = |screen: &str| {
         screen
             .lines()
@@ -147,7 +151,7 @@ fn choose_deepseek(pty: &mut Pty) {
     };
     for _ in 0..15 {
         let current = marked(&pty.vt.screen()).expect("marked provider");
-        if current.contains("› DeepSeek") {
+        if current.contains(target) {
             pty.send(key::ENTER);
             shows(pty, "Stored in ~/.bruh/credentials.json");
             return;
@@ -157,7 +161,7 @@ fn choose_deepseek(pty: &mut Pty) {
             marked(&vt.screen()).is_some_and(|row| row != current)
         });
     }
-    panic!("DeepSeek missing: {}", pty.vt.screen());
+    panic!("{target} missing: {}", pty.vt.screen());
 }
 
 fn ask(pty: &mut Pty, reply: &str) {
@@ -184,7 +188,7 @@ fn one_enter_uses_a_local_server_then_setup_switches_the_live_conversation() {
         let mut pty = start(home.path(), &env, args);
         shows(&mut pty, "running, 1 model");
         pty.send(key::ENTER);
-        shows(&mut pty, "Ctrl-P changes the model");
+        shows(&mut pty, "Ctrl-P: model");
         ask(&mut pty, "Hello from local deepseek-flash.");
         pty.type_text(":setup");
         pty.send(key::ENTER);
@@ -193,6 +197,14 @@ fn one_enter_uses_a_local_server_then_setup_switches_the_live_conversation() {
         pty.send(&key::paste(GOOD));
         pty.send(key::ENTER);
         shows(&mut pty, "key in ~/.bruh/credentials.json");
+        pty.settle();
+        assert!(
+            pty.vt
+                .screen()
+                .contains("key in ~/.bruh/credentials.json · Ctrl-P: model"),
+            "{}",
+            pty.vt.screen()
+        );
         ask(&mut pty, "Hello from keyed deepseek-flash.");
         finish(&mut pty);
     }
@@ -243,6 +255,62 @@ fn an_attached_terminal_can_cancel_then_repair_an_explicit_provider() {
 }
 
 #[test]
+fn a_daemon_provider_can_be_repaired_with_an_explicit_attach_model() {
+    let home = tempfile::tempdir().unwrap();
+    let base = server(false);
+    let socket = home.path().join("d.sock");
+    let socket = socket.to_str().unwrap();
+    let mut daemon = start(
+        home.path(),
+        &[("DEEPSEEK_BASE_URL", &base)],
+        &[
+            "daemon",
+            "--socket",
+            socket,
+            "--provider",
+            "deepseek/default",
+        ],
+    );
+    shows(&mut daemon, "bruh daemon:");
+    let mut pty = start(
+        home.path(),
+        &[],
+        &[
+            "--attach",
+            "--socket",
+            socket,
+            "--provider",
+            "deepseek/default",
+            "--model",
+            MODEL,
+        ],
+    );
+    shows(&mut pty, "platform.deepseek.com");
+    pty.send(&key::paste(GOOD));
+    pty.send(key::ENTER);
+    shows(&mut pty, "DeepSeek · deepseek-flash");
+    ask(&mut pty, "Hello from keyed deepseek-flash.");
+    finish(&mut pty);
+}
+
+#[test]
+fn choosing_the_builtin_provider_keeps_the_explicit_model() {
+    let home = tempfile::tempdir().unwrap();
+    let base = server(false);
+    let mut pty = start(
+        home.path(),
+        &[("ANTHROPIC_BASE_URL", &base)],
+        &["--model", "chosen-model"],
+    );
+    shows(&mut pty, "Coding subscription");
+    choose_key(&mut pty, "› Anthropic");
+    pty.send(&key::paste(GOOD));
+    pty.send(key::ENTER);
+    shows(&mut pty, "Anthropic · chosen-model");
+    finish(&mut pty);
+}
+
+#[test]
 fn switching_away_from_an_explicit_provider_drops_its_model_and_effort() {
     let home = tempfile::tempdir().unwrap();
     let url = format!("{}/v1", server(true));
@@ -264,7 +332,7 @@ fn switching_away_from_an_explicit_provider_drops_its_model_and_effort() {
     pty.send(b"\x1b[H");
     shows(&mut pty, "› OpenAI-compatible server");
     pty.send(key::ENTER);
-    shows(&mut pty, "Ctrl-P changes the model");
+    shows(&mut pty, "Ctrl-P: model");
     ask(&mut pty, "Hello from local deepseek-flash.");
     finish(&mut pty);
 }
@@ -319,7 +387,7 @@ fn an_unchecked_key_refused_on_the_first_turn_points_back_to_setup() {
         pty.send(key::ENTER);
         shows(&mut pty, "Ctrl-S save anyway");
         pty.send(b"\x13");
-        shows(&mut pty, "Ctrl-P changes the model");
+        shows(&mut pty, "Ctrl-P: model");
         ask(&mut pty, "Use :setup to check or change your provider.");
         finish(&mut pty);
     }

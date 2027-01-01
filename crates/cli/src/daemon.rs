@@ -70,7 +70,9 @@ pub async fn run(
         .get(&opts.provider)
         .ok_or_else(|| anyhow::anyhow!("unknown provider `{}`", opts.provider))?;
     if provider.ready().is_err() {
-        eprintln!("The default provider is not ready. Run `bruh` in a terminal to set up a provider.");
+        eprintln!(
+            "The default provider is not ready. Run `bruh` in a terminal to set up a provider."
+        );
     }
     let root = default_sessions_dir()
         .parent()

@@ -2603,12 +2603,9 @@ fn login(
     use futures_util::StreamExt as _;
     use pb::__buffa::oneof::start_provider_login_response::Update;
 
-    let supported = supports_login(&providers.list(), &provider);
+    // The panel checked support against its listing. The host resolves the
+    // instance again; the conversation's cached provider list may predate it.
     Box::pin(async move {
-        anyhow::ensure!(
-            supported,
-            "This provider does not support interactive sign-in"
-        );
         // Cancelling the panel drops this future, and with it the host's
         // response stream. There is no background sign-in to rejoin.
         tokio::time::timeout(Duration::from_secs(310), async {
@@ -4926,12 +4923,15 @@ impl Ui {
             }
             Finished::Selection(selection) => {
                 self.selected(selection);
-                self.message = Some(format!(
-                    "switched to {}/{} · effort {} — cache is cold",
-                    self.status.provider.label(),
-                    self.status.model,
-                    self.status.effort
-                ));
+                // :setup already says what was selected and where the key went.
+                if self.message.is_none() || self.message != self.opts.greeting {
+                    self.message = Some(format!(
+                        "switched to {}/{} · effort {} — cache is cold",
+                        self.status.provider.label(),
+                        self.status.model,
+                        self.status.effort
+                    ));
+                }
             }
             Finished::Directory(moved) => self.moved(moved),
             Finished::Name(name) => {

@@ -216,7 +216,7 @@ async fn one_screen_groups_providers_and_one_enter_takes_what_was_found() {
     let inbox = Arc::new(fake::Queue::new());
     let mut setup = setup.selecting(inbox.clone());
     press(&mut setup, KeyCode::Enter);
-    let line = "Gemini API · gemini-flash · Ctrl-P changes the model";
+    let line = "Gemini API · gemini-flash · Ctrl-P: model";
     assert_eq!(advance(&mut setup).await, Step::Said(line.into()));
     assert_eq!(
         inbox.inbox.lock().unwrap().actions[0].action.as_option(),
@@ -375,6 +375,23 @@ async fn a_new_server_key_always_names_the_address_shown() {
 }
 
 #[tokio::test]
+async fn changing_a_keyless_servers_address_sends_no_key() {
+    let mut host = host(vec![saved("m")]);
+    Arc::get_mut(&mut host).unwrap().offer.providers[4].takes_key = false;
+    let mut setup = open(&host, Some("server")).await;
+    control(&mut setup, 'u');
+    setup.paste("https://other.example/v1");
+    press(&mut setup, KeyCode::Enter);
+    assert!(matches!(advance(&mut setup).await, Step::Said(_)));
+    let saves = host.saves.lock().unwrap();
+    assert!(saves[0].key.is_none());
+    assert_eq!(
+        saves[0].address.as_deref(),
+        Some("https://other.example/v1")
+    );
+}
+
+#[tokio::test]
 async fn a_ready_provider_without_fields_can_retry_and_save_anyway() {
     let mut host = host(vec![problem("offline"), problem("offline"), saved("m")]);
     Arc::get_mut(&mut host).unwrap().offer.providers[0].takes_key = false;
@@ -402,14 +419,16 @@ async fn sign_in_saves_only_after_success_and_dismissal() {
             completion: Mutex::new(Some(completion)),
         });
         let mut host = host(vec![saved("m")]);
-        let provider = ProviderId::new("dispatch", "work");
+        // The setup listing is fresher than LoginOnly’s cached dispatch/work.
+        let provider = ProviderId::new("dispatch", "added");
         let id = pb::ProviderIdentity {
-            name: "work".into(),
+            name: "added".into(),
             ..identity("dispatch")
         };
         Arc::get_mut(&mut host).unwrap().offer.providers = vec![pb::SetupProvider {
             id: id.clone().into(),
             interactive_login: true,
+            login_notice: Some("New account notice".into()),
             ..row("dispatch", "Dispatch", "Other", "")
         }];
         let mut setup = Setup::open(host.clone(), login.clone(), Some(provider));
@@ -418,7 +437,8 @@ async fn sign_in_saves_only_after_success_and_dismissal() {
         setup.paste(KEY);
         let shown = drawn(&mut setup, 80, 24);
         assert!(
-            shown.contains("login.invalid")
+            shown.contains("New account notice")
+                && shown.contains("login.invalid")
                 && shown.contains(&"•".repeat(KEY.len()))
                 && !shown.contains(KEY),
             "{shown}"

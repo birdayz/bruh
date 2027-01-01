@@ -621,7 +621,7 @@ async fn run(
         app.title = shown.name.filter(|name| !name.is_empty());
         app.title_revision = shown.revision;
     }
-    app.after_setup = opts.greeting.is_some();
+    app.setup_greeting = opts.greeting.clone();
     app.message = opts.greeting.take();
     app.load(&items, human_turns);
     app.replace_panel(panel.borrow_and_update().clone());

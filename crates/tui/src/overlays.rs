@@ -85,7 +85,11 @@ fn ctrl(key: &KeyEvent, c: char) -> bool {
     key.modifiers.contains(KeyModifiers::CONTROL) && key.code == KeyCode::Char(c)
 }
 
-pub(crate) fn select_action(provider: &ProviderId, model: String, effort: Option<String>) -> pb::ActionSpec {
+pub(crate) fn select_action(
+    provider: &ProviderId,
+    model: String,
+    effort: Option<String>,
+) -> pb::ActionSpec {
     link::action(ActionKind::Select(Box::new(pb::ActionSelect {
         provider: pb::ProviderIdentity {
             r#type: provider.kind.clone(),
@@ -346,12 +350,22 @@ pub struct SignIn {
 
 impl SignIn {
     pub fn open(providers: Arc<dyn link::Providers>, provider: ProviderId) -> Self {
+        let notice = listed(&providers.list(), &provider)
+            .filter(|entry| entry.interactive_login)
+            .and_then(|entry| entry.login_notice.clone());
+        Self::with_notice(providers, provider, notice)
+    }
+
+    /// Setup has a fresher listing than the conversation's provider cache.
+    pub(crate) fn with_notice(
+        providers: Arc<dyn link::Providers>,
+        provider: ProviderId,
+        notice: Option<String>,
+    ) -> Self {
         let (url_tx, url_rx) = oneshot::channel();
         let (manual_tx, manual_rx) = oneshot::channel();
         SignIn {
-            notice: listed(&providers.list(), &provider)
-                .filter(|entry| entry.interactive_login)
-                .and_then(|entry| entry.login_notice.clone()),
+            notice,
             login: Some(crate::login(providers, provider.clone(), url_tx, manual_rx)),
             provider,
             url_rx: Some(url_rx),

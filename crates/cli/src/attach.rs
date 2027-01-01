@@ -265,8 +265,14 @@ async fn first_setup(
     // The calls of a conversation's link, with none behind it.
     let (news, _) = mpsc::unbounded_channel();
     let (recoveries, _) = mpsc::unbounded_channel();
-    let link = Link::new(client.clone(), String::new(), State::default(), news, recoveries)
-        .with_providers(list_providers(client).await?);
+    let link = Link::new(
+        client.clone(),
+        String::new(),
+        State::default(),
+        news,
+        recoveries,
+    )
+    .with_providers(list_providers(client).await?);
     let link = Arc::new(link);
     let chosen = Some(&not_ready.0).filter(|not_ready| not_ready.chosen);
     let start = chosen.and_then(|not_ready| not_ready.provider.as_option());
@@ -362,16 +368,25 @@ async fn run_on(
         };
         // Setup has a screen of its own.
         drop(screen.take());
-        let Some(done) = first_setup(&client, &not_ready, opts.resume.is_some(), exit).await? else {
+        let Some(done) = first_setup(&client, &not_ready, opts.resume.is_some(), exit).await?
+        else {
             return Err(not_ready.into());
         };
+        let refused = not_ready
+            .0
+            .provider
+            .as_option()
+            .map(bruh_tui::link::provider_id);
+        let switched = refused.as_ref() != Some(&done.provider);
         if done.selected {
             opts.provider = done.provider.clone();
             opts.provider_explicit = true;
+        }
+        if switched {
             opts.effort = None;
             opts.effort_explicit = false;
         }
-        if done.selected || (opts.resume.is_none() && opts.provider_explicit && !opts.model_explicit) {
+        if switched || (opts.resume.is_none() && opts.provider_explicit && !opts.model_explicit) {
             opts.model = Some(done.model.clone());
             opts.model_explicit = true;
         }

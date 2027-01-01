@@ -305,7 +305,7 @@ pub struct App {
     pub quit: Quit,
     /// A turn failed: whether its provider wants a login is still to ask.
     pub sign_in_due: bool,
-    pub after_setup: bool,
+    pub setup_greeting: Option<String>,
     /// Human turns this terminal sent, for the exit summary.
     pub sent: usize,
     /// The panel open over the transcript.
@@ -497,7 +497,7 @@ impl App {
             live: false,
             quit: Quit::default(),
             sign_in_due: false,
-            after_setup: false,
+            setup_greeting: None,
             sent: 0,
             overlay: None,
             speech: None,
@@ -991,6 +991,9 @@ impl App {
                 if let Some(window) = selection.context_window {
                     self.status.window = Some(window);
                 }
+                if self.message.is_some() && self.message == self.setup_greeting {
+                    return;
+                }
                 format!(
                     "switched to {}/{}",
                     self.status.provider.label(),
@@ -1448,7 +1451,7 @@ impl App {
         let stopped = ended.reason.as_known() == Some(pb::turn_ended::Reason::REASON_STOPPED);
         let failed = !ended.error.is_empty()
             || ended.reason.as_known() == Some(pb::turn_ended::Reason::REASON_FAILED);
-        let after_setup = std::mem::take(&mut self.after_setup);
+        let after_setup = self.setup_greeting.take().is_some();
         if !ended.error.is_empty() {
             self.sign_in_due = !stopped;
             self.root_error(ended.error);
@@ -1461,10 +1464,7 @@ impl App {
             if after_setup {
                 rows.push(Line::raw(bruh_tui::setup::RETRY_HINT));
             }
-            self.push(Kind::Note {
-                rows,
-                gap: true,
-            });
+            self.push(Kind::Note { rows, gap: true });
         }
         let (label, colour) = if stopped {
             ("Interrupted", theme::WARN)
@@ -2109,8 +2109,12 @@ impl App {
             Step::Close => self.close_overlay(),
             Step::Copy(text) => return Action::Copy(text),
             Step::Said(said) => {
-                if self.overlay.as_ref().is_some_and(|overlay| overlay.panel.name() == "setup") {
-                    self.after_setup = true;
+                if self
+                    .overlay
+                    .as_ref()
+                    .is_some_and(|overlay| overlay.panel.name() == "setup")
+                {
+                    self.setup_greeting = Some(said.clone());
                 }
                 self.close_overlay();
                 self.message = Some(said);

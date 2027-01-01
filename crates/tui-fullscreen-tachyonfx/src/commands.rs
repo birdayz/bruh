@@ -207,7 +207,8 @@ mod tests {
         assert!(matches!(parse(":live"), Command::Say(s) if s.contains("E492")));
         assert!(completions("liv", &[]).is_empty());
         assert!(matches!(parse(":nope"), Command::Say(s) if s.contains("E492")));
-        assert_eq!(completions("se", &[]), vec!["secrets", "sessions"]);
+        assert_eq!(completions("se", &[]), vec!["secrets", "sessions", "setup"]);
+        assert_eq!(parse(":setup"), Command::Open(Panel::Setup));
         assert_eq!(parse(":secrets"), Command::Open(Panel::Secrets));
     }
 
