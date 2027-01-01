@@ -53,6 +53,7 @@ pub async fn run(
         && !opts.provider_explicit
     {
         opts.provider = selection.provider.clone();
+        opts.provider_explicit = true;
         if !opts.model_explicit {
             opts.model = Some(selection.model.clone());
             if !opts.effort_explicit {
@@ -285,8 +286,7 @@ impl CliFactory {
         found.as_ref().map(bruh_desktop::Desktop::fork)
     }
 
-    /// This factory on config.yaml's selection, over the one the host started
-    /// with; itself until setup saved one.
+    /// This factory on its local saved selection, or the startup choice.
     fn with_saved_selection(&self) -> Result<Self> {
         let mut factory = self.clone();
         if let Some(saved) = self.setup.as_ref().and_then(|setup| setup.selected()) {
@@ -295,6 +295,7 @@ impl CliFactory {
                 .get(&saved.provider)
                 .ok_or_else(|| anyhow::anyhow!("unknown provider `{}`", saved.provider))?;
             factory.opts.provider = saved.provider;
+            factory.opts.provider_explicit = true;
             factory.opts.model = Some(saved.model);
             factory.opts.model_explicit = false;
             factory.opts.effort = saved.effort;
@@ -306,14 +307,10 @@ impl CliFactory {
     /// `provider`'s readiness, as the typed refusal setup starts from.
     fn ensure_ready(&self, provider: &dyn Provider) -> Result<()> {
         provider.ready().map_err(|error| {
-            let config = self.config.current();
-            let saved = config.value.selection.as_ref();
             bruh_web::ProviderNotReady {
                 provider: provider.id(),
                 reason: format!("{error:#}"),
-                chosen: self.opts.provider_explicit
-                    || self.resumed
-                    || saved.is_some_and(|saved| saved.provider == provider.id()),
+                chosen: self.opts.provider_explicit || self.resumed,
             }
             .into()
         })

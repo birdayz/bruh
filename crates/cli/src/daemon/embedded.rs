@@ -141,7 +141,16 @@ pub(crate) async fn run(opts: Opts, process: &Arc<ProcessPlugins>, start: Start)
         config: hub.handle(),
         vault_hub,
         vault_settings,
-        opts: opts.clone(),
+        // Only the factory counts an adopted startup selection as chosen.
+        // The attaching terminal still distinguishes an explicit CLI override.
+        opts: Opts {
+            provider_explicit: opts.provider_explicit
+                || config
+                    .selection
+                    .as_ref()
+                    .is_some_and(|saved| saved.provider == opts.provider),
+            ..opts.clone()
+        },
         // Each conversation its own servers.
         host_mcp: None,
         desktop: Arc::default(),

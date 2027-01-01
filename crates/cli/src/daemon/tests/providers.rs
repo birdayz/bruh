@@ -918,7 +918,12 @@ async fn an_unready_default_is_refused_typed_until_setup_saves_another() {
     opts.provider = first.clone();
     let startup = live.registry().get(&first).unwrap();
     let mut factory = CliFactory::for_switches(startup, live.registry(), hub.handle(), opts);
-    factory.setup = Some(Arc::new(Setup::new(live, hub.handle(), paths)));
+    let unready = live.registry().get(&second).unwrap();
+    factory.setup = Some(Arc::new(Setup::new(
+        live.clone(),
+        hub.handle(),
+        paths.clone(),
+    )));
 
     let meta = bruh_core::session::Meta {
         provider: second.clone(),
@@ -931,8 +936,24 @@ async fn an_unready_default_is_refused_typed_until_setup_saves_another() {
         let error = error.downcast_ref::<bruh_web::ProviderNotReady>().unwrap();
         (error.provider.clone(), error.reason.clone(), error.chosen)
     };
+    // Before setup, a picker save changes the file, not the factory's choice.
+    let pick = bruh_config::Selection {
+        provider: first.clone(),
+        model: "test-model".into(),
+        effort: None,
+    };
+    let setup = factory.setup.clone().unwrap();
+    let choice = pick.clone();
+    tokio::task::spawn_blocking(move || setup.save_selection(choice))
+        .await
+        .unwrap()
+        .unwrap();
+    hub.handle().settle().await.unwrap();
     let created = bruh_web::Factory::create(&factory, cwd()).await;
-    assert_eq!(refused(created.err()), (first, "no key".into(), false));
+    assert_eq!(
+        refused(created.err()),
+        (first.clone(), "no key".into(), false)
+    );
     let resumed = bruh_web::Factory::create_for_resume(&factory, cwd(), &meta, false).await;
     assert_eq!(
         refused(resumed.err()),
@@ -954,6 +975,25 @@ async fn an_unready_default_is_refused_typed_until_setup_saves_another() {
     assert!(matches!(saved, bruh_web::SetupResult::Saved(_)));
     let default = bruh_web::Factory::provider(&factory, None).unwrap();
     assert_eq!(default.id(), second);
+    // A different writer picks another ready instance. The hub sees the
+    // selection-only edit but new conversations keep this host's choice.
+    let connected = bruh_web::Factory::setup(&factory)
+        .unwrap()
+        .save(bruh_web::SetupRequest {
+            provider: first,
+            key: Some("first-key".to_string().into()),
+            address: None,
+            model: None,
+            select: false,
+            unchecked: false,
+        })
+        .await
+        .unwrap();
+    assert!(matches!(connected, bruh_web::SetupResult::Saved(_)));
+    bruh_config::save_selection(&paths.config, pick.clone()).unwrap();
+    hub.handle().settle().await.unwrap();
+    live.settle().await.unwrap();
+    assert_eq!(hub.handle().current().value.selection.as_ref(), Some(&pick));
     // The browser's new conversation, and a terminal's.
     let options = bruh_proto::pb::ConversationOptions {
         no_browser: true,
@@ -981,6 +1021,10 @@ async fn an_unready_default_is_refused_typed_until_setup_saves_another() {
             .await;
         session.resources.take().unwrap().close().await;
     }
+    // A file-only choice cannot change the provenance of the adopted default either.
+    factory.providers.replace(vec![unready]);
+    let created = bruh_web::Factory::create(&factory, cwd()).await;
+    assert_eq!(refused(created.err()), (second, "no key".into(), true));
     // Removing the saved default cannot silently charge the startup account.
     factory.providers.replace(vec![factory.provider.clone()]);
     assert!(bruh_web::Factory::provider(&factory, None).is_err());

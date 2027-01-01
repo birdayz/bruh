@@ -709,6 +709,34 @@ async fn a_selection_seen_before_its_key_keeps_the_old_server_until_commit() {
 }
 
 #[tokio::test]
+async fn rolling_back_a_failed_move_keeps_the_active_server_key() {
+    let config = "version: 1\nproviders:\n  den:\n    default:\n      url: http://old.example/v1\n";
+    let keys = r#"{"version": 1, "keys": {"den/default": "old"}}"#;
+    let fixture = Fixture::new(config, keys, NOWHERE).await;
+    let path = &fixture.setup.paths.config;
+    std::fs::write(
+        path,
+        format!("{config}  club:\n    default: {{nothing: known}}\n"),
+    )
+    .unwrap();
+    fixture.hub.handle().settle().await.unwrap();
+    let result = fixture
+        .save(SetupRequest {
+            address: Some("https://new.example/v1".into()),
+            ..with_key("den", "fresh")
+        })
+        .await;
+    assert!(result.err().unwrap().to_string().contains("club"));
+    std::fs::write(path, config).unwrap();
+    fixture.hub.handle().settle().await.unwrap();
+    fixture.live.settle().await.unwrap();
+    assert_eq!(
+        fixture.settings("den"),
+        serde_json::json!({"url":"http://old.example/v1", "token":"old"})
+    );
+}
+
+#[tokio::test]
 async fn another_host_reports_a_pending_move_and_keeps_the_previous_pair() {
     let config = "version: 1\nproviders:\n  den:\n    default:\n      url: http://old.example/v1\n";
     let keys = r#"{"version": 1, "keys": {"den/default": "old"}}"#;
@@ -717,8 +745,14 @@ async fn another_host_reports_a_pending_move_and_keeps_the_previous_pair() {
     let config = bruh_config::load(&path).unwrap();
     let mut extensions = Extensions::default();
     extensions.register_plugin(Kinds { den: NOWHERE }).unwrap();
+    let mut process = extensions.initialize().unwrap();
+    process
+        .providers
+        .providers
+        .retain(|kind| matches!(kind.name(), "den" | "shop"));
+    let (address, mut probed) = server(serde_json::json!({"data": [{}]})).await;
     let other = LiveProviders::start(
-        Arc::new(extensions.initialize().unwrap()),
+        Arc::new(process),
         &config,
         Vec::new(),
         fixture.live.keys_for(&config),
@@ -730,7 +764,7 @@ async fn another_host_reports_a_pending_move_and_keeps_the_previous_pair() {
     });
     fixture
         .saved(SetupRequest {
-            address: Some("https://new.example/v1".into()),
+            address: Some(address),
             ..request("den")
         })
         .await;
@@ -759,7 +793,28 @@ async fn another_host_reports_a_pending_move_and_keeps_the_previous_pair() {
         other.applied().current().providers["den"]["default"]["token"],
         "old"
     );
-    assert!(other_setup.save(request("den")).await.is_err());
+    let list = other_setup.list().await;
+    let row = list
+        .providers
+        .iter()
+        .find(|row| row.label == "Den")
+        .unwrap();
+    assert!(!row.ready && !row.takes_key && row.address.is_none());
+    assert_eq!(row.problem, RESTART);
+    assert!(probed.try_recv().is_err());
+    let files = fixture.files();
+    for unchecked in [false, true] {
+        let error = other_setup
+            .save(SetupRequest {
+                unchecked,
+                ..request("den")
+            })
+            .await
+            .err()
+            .unwrap();
+        assert_eq!(error.to_string(), RESTART);
+    }
+    assert_eq!(fixture.files(), files);
     let new = std::fs::read_to_string(&path).unwrap();
     for config in ["version: 1\nproviders:\n  den: {}\n", new.as_str()] {
         std::fs::write(&path, config).unwrap();

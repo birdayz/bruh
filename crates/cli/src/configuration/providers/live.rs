@@ -146,7 +146,7 @@ impl LiveProviders {
     /// An address in the file is only half of a move. Keep the active
     /// instance intact until local setup installs the other half. This is
     /// also the publication check, under the same lock as `set_key`.
-    fn effective(&self, config: &Config) -> (Config, Vec<ProviderId>) {
+    pub(super) fn effective(&self, config: &Config) -> (Config, Vec<ProviderId>) {
         let kinds = self.kinds();
         let mut next = kinds.with_stored_keys(config, &self.keys_for(config));
         let active = self.applied.current();
@@ -168,7 +168,7 @@ impl LiveProviders {
                 let desired = address(config);
                 let bound = address(source);
                 let applied = address(&active);
-                if desired == bound || desired == applied || (bound.is_none() && applied.is_none())
+                if desired == bound || (bound.is_none() && (applied.is_none() || desired == applied))
                 {
                     continue;
                 }
@@ -212,7 +212,7 @@ impl LiveProviders {
     /// Wait for a pass that began after this call, so that the registry has
     /// what the hub accepted and [`Self::set_key`] set before it. An error is
     /// why the active instances stayed instead.
-    pub(super) async fn settle(&self) -> Result<()> {
+    pub(crate) async fn settle(&self) -> Result<()> {
         let (done, settled) = oneshot::channel();
         let _ = self.passes.send(done);
         let result = settled.await.context("the host is closing")?;
@@ -277,7 +277,7 @@ impl LiveProviders {
                 for id in &pending {
                     if !waiting.contains(id) {
                         notice(format!(
-                            "configuration providers: address change for `{id}` waits for setup here or a restart"
+                            "configuration providers: address change for `{id}` waits for local setup to finish; otherwise restart"
                         ));
                     }
                 }

@@ -107,8 +107,9 @@ Throughout, the section is taken with the keys [setup](setup.md#where-a-key-is-s
 stored put into it, which the process reads when it starts. A key it saves itself
 it has at once, and that asks for a pass like an accepted edit. An existing
 server that declares a setup key keeps its active settings across an address
-change until setup here supplies the matching key or its absence, or until a
-restart; the host reports this rather than using a half-written pair.
+change until the local setup that made it supplies the matching key or its
+absence. Other moves require a restart; the host reports this rather than
+using a half-written pair.
 An accepted edit builds the next set of instances off the async executor: an
 instance whose settings are unchanged keeps its handle (its clients, quota cache
 and sign-in state), an added or changed one is constructed, a removed one leaves
@@ -123,8 +124,9 @@ under the hub's acceptance lock
 ([`Bruh.Config.Providers.publish_only_current`](../../proofs/Bruh/Config/Providers.lean)).
 If the section changed, it discards the build
 and reconciles the latest section instead. Once the reconciler has seen the
-hub's current `providers` section and is not building, the registry is built
-from that section, or exactly that section is recorded as failed and the
+effective section (the hub's providers with stored keys and any pending server
+moves held back as above) and is not building, the registry is built from that
+section, or exactly that section is recorded as failed and the
 previous instances remain
 ([`Bruh.Config.Providers.quiescent_converged`](../../proofs/Bruh/Config/Providers.lean),
 [`Bruh.Config.Providers.failed_build_keeps_applied`](../../proofs/Bruh/Config/Providers.lean)).

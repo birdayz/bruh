@@ -21,6 +21,7 @@ use super::{
 const LIST: Duration = Duration::from_secs(30);
 /// How long a server on this machine may take to show that it is there.
 const PROBE: Duration = Duration::from_millis(500);
+const RESTART: &str = "Server address changed. Restart this host to use the new settings.";
 
 pub(crate) struct Setup {
     live: LiveProviders,
@@ -154,11 +155,16 @@ impl Setup {
         }
     }
 
-    async fn describe(&self, mut row: Row<'_>) -> (u8, pb::SetupProvider) {
-        let Some(provider) = self.live.registry().get(&row.id) else {
+    async fn describe(&self, mut row: Row<'_>, pending: bool) -> (u8, pb::SetupProvider) {
+        let mut problem = if pending {
+            row.address = None;
+            row.key_found.clear();
+            Some(RESTART.into())
+        } else if let Some(provider) = self.live.registry().get(&row.id) {
+            provider.ready().err().map(|error| format!("{error:#}"))
+        } else {
             return (u8::MAX, pb::SetupProvider::default());
         };
-        let mut problem = provider.ready().err().map(|error| format!("{error:#}"));
         if let Some((address, _)) = &mut row.address
             && let Err(error) = check_address(address)
         {
@@ -202,7 +208,7 @@ impl Setup {
             ready: found.is_some(),
             found: found.unwrap_or_default(),
             problem: problem.unwrap_or_default(),
-            takes_key: setup.key.is_some() && !row.key_in_config,
+            takes_key: !pending && setup.key.is_some() && !row.key_in_config,
             key_url: setup.key.map(|key| key.url).unwrap_or_default().into(),
             key_found: row.key_found,
             // The key in config.yaml would go to whatever address is set here.
@@ -210,7 +216,7 @@ impl Setup {
                 .address
                 .filter(|_| !row.key_in_config)
                 .map(|(address, _)| address),
-            interactive_login: row.kind.has_interactive(),
+            interactive_login: !pending && row.kind.has_interactive(),
             login_notice: row.kind.login_notice().map(String::from),
             ..Default::default()
         };
@@ -362,6 +368,9 @@ impl Setup {
             .filter(|kind| has_instance(kind.as_ref(), &config, id))
             .with_context(|| format!("unknown provider `{id}`"))?
             .clone();
+        if kind.setup().server.is_some() && self.live.effective(&config).1.contains(id) {
+            return Err(anyhow::anyhow!(RESTART).into());
+        }
         let row = self.row(&config, kind.as_ref(), id.clone());
         let setup = kind.setup();
         let takes_key = setup.key.is_some() && !row.key_in_config;
@@ -470,7 +479,11 @@ impl bruh_web::ProviderSetup for Setup {
             let row = |id| self.row(&config, kind.as_ref(), id);
             ids.into_iter().map(row).collect::<Vec<_>>()
         });
-        let described = rows.map(|row| self.describe(row));
+        let (_, waiting) = self.live.effective(&config);
+        let described = rows.map(|row| {
+            let pending = waiting.contains(&row.id);
+            self.describe(row, pending)
+        });
         let mut rows = futures_util::future::join_all(described).await;
         // An instance the registry does not have (yet).
         rows.retain(|(rank, _)| *rank != u8::MAX);

@@ -165,13 +165,14 @@ Instances are kept or rebuilt by their effective settings, the stored key and th
 shared settings included, so replacing a key rebuilds exactly that instance. The
 host that saved it has it at once; another bruh process reads the file when it
 starts. For an existing instance declaring both server and key, an address
-change waits for setup on this host to supply the matching key (or explicitly
-none). Until then the watcher keeps that instance's previous settings together
-and reports that the change needs local setup or a restart. This includes
-edits by hand and moves made by another host: a watcher cannot know whether a
-replacement key is still coming. Other instances still reload. Removal still
-removes an instance; adding it back at another address cannot reuse the old
-cached key.
+change made in setup here takes effect together with the key decision. Until
+then the watcher keeps that instance's previous settings together. Changes by
+hand, moves made by another host and incomplete moves require a restart: a
+watcher cannot know whether a replacement key is still coming. The host reports
+this and setup shows the instance as unavailable with a restart message, not
+an editable address or a one-click choice. Setup neither probes it nor accepts
+a save, even unchecked. Other instances still reload. Removal still removes an
+instance; adding it back at another address cannot reuse the old cached key.
 
 Startup reads without creating a lock file. It rechecks the
 provider settings and keys under a shared lock if a writer has created the lock
@@ -229,7 +230,7 @@ replaces and syncs the config, then writes any new key. An interrupted move may
 leave either address without a key, never the other address's key. After any
 replacement, a failure is reported as a host error, including when a directory
 sync failed and durability is uncertain. After a partial move check the files
-and retry with the intended key or restart to use what is on disk.
+and restart to use what is on disk before retrying.
 
 The selection is not changed when setup opened because a chosen instance was not
 ready: that instance gets its key and the conversation that asked for it opens.
