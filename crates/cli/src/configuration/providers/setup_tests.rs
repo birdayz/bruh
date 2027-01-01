@@ -70,6 +70,7 @@ impl NativePlugin for Kinds {
         let den = self.den;
         let build = move |kind: &'static str| {
             move |_: &ProviderId, settings: Settings| {
+                ensure!(settings.token.as_deref() != Some("cannot-build"), "refused");
                 Ok(Shop {
                     kind,
                     key: settings.token,
@@ -344,7 +345,6 @@ async fn a_checked_key_is_saved_and_used_at_once_without_a_question() {
     };
     bruh_config::save_selection(&path, picked.clone()).unwrap();
     fixture.hub.handle().settle().await.unwrap();
-    fixture.live.settle().await.unwrap();
     assert_eq!(fixture.setup.selected(), Some(picked));
     let files = fixture.files();
     // Replaced, for a conversation that asked for this instance only.
@@ -649,6 +649,36 @@ async fn a_file_that_cannot_be_edited_or_used_is_said() {
     let error = format!("{error:#}");
     assert!(error.starts_with("saved, but not in use"), "{error}");
     assert!(error.contains("club"), "{error}");
+    assert_eq!(fixture.settings("shop")["token"], "old");
+    assert_eq!(fixture.setup.selected(), Some(previous));
+}
+
+#[tokio::test]
+async fn a_selection_seen_before_its_key_cannot_activate_the_old_account() {
+    let keys = r#"{"version": 1, "keys": {"shop/default": "old"}}"#;
+    let fixture = Fixture::new("version: 1\n", keys, NOWHERE).await;
+    fixture.saved(request("den")).await;
+    let previous = fixture.setup.selected().unwrap();
+    let id = ProviderId::default_instance("shop");
+    // Force the watcher to run between the selecting save's two steps.
+    let saving = fixture.setup.saving.lock().await;
+    let next = Selection {
+        provider: id.clone(),
+        model: "small".into(),
+        effort: None,
+    };
+    bruh_config::save_selection(&fixture.setup.paths.config, next).unwrap();
+    let hub = fixture.hub.handle();
+    hub.settle().await.unwrap();
+    fixture.live.settle().await.unwrap();
+    assert_eq!(fixture.setup.selected().as_ref(), Some(&previous));
+    hub.with_current(|current| {
+        fixture
+            .live
+            .set_key(&current.value, &id, Some("cannot-build"))
+    });
+    assert!(fixture.live.settle().await.is_err());
+    drop(saving);
     assert_eq!(fixture.settings("shop")["token"], "old");
     assert_eq!(fixture.setup.selected(), Some(previous));
 }

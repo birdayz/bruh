@@ -229,7 +229,8 @@ ready: that instance gets its key and the conversation that asked for it opens.
 The save answers once the host's registry has the instance, or with an error that
 says it is saved and why this host cannot use it. The host's default for
 new conversations follows the saved selection as the provider registry adopts it.
-A failed rebuild keeps the previous default with its instances. The saved choice
+A selecting save keeps the previous default until the pass with its intended
+key succeeds, including when a watcher sees the selection first. The saved choice
 takes precedence over the `--provider` the host was started with; that flag
 applies again at its next start.
 Running conversations keep their instance. `:setup` in a conversation also selects

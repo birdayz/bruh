@@ -47,13 +47,21 @@ pub fn credentials_path() -> PathBuf {
 /// The caller may have read its settings long before constructing providers.
 /// Never pair that snapshot with keys saved for different server addresses.
 pub fn load_startup_keys(config_path: &Path, startup: &Config) -> Result<StoredKeys> {
+    read_startup_keys(config_path, startup, load_keys)
+}
+
+fn read_startup_keys(
+    config_path: &Path,
+    startup: &Config,
+    keys: impl Fn(&Path) -> Result<StoredKeys>,
+) -> Result<StoredKeys> {
     let path = config_path.with_file_name("credentials.json");
     let read = || {
         ensure!(
             load(config_path)?.providers == startup.providers,
             "provider settings changed during startup; restart to use stored keys"
         );
-        load_keys(&path)
+        keys(&path)
     };
     // Writers create the lock before either write and never unlink it. A
     // first writer racing a read forces a second read under that lock.
@@ -168,6 +176,29 @@ mod tests {
         let keys = load_startup_keys(&config, &Config::default()).unwrap();
         assert_eq!(keys.iter().next(), Some((&id("one"), "key")));
         assert!(!config_lock_path(&config).exists());
+    }
+
+    #[test]
+    fn first_writer_between_startup_reads_cannot_pair_old_settings_with_a_new_key() {
+        let dir = tempfile::tempdir().unwrap();
+        let config = dir.path().join("config.yaml");
+        let startup = load(&config).unwrap();
+        let result = read_startup_keys(&config, &startup, |path| {
+            let _lock = config_write_lock(&config)?;
+            std::fs::write(
+                &config,
+                "version: 1\nproviders:\n  fixture:\n    one: {url: new}\n",
+            )?;
+            save_key(path, &id("one"), Some("new-key"))?;
+            load_keys(path)
+        });
+        assert!(
+            result
+                .err()
+                .unwrap()
+                .to_string()
+                .contains("changed during startup")
+        );
     }
 
     #[test]

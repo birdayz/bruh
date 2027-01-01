@@ -1,8 +1,7 @@
 //! First-run provider setup (docs/specs/setup.md): what can be set up, and
 //! checking and saving one provider. The host's side; frontends only draw it.
 
-use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use anyhow::{Context, Result, bail, ensure};
@@ -29,8 +28,8 @@ pub(crate) struct Setup {
     paths: Paths,
     #[cfg(test)]
     before_replace: Option<fn(&Paths)>,
-    /// A save chose the host's default, over the one it started with.
-    selected: Arc<AtomicBool>,
+    /// Last usable selection, over the one the host started with.
+    selected: Arc<Mutex<Option<Selection>>>,
     /// One save at a time: two would overwrite each other's choice.
     saving: Arc<tokio::sync::Mutex<()>>,
 }
@@ -74,11 +73,22 @@ impl Setup {
         }
     }
 
-    /// What new conversations run on, once a save chose it: the selection
-    /// config.yaml last supplied to a successful registry pass.
+    /// Follow later picker edits only when the registry has their settings.
+    /// A watcher can see a setup selection before the save supplies its key.
     pub(crate) fn selected(&self) -> Option<Selection> {
-        let selected = self.selected.load(Ordering::SeqCst);
-        selected.then(|| self.live.applied().current().selection.clone())?
+        let idle = self.saving.try_lock();
+        let mut selected = self.selected.lock().unwrap();
+        if idle.is_ok() && selected.is_some() {
+            self.config.with_current(|current| {
+                let config = &current.value;
+                let keys = self.live.keys_for(config);
+                let expected = self.live.kinds().with_stored_keys(config, &keys);
+                if expected.providers == self.live.applied().current().providers {
+                    *selected = config.selection.clone();
+                }
+            });
+        }
+        selected.clone()
     }
 
     /// Every key a check of `request` may use.
@@ -314,7 +324,7 @@ impl Setup {
                 .await
                 .context("saved, but not in use: this host could not build its providers")?;
             if requested.is_some() {
-                selected.store(true, Ordering::SeqCst);
+                *selected.lock().unwrap() = requested;
             }
             Ok(())
         }

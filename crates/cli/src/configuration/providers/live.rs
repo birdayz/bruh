@@ -222,15 +222,6 @@ impl LiveProviders {
                 );
                 let applied = self.applied.current();
                 if next.providers == applied.providers {
-                    // A model picker or setup can change only the selection.
-                    // Keep the last accepted one with the instances it selects.
-                    if next.selection != applied.selection {
-                        config.with_current(|latest| {
-                            if Arc::ptr_eq(&latest.value, &section) {
-                                self.applied.set(next);
-                            }
-                        });
-                    }
                     failed = None;
                 } else if failed.as_ref().map(|(of, _)| of) != Some(&next.providers) {
                     let this = self.clone();
