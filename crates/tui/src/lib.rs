@@ -2402,10 +2402,11 @@ impl Ui {
         } else {
             "done"
         };
+        // The successful selection itself can finish a zero-step turn.
+        let after_setup = (failed || self.turn_cost.steps > 0) && self.opts.greeting.take().is_some();
         self.finish_turn_work(label)?;
         self.cost = ended.cost.as_option().cloned().unwrap_or_default();
         self.status.set_cost(&self.cost);
-        let after_setup = self.opts.greeting.take().is_some();
         if failed && !interrupted {
             if after_setup {
                 self.emit_bruh(vec![view::error(setup::RETRY_HINT)]);

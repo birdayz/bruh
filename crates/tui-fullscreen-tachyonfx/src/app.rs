@@ -1451,7 +1451,9 @@ impl App {
         let stopped = ended.reason.as_known() == Some(pb::turn_ended::Reason::REASON_STOPPED);
         let failed = !ended.error.is_empty()
             || ended.reason.as_known() == Some(pb::turn_ended::Reason::REASON_FAILED);
-        let after_setup = self.setup_greeting.take().is_some();
+        // The successful selection itself can finish a zero-step turn.
+        let cost = kit::turn_cost(&self.status.cost, &self.turn_base);
+        let after_setup = (failed || cost.steps > 0) && self.setup_greeting.take().is_some();
         if !ended.error.is_empty() {
             self.sign_in_due = !stopped;
             self.root_error(ended.error);
@@ -1477,7 +1479,6 @@ impl App {
             .turn_started
             .take()
             .map_or(Duration::ZERO, |at| at.elapsed());
-        let cost = kit::turn_cost(&self.status.cost, &self.turn_base);
         let number = Style::default().fg(theme::MUTED);
         let dim = Style::default().fg(theme::DIM);
         let mut spans = vec![Span::styled("◆  ", Style::default().fg(colour))];

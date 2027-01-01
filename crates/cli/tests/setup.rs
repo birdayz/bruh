@@ -50,10 +50,12 @@ fn server(open: bool) -> String {
                 let body: serde_json::Value = serde_json::from_slice(&body).unwrap();
                 let model = body["model"].as_str().unwrap();
                 let origin = if open { "local" } else { "keyed" };
-                let delta = delta.replace(
-                    "Hello from the fixture.",
-                    &format!("Hello from {origin} {model}."),
-                );
+                let text = if body["messages"].to_string().contains("[automatic session title]") {
+                    r#"{\"name\":null}"#.to_string()
+                } else {
+                    format!("Hello from {origin} {model}.")
+                };
+                let delta = delta.replace("Hello from the fixture.", &text);
                 let stream = format!("data: {delta}\n\ndata: [DONE]\n\n");
                 ("200 OK", "text/event-stream", stream)
             };
