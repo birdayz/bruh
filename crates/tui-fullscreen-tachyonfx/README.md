@@ -90,7 +90,8 @@ snapshots` and review the diff.
 The inline terminal's panels, through `bruh_tui::overlays`: the same panel
 state, drawing and keys and the same calls on the connection, drawn into a
 centred card over the dimmed transcript (sized to the panel's content, at
-most 85% of the screen; the panel's header compacted to one row). Keys go to
+most 85% of the screen, or down to the status bar of a short one where the
+content decides no height; the panel's header compacted to one row). Keys go to
 the panel until it closes; Esc (where a panel has levels, Esc goes back one)
 or a click outside closes it, unless it must be answered, and the composer
 has the keys again; the wheel
@@ -110,6 +111,10 @@ moves through a panel's rows.
 `:` in the composer is the command line, with the inline terminal's commands
 (`:compact`, `:effort [level]`, `:name [text|-]`, `:cd`, `:pwd`, the panels,
 `:secrets`, `:q`); Tab completes and the composer's last row lists what fits.
+
+Ctrl-P signs in to a provider that wants a login, and a turn that fails for
+want of one offers it. The sign-in stays until Esc; a click outside does not
+close it.
 
 A secret approval or vault unlock an agent waits for opens its prompt by
 itself, once no other panel is open. It stays until it is answered; the draft
@@ -169,8 +174,7 @@ On exit the transcript's last 2,000 rows are written to the normal screen
 
 ## Not here
 
-Provider sign-in from the picker, viewing another agent's conversation,
-`--think` expansion, status palette
+Viewing another agent's conversation, `--think` expansion, status palette
 customization,
 `:delivery`, `:diagnostics`, `:scripts`, plugin commands, queued-message
 previews, images, the script call log past what a result itemized

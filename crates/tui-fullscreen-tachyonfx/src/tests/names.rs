@@ -108,17 +108,24 @@ impl link::TaskView for Host {
     }
 }
 
-#[tokio::test]
-async fn name_uses_the_host_revision_validates_and_rolls_back_on_failure() {
-    let host = Arc::new(Host(Mutex::new(pb::ConversationSummary {
+fn current() -> Arc<Host> {
+    Arc::new(Host(Mutex::new(pb::ConversationSummary {
         id: "current".into(),
         path: Some(PATH.into()),
         revision: 7,
         title: "Automatic name".into(),
         name: Some("Automatic name".into()),
         ..Default::default()
-    })));
-    let handles = Handles {
+    })))
+}
+
+/// Handles on one named conversation and nothing else.
+pub(super) fn handles() -> Handles {
+    handles_of(&current())
+}
+
+fn handles_of(host: &Arc<Host>) -> Handles {
+    Handles {
         inbox: host.clone(),
         commands: host.clone(),
         tasks: host.clone(),
@@ -129,7 +136,13 @@ async fn name_uses_the_host_revision_validates_and_rolls_back_on_failure() {
         mcp_runtime: None,
         mcp_control: None,
         secrets: None,
-    };
+    }
+}
+
+#[tokio::test]
+async fn name_uses_the_host_revision_validates_and_rolls_back_on_failure() {
+    let host = current();
+    let handles = handles_of(&host);
     let mut app = super::app();
     app.name_saves = names::Saves::new(Some(host.clone()));
     app.title = Some("Automatic name".into());

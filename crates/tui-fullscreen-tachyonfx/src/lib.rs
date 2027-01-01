@@ -27,6 +27,7 @@ use std::time::{Duration, Instant};
 
 use anyhow::Result;
 use bruh_core::action::Settings;
+use bruh_core::provider::ProviderId;
 use bruh_proto::pb;
 use bruh_tui::{BrowserGraphics, BrowserWake, ExitRequest, FinalSession, Options};
 use bruh_tui::{link, names, selection};
@@ -189,6 +190,20 @@ async fn next_notice(
 }
 
 type PendingFork = BoxFuture<'static, Result<link::ForkOpening>>;
+/// The providers' readiness, listed again for the one whose request failed.
+type Readiness = (
+    ProviderId,
+    BoxFuture<'static, Result<pb::ListProvidersResponse>>,
+);
+
+async fn next_readiness(
+    readiness: &mut Option<Readiness>,
+) -> (ProviderId, Result<pb::ListProvidersResponse>) {
+    match readiness {
+        Some((provider, listing)) => (provider.clone(), listing.await),
+        None => std::future::pending().await,
+    }
+}
 
 async fn next_fork(fork: &mut Option<PendingFork>) -> Result<link::ForkOpening> {
     match fork {
@@ -271,6 +286,37 @@ impl Handles {
                 secrets.clone(),
                 o::ARMING,
             )));
+        }
+    }
+
+    /// A request just failed: if its provider has a login, ask whether it
+    /// needs one now.
+    fn readiness(&self, provider: &ProviderId) -> Option<Readiness> {
+        let providers = self.providers.as_ref()?;
+        bruh_tui::supports_login(&providers.list(), provider)
+            .then(|| (provider.clone(), providers.refresh()))
+    }
+
+    fn offer_sign_in(
+        &self,
+        app: &mut App,
+        provider: ProviderId,
+        list: Result<pb::ListProvidersResponse>,
+    ) {
+        use bruh_tui::overlays::{SignIn, needs_sign_in};
+        match list {
+            Ok(list) if app.status.provider == provider && needs_sign_in(&list, &provider) => {
+                if app.overlay.is_some() {
+                    // Once no panel is open.
+                    app.sign_in_due = true;
+                } else if let Some(providers) = &self.providers {
+                    app.open_overlay(Box::new(SignIn::open(providers.clone(), provider)));
+                }
+            }
+            Ok(_) => {}
+            Err(error) => {
+                app.diagnostic(format!("could not check provider readiness: {error:#}"));
+            }
         }
     }
 
@@ -552,6 +598,7 @@ async fn run(
     let mut browser_graphics = BrowserGraphics::default();
     let mut root = Some(root);
     let mut pending_fork = None;
+    let mut readiness: Option<Readiness> = None;
     let mut suspended = false;
     let mut suspend_requested = false;
 
@@ -584,6 +631,10 @@ async fn run(
         }
         title.set(app.title.as_deref())?;
         handles.ask_secrets(&mut app);
+        if app.sign_in_due && app.overlay.is_none() && !app.quit.requested {
+            app.sign_in_due = false;
+            readiness = handles.readiness(&app.status.provider);
+        }
         // Keys typed before a request was seen do not answer it, and keys
         // typed for one that is gone do not land in the composer.
         let (asks, must_answer) = app.overlay.as_mut().map_or((false, false), |host| {
@@ -688,6 +739,10 @@ async fn run(
                     Err(error) => app.message = Some(format!("Fork: {error:#}")),
                 }
                 app.dirty = true;
+            }
+            (provider, list) = next_readiness(&mut readiness) => {
+                readiness = None;
+                handles.offer_sign_in(&mut app, provider, list);
             }
             Some(result) = preferences.saves.rx.recv() => {
                 if let Err(error) = result {

@@ -352,6 +352,7 @@ impl Fixture {
 /// authorization URL first, or none.
 struct LoginOnly {
     url: Option<&'static str>,
+    submitted: Mutex<Vec<String>>,
     completion: Mutex<Option<tokio::sync::oneshot::Receiver<()>>>,
 }
 
@@ -417,8 +418,9 @@ impl link::Providers for LoginOnly {
     fn submit_login(
         &self,
         _: String,
-        _: String,
+        value: String,
     ) -> BoxFuture<'static, Result<pb::SubmitProviderLoginResponse>> {
+        self.submitted.lock().unwrap().push(value);
         Box::pin(async { Ok(pb::SubmitProviderLoginResponse::default()) })
     }
 }
@@ -804,6 +806,7 @@ async fn sign_in_consumes_the_url_receiver_once_on_success_or_sender_closure() {
         let (complete, completion) = tokio::sync::oneshot::channel();
         let login: Arc<dyn link::Providers> = Arc::new(LoginOnly {
             url: fixture_url,
+            submitted: Mutex::default(),
             completion: Mutex::new(Some(completion)),
         });
         let (mut panel, mut frames) = RecordingPanel::new();
@@ -849,6 +852,7 @@ async fn completed_sign_in_consumes_queued_and_late_pastes_before_releasing_inpu
     let (callback, completion) = tokio::sync::oneshot::channel();
     let login: Arc<dyn link::Providers> = Arc::new(LoginOnly {
         url: Some("https://login.invalid/authorize"),
+        submitted: Mutex::default(),
         completion: Mutex::new(Some(completion)),
     });
     let (mut panel, mut frames) = RecordingPanel::new();
@@ -922,4 +926,94 @@ async fn request_failure_refreshes_readiness_before_offering_sign_in() {
     assert_eq!(fixture.host.take_calls(), [HostCall::List]);
     assert!(fixture.work.take_calls().is_empty());
     assert!(fixture.default.take_calls().is_empty());
+}
+
+#[tokio::test]
+async fn the_picker_overlay_signs_in_and_loads_the_account() {
+    use crate::overlays::{Overlay, Picker, Step};
+    let fixture = fixture(false);
+    let queue = Arc::new(fake::Queue::with(None, None));
+    let mut picker = Picker::open(fixture.host.clone(), queue, &fixture.work_id).unwrap();
+    let mut terminal = Terminal::new(TestBackend::new(100, 24)).unwrap();
+    let mut shown = |picker: &mut Picker| {
+        terminal.draw(|frame| picker.draw(frame)).unwrap();
+        let cells = &terminal.backend().buffer().content;
+        cells.iter().map(|cell| cell.symbol()).collect::<String>()
+    };
+    async fn until(picker: &mut Picker, shown: &mut impl FnMut(&mut Picker) -> String, text: &str) {
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while !shown(picker).contains(text) {
+                assert_eq!(picker.changed().await, Step::Stay);
+            }
+        })
+        .await
+        .unwrap_or_else(|_| panic!("never showed {text}"));
+    }
+    let press = |picker: &mut Picker, code| picker.key(KeyEvent::from(code));
+
+    press(&mut picker, KeyCode::Enter);
+    until(&mut picker, &mut shown, "login required").await;
+    assert!(!picker.must_answer());
+
+    // Cancelled, the picker is back and the attempt is gone.
+    press(&mut picker, KeyCode::Enter);
+    assert!(picker.must_answer() && shown(&mut picker).contains("Sign in to dispatch/work"));
+    assert_eq!(press(&mut picker, KeyCode::Esc), Step::Stay);
+    assert!(shown(&mut picker).contains("login required"));
+
+    // Done, it stays until dismissed, then the account's models load.
+    press(&mut picker, KeyCode::Enter);
+    until(&mut picker, &mut shown, "Sign-in complete").await;
+    assert!(picker.asks() && !picker.asks());
+    picker.paste("a late callback");
+    assert_eq!(press(&mut picker, KeyCode::Enter), Step::Stay);
+    assert!(picker.must_answer());
+    assert_eq!(press(&mut picker, KeyCode::Esc), Step::Stay);
+    until(&mut picker, &mut shown, "work account model [work-model]").await;
+}
+
+#[tokio::test]
+async fn a_sign_in_copies_its_url_submits_a_masked_code_and_says_how_it_ended() {
+    use crate::overlays::{Overlay, SignIn, Step};
+    let (fail, completion) = tokio::sync::oneshot::channel();
+    let login = Arc::new(LoginOnly {
+        url: Some("https://login.invalid/authorize"),
+        submitted: Mutex::default(),
+        completion: Mutex::new(Some(completion)),
+    });
+    let mut sign_in = SignIn::open(login.clone(), ProviderId::new("dispatch", "work"));
+    let copy = KeyEvent::new(KeyCode::Char('y'), KeyModifiers::CONTROL);
+    assert_eq!(sign_in.key(copy), Step::Stay);
+    sign_in.changed().await;
+    assert_eq!(
+        sign_in.key(copy),
+        Step::Copy("https://login.invalid/authorize".into())
+    );
+    sign_in.paste("callback");
+    let mut terminal = Terminal::new(TestBackend::new(100, 24)).unwrap();
+    let mut shown = |sign_in: &mut SignIn| {
+        terminal.draw(|frame| sign_in.draw(frame)).unwrap();
+        let cells = &terminal.backend().buffer().content;
+        cells.iter().map(|cell| cell.symbol()).collect::<String>()
+    };
+    let frame = shown(&mut sign_in);
+    assert!(frame.contains("••••••••") && !frame.contains("callback"));
+    assert_eq!(sign_in.key(KeyCode::Enter.into()), Step::Stay);
+    assert!(shown(&mut sign_in).contains("Code submitted"));
+    // The provider still refuses, after the code is in.
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while login.submitted.lock().unwrap().is_empty() {
+            let _ = tokio::time::timeout(Duration::from_millis(10), sign_in.changed()).await;
+        }
+    })
+    .await
+    .expect("the code was never submitted");
+    assert_eq!(*login.submitted.lock().unwrap(), ["callback"]);
+    drop(fail);
+    sign_in.changed().await;
+    assert!(shown(&mut sign_in).contains("Sign-in failed"));
+    assert!(
+        matches!(sign_in.key(KeyCode::Esc.into()), Step::Said(said) if said.contains("failed"))
+    );
+    assert!(sign_in.outcome().unwrap().is_err());
 }
