@@ -1632,6 +1632,10 @@ fn what_goes_on_beside_the_conversation_is_on_screen() {
         bar.contains("goal paused") && !bar.contains("lead"),
         "{bar}"
     );
+    app.beside.plugins.clear();
+    let shown = draw(&mut app, &mut terminal);
+    let bar = shown.lines().last().unwrap();
+    assert!(bar.contains("2 bg") && !bar.contains("lead"), "{bar}");
     // A short screen keeps the conversation and the composer.
     let mut terminal = Terminal::new(TestBackend::new(140, 11)).unwrap();
     let shown = draw(&mut app, &mut terminal);

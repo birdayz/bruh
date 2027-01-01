@@ -91,9 +91,9 @@ pub fn completions<'a>(prefix: &str, plugins: &'a [String]) -> Vec<&'a str> {
             .iter()
             .chain(["models", "panel"].iter())
             .copied()
+            .filter(|name| !inline_only(name))
     };
     own()
-        .filter(|name| !inline_only(name))
         .chain(
             plugins
                 .iter()
@@ -206,6 +206,8 @@ mod tests {
     #[test]
     fn a_plugins_commands_are_its_own() {
         let plugins = ["goal".to_string(), "skills".to_string()];
+        assert!(completions("scr", &[]).is_empty());
+        assert_eq!(completions("scr", &["scripts".into()]), ["scripts"]);
         assert_eq!(completions("g", &plugins), ["goal"]);
         assert_eq!(completions("sk", &plugins), ["skills"]);
         assert!(is_plugins(":goal ship it", &plugins));

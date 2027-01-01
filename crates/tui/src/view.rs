@@ -2158,7 +2158,9 @@ pub fn stop_evaluated(
     let source = display_input(source).replace('\n', " ");
     let message = display_input(message);
     let mut rows = vec![Line::default()];
-    for (index, text) in message.lines().enumerate() {
+    let mut lines = message.lines();
+    let first = lines.next().unwrap_or_default();
+    for (index, text) in std::iter::once(first).chain(lines).enumerate() {
         rows.push(Line::from(vec![
             Span::styled(
                 if index == 0 {
@@ -4745,6 +4747,8 @@ mod tests {
     #[test]
     fn accepted_check_outcomes_are_distinct_chat_rows_not_dim_asides() {
         use pb::StopOutcomeKind;
+        let empty = stop_evaluated("policy", Some(StopOutcomeKind::Completed), "");
+        assert!(text_of(&empty).contains("✓ policy check:"));
         for outcome in [
             StopOutcomeKind::Completed,
             StopOutcomeKind::Continued,
