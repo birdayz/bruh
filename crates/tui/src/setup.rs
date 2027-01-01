@@ -205,6 +205,18 @@ impl Setup {
             row.id.as_option().map(link::provider_id).as_ref() == wanted.as_ref()
                 && wanted.is_some()
         });
+        if first
+            && found.is_none()
+            && let Some(id) = &self.start
+        {
+            // Never let Enter substitute the first ready account for a missing
+            // --provider, even if it disappeared since the daemon started.
+            self.offer.providers.clear();
+            self.problem = Some(format!(
+                "Unknown provider {id}. Omit --provider to choose one."
+            ));
+            return;
+        }
         self.cursor = found.unwrap_or(0);
         // Open a missing requirement directly, but a ready row must still
         // wait for Enter before we save a default.
@@ -215,8 +227,10 @@ impl Setup {
 
     /// Enter on the list: use what works, ask for the rest.
     fn choose(&mut self) {
+        let Some(row) = self.offer.providers.get(self.cursor) else {
+            return;
+        };
         self.problem = None;
-        let Some(row) = self.row() else { return };
         if row.requirements {
             self.view = View::Requirements(Vec::new());
             self.prepare(false);
@@ -652,6 +666,7 @@ impl Overlay for Setup {
         let busy = matches!(self.work, Some(Work::Save(..) | Work::Prepare { .. }));
         let mut hints = match &self.view {
             _ if busy => vec![("Esc", "cancel")],
+            View::List if self.row().is_none() => vec![("Esc", "close")],
             View::List | View::SignIn(_) => {
                 let mut hints = vec![("↑↓", "choose"), ("Enter", "use")];
                 if self.row().is_some_and(|row| row.ready) && self.editable() {

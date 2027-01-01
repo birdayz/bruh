@@ -49,7 +49,8 @@ and no conversation exists.
 
 To open it later: `:setup` in either terminal, or **Set up** in the home page's
 Providers section. Leaving it (Esc) saves nothing; at first run the terminal then
-exits with status 1 and the [headless message](#without-a-terminal).
+exits with status 1 and the [headless message](#without-a-terminal), or, when
+attached, a setup command for that daemon.
 
 ## Two screens
 
@@ -98,8 +99,8 @@ Then the conversation opens, with one line: the provider, the model, where the k
 went, and how to change the model. There is no model step, no effort step and no
 question about defaults: the provider's default model is used at its default
 effort. Only when the provider's list does not contain its default model and has
-more than one does setup ask which, and only when selecting a model. Reconnecting
-a chosen instance still checks the list but never asks for a model.
+more than one does setup ask which, and only when selecting a model. A save
+without selection (`select: false`) checks the list but never asks for a model.
 
 ### The check
 
@@ -383,7 +384,8 @@ shows the error's message, as today.
 Use `:setup` in either terminal. If a conversation cannot start, run
 `bruh --setup` to choose a provider first. This also works when attached to a
 daemon and when the default is already ready. With `--provider`, setup starts
-on that instance. A ready row still needs Enter. The save chooses the default
+on that instance. If it is absent, setup reports the missing instance without
+selecting another. A ready row still needs Enter. The save chooses the default
 for new conversations and starts one with the checked model. Explicit
 `--model` and `--effort` still apply to this conversation when staying on
 the same provider. Esc from the list exits without opening a conversation.

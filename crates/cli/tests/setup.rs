@@ -327,11 +327,42 @@ fn explicit_or_previously_configured_providers_never_open_setup_automatically() 
 }
 
 #[test]
+fn setup_can_replace_a_removed_default_before_the_first_conversation() {
+    let home = tempfile::tempdir().unwrap();
+    let config = home.path().join(".bruh/config.yaml");
+    std::fs::create_dir(config.parent().unwrap()).unwrap();
+    let removed =
+        "version: 1\nselection:\n  provider: {type: deepseek, name: removed}\n  model: demo\n";
+    std::fs::write(&config, removed).unwrap();
+    let mut pty = start(home.path(), &[], &["--fullscreen"]);
+    refused(&mut pty, "bruh --setup");
+    assert_eq!(std::fs::read_to_string(&config).unwrap(), removed);
+    let url = format!("{}/v1", server(true));
+    let mut pty = start(
+        home.path(),
+        &[("OPENAI_BASE_URL", &url)],
+        &["--fullscreen", "--setup"],
+    );
+    shows(&mut pty, "running, 1 model");
+    pty.send(key::ENTER);
+    shows(&mut pty, "Ctrl-P: model");
+    ask(&mut pty, "Hello from local deepseek-flash.");
+    finish(&mut pty);
+    assert!(
+        std::fs::read_to_string(config)
+            .unwrap()
+            .contains("type: openai-compat")
+    );
+}
+
+#[test]
 fn deliberate_setup_waits_for_enter_even_with_a_ready_provider_and_writes_no_journal_on_esc() {
     let base = server(false);
     let env = [
         ("DEEPSEEK_BASE_URL", base.as_str()),
         ("DEEPSEEK_API_KEY", GOOD),
+        // A ready account before DeepSeek must not steal the initial focus.
+        ("GEMINI_API_KEY", GOOD),
     ];
     for renderer in ["--inline", "--fullscreen"] {
         let home = tempfile::tempdir().unwrap();
@@ -409,6 +440,41 @@ fn an_attached_terminal_can_cancel_then_repair_an_explicit_provider() {
     shows(&mut pty, "DeepSeek · deepseek-flash");
     ask(&mut pty, "Hello from keyed deepseek-flash.");
     finish(&mut pty);
+}
+
+#[test]
+fn attached_setup_cannot_accept_another_ready_account_for_a_missing_instance() {
+    let home = tempfile::tempdir().unwrap();
+    let socket = home.path().join("d.sock");
+    let socket = socket.to_str().unwrap();
+    let url = format!("{}/v1", server(true));
+    let mut daemon = start(
+        home.path(),
+        &[("OPENAI_BASE_URL", &url)],
+        &["daemon", "--socket", socket],
+    );
+    shows(&mut daemon, "bruh daemon:");
+    let args = [
+        "--inline",
+        "--attach",
+        "--socket",
+        socket,
+        "--setup",
+        "--provider",
+        "deepseek/missing",
+    ];
+    let mut pty = start(home.path(), &[], &args);
+    shows(&mut pty, "Unknown provider deepseek/missing");
+    pty.send(key::ENTER);
+    pty.settle();
+    assert!(
+        pty.vt
+            .screen()
+            .contains("Unknown provider deepseek/missing")
+    );
+    pty.send(key::ESC);
+    assert_eq!(pty.wait_for_exit(WAIT).code(), Some(1));
+    assert!(!home.path().join(".bruh/config.yaml").exists());
 }
 
 #[test]

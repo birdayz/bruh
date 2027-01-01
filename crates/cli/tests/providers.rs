@@ -46,18 +46,16 @@ fn setup_is_documented_and_only_runs_interactively() {
     let text = String::from_utf8(help.stdout).unwrap();
     assert!(help.status.success() && text.contains("--setup") && text.contains(":setup"));
     let home = tempfile::tempdir().unwrap();
+    let error = bare(home.path(), &["--setup"], &[]);
+    assert!(error.contains("--setup needs a terminal"), "{error}");
     for args in [
-        &["--setup"][..],
-        &["--setup", "--plain"],
+        &["--setup", "--plain"][..],
         &["--setup", "-p", "hi"],
         &["--setup", "--prompt-stdin"],
         &["daemon", "--setup"],
     ] {
         let error = bare(home.path(), args, &[]);
-        assert!(
-            error.contains("--setup") && error.contains("terminal"),
-            "{error}"
-        );
+        assert!(error.contains("--setup runs the terminal UI"), "{error}");
         assert!(!error.contains("Set up a provider"));
     }
 }

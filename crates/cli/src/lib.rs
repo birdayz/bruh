@@ -590,7 +590,9 @@ fn parse_args(args: impl IntoIterator<Item = String>) -> Result<(Opts, bool)> {
         bail!("--setup runs the terminal UI, with no command or prompt");
     }
     if o.setup && o.resume.is_some() {
-        bail!("run `bruh --setup` separately, then use --resume");
+        bail!(
+            "run --setup separately, then use --resume; keep the same --attach and --socket options"
+        );
     }
     if o.attach && (o.command.is_some() || o.prompt.is_some() || o.plain) {
         bail!("--attach runs the terminal UI, with no command or prompt");
