@@ -58,8 +58,9 @@ a sandbox. For a first try, use a disposable checkout.
 
 ## Quick start
 
-Run `bruh` in a terminal. If the provider is not ready, choose one and follow
-the prompts. Use `:setup` to change it later. For unattended runs, set up the
+Run `bruh` in a terminal. If nothing is set up yet, choose a provider and follow
+the prompts. Use `:setup` to change it later, or `bruh --setup` if a conversation
+cannot start. For unattended runs, set up the
 provider first or supply its environment variable (for example `ANTHROPIC_API_KEY`).
 
 ```sh

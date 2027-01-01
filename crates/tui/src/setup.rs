@@ -30,8 +30,6 @@ pub const RETRY_HINT: &str = "Use :setup to check or change your provider.";
 pub struct Done {
     pub provider: ProviderId,
     pub model: String,
-    /// The host's default for new conversations is now this provider.
-    pub selected: bool,
     label: String,
     stored: String,
 }
@@ -51,10 +49,8 @@ pub fn greeting_rows(message: &str, width: usize) -> Vec<Line<'static>> {
 pub struct Setup {
     host: Arc<dyn link::Setup>,
     providers: Arc<dyn link::Providers>,
-    /// The provider a conversation needs: it opens first, and setting it up
-    /// leaves the selection alone.
+    /// An instance named alongside --setup.
     start: Option<ProviderId>,
-    pinned: bool,
     offer: pb::GetProviderSetupResponse,
     cursor: usize,
     view: View,
@@ -124,7 +120,6 @@ impl Setup {
             host,
             providers,
             start,
-            pinned: false,
             offer: Default::default(),
             cursor: 0,
             view: View::List,
@@ -134,12 +129,6 @@ impl Setup {
             done: None,
             conversation: None,
         }
-    }
-
-    /// A resumed journal can only reopen on its own provider.
-    pub fn resuming(mut self, resuming: bool) -> Self {
-        self.pinned = resuming;
-        self
     }
 
     /// Select what it saves in the conversation of `inbox`.
@@ -212,21 +201,14 @@ impl Setup {
         let wanted = self.id().or_else(|| self.start.clone());
         let first = self.offer.providers.is_empty();
         self.offer = offer;
-        if self.pinned {
-            self.offer
-                .providers
-                .retain(|row| row.id.as_option().map(link::provider_id) == self.start);
-            if self.offer.providers.is_empty() {
-                self.problem = Some("The session’s provider is no longer available".into());
-            }
-        }
         let found = self.offer.providers.iter().position(|row| {
             row.id.as_option().map(link::provider_id).as_ref() == wanted.as_ref()
                 && wanted.is_some()
         });
         self.cursor = found.unwrap_or(0);
-        // A conversation needs this one: what it lacks comes first.
-        if first && found.is_some() {
+        // Open a missing requirement directly, but a ready row must still
+        // wait for Enter before we save a default.
+        if first && found.is_some() && self.row().is_some_and(|row| !row.ready) {
             self.choose();
         }
     }
@@ -308,16 +290,12 @@ impl Setup {
             key: (row.takes_key && (!key.is_empty() || address.is_some())).then(|| key.to_string()),
             address: address.map(String::from),
             model,
-            select: self.selects(),
+            select: true,
             unchecked,
             ..Default::default()
         };
         self.problem = None;
         self.work = Some(Work::Save(Instant::now(), self.host.save(request)));
-    }
-
-    fn selects(&self) -> bool {
-        self.start.is_none() || self.id() != self.start
     }
 
     fn failed(&mut self, problem: String) {
@@ -346,7 +324,6 @@ impl Setup {
                 let done = Done {
                     provider,
                     model: saved.model,
-                    selected: self.selects(),
                     label: row.label.clone(),
                     stored,
                 };
@@ -714,13 +691,6 @@ impl Overlay for Setup {
                 hints
             }
         };
-        if self.pinned
-            && !busy
-            && !matches!(self.view, View::Models(_))
-            && let Some(last) = hints.last_mut()
-        {
-            *last = ("Esc", "quit");
-        }
         if self.can_save_anyway() {
             hints.insert(1, ("Ctrl-S", "save anyway"));
         }
@@ -851,9 +821,6 @@ impl Overlay for Setup {
                 self.work = None;
             }
             return Step::Stay;
-        }
-        if self.pinned && key.code == KeyCode::Esc && !matches!(self.view, View::Models(_)) {
-            return Step::Close;
         }
         if control && key.code == KeyCode::Char('s') && self.can_save_anyway() {
             self.save(true);

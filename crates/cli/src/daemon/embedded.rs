@@ -46,9 +46,17 @@ pub(crate) async fn run(opts: Opts, process: &Arc<ProcessPlugins>, start: Start)
     let live_providers = crate::live_providers(process, &config, &*notice)?;
     let providers = live_providers.registry();
     let provider_login = live_providers.login();
-    let Some(provider) = providers.get(&opts.provider) else {
+    // Setup can replace a removed default. The factory needs an instance to
+    // serve the list, but no conversation is opened until the user picks one.
+    let provider = match providers.get(&opts.provider) {
+        None if opts.setup && !opts.provider_explicit => {
+            providers.names().first().and_then(|id| providers.get(id))
+        }
+        provider => provider,
+    };
+    let Some(provider) = provider else {
         bail!(
-            "unknown provider `{}` (have: {})",
+            "unknown provider `{}` (have: {}); run `bruh --setup` to choose a provider",
             opts.provider,
             providers
                 .names()

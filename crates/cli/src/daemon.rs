@@ -70,8 +70,14 @@ pub async fn run(
         .get(&opts.provider)
         .ok_or_else(|| anyhow::anyhow!("unknown provider `{}`", opts.provider))?;
     if provider.ready().is_err() {
+        let socket = opts.socket.as_ref().map_or_else(String::new, |path| {
+            format!(
+                " --socket {}",
+                bruh_core::process_run::quote(&path.display().to_string())
+            )
+        });
         eprintln!(
-            "The default provider is not ready. Run `bruh` in a terminal to set up a provider."
+            "The default provider is not ready. Run `bruh --setup --attach{socket}` in a terminal."
         );
     }
     let root = default_sessions_dir()

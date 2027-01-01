@@ -151,6 +151,16 @@ pub(crate) async fn run(opts: &Opts, socket: &Path) -> Result<()> {
     run_on(opts, Channel::unix(socket), Host::Daemon(socket))
         .await
         .map(|_| ())
+        .map_err(|error| {
+            if !error.is::<NotReady>() {
+                return error;
+            }
+            // Setup belongs to this daemon, not the attaching shell's host.
+            let socket = bruh_core::process_run::quote(&socket.display().to_string());
+            anyhow::anyhow!(
+                "{error:#}\n\nRun `bruh --setup --attach --socket {socket}` in a terminal."
+            )
+        })
 }
 
 /// What an embedded host's owner hands the terminal that a daemon's
@@ -228,8 +238,7 @@ fn create_request(opts: &Opts) -> Result<pb::CreateConversationRequest> {
     Ok(create)
 }
 
-/// Why the host opened no conversation: its provider is not ready, and setup
-/// (docs/specs/setup.md) was left without changing that.
+/// Why the host opened no conversation: its provider is not ready.
 #[derive(Debug)]
 pub(crate) struct NotReady(pb::ProviderNotReady);
 
@@ -258,8 +267,7 @@ impl std::error::Error for NotReady {}
 /// Provider setup before there is a conversation; `None` when it was left.
 async fn first_setup(
     client: &BruhServiceClient<Transport>,
-    not_ready: &NotReady,
-    resuming: bool,
+    start: Option<ProviderId>,
     exit: Option<watch::Receiver<Option<bruh_tui::ExitRequest>>>,
 ) -> Result<Option<bruh_tui::setup::Done>> {
     // The calls of a conversation's link, with none behind it.
@@ -271,13 +279,9 @@ async fn first_setup(
         State::default(),
         news,
         recoveries,
-    )
-    .with_providers(list_providers(client).await?);
+    );
     let link = Arc::new(link);
-    let chosen = Some(&not_ready.0).filter(|not_ready| not_ready.chosen);
-    let start = chosen.and_then(|not_ready| not_ready.provider.as_option());
-    let start = start.map(bruh_tui::link::provider_id);
-    let setup = bruh_tui::setup::Setup::open(link.clone(), link, start).resuming(resuming);
+    let setup = bruh_tui::setup::Setup::open(link.clone(), link, start);
     bruh_tui::set_up(setup, exit).await
 }
 
@@ -353,40 +357,64 @@ async fn run_on(
     };
     let mut greeting = None;
     let ((id, stream, snapshot), provider_list) = loop {
-        let create = create_request(&opts)?;
-        let error = match tokio::try_join!(open(create), list_providers(&client)) {
-            Ok(opened) => break opened,
-            Err(error) => error,
+        let (prior, refusal) = if opts.setup && greeting.is_none() {
+            // Deliberate setup comes before CreateConversation, even when the
+            // default would work. Never start a journal just to open setup.
+            let prior = if opts.provider_explicit || matches!(&host, Host::Embedded(_)) {
+                Some(opts.provider.clone())
+            } else {
+                list_providers(&client)
+                    .await?
+                    .default_provider
+                    .as_option()
+                    .map(bruh_tui::link::provider_id)
+            };
+            (prior, None)
+        } else {
+            let create = create_request(&opts)?;
+            let (opened, providers) = tokio::join!(open(create), list_providers(&client));
+            let refusal = match opened {
+                Ok(opened) => break (opened, providers?),
+                Err(error) => error.downcast::<NotReady>()?,
+            };
+            if greeting.is_some()
+                || opts.resume.is_some()
+                || opts.provider_explicit
+                || refusal.0.chosen
+                || !providers.is_ok_and(|list| list.first_run)
+            {
+                return Err(refusal.into());
+            }
+            (
+                refusal
+                    .0
+                    .provider
+                    .as_option()
+                    .map(bruh_tui::link::provider_id),
+                Some(refusal),
+            )
         };
-        if greeting.is_some() {
-            return Err(error);
-        }
-        let not_ready = error.downcast::<NotReady>()?;
         let exit = match &host {
             Host::Daemon(_) => None,
             Host::Embedded(embedded) => Some(embedded.exit.clone()),
         };
         // Setup has a screen of its own.
         drop(screen.take());
-        let Some(done) = first_setup(&client, &not_ready, opts.resume.is_some(), exit).await?
-        else {
-            return Err(not_ready.into());
+        let start = opts.provider_explicit.then(|| opts.provider.clone());
+        let Some(done) = first_setup(&client, start, exit).await? else {
+            if let Some(refusal) = refusal {
+                return Err(refusal.into());
+            }
+            bail!("provider setup cancelled");
         };
-        let refused = not_ready
-            .0
-            .provider
-            .as_option()
-            .map(bruh_tui::link::provider_id);
-        let switched = refused.as_ref() != Some(&done.provider);
-        if done.selected {
-            opts.provider = done.provider.clone();
-            opts.provider_explicit = true;
-        }
+        let switched = prior.as_ref() != Some(&done.provider);
+        opts.provider = done.provider.clone();
+        opts.provider_explicit = true;
         if switched {
             opts.effort = None;
             opts.effort_explicit = false;
         }
-        if switched || (opts.resume.is_none() && opts.provider_explicit && !opts.model_explicit) {
+        if switched || !opts.model_explicit {
             opts.model = Some(done.model.clone());
             opts.model_explicit = true;
         }

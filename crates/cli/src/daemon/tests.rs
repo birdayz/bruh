@@ -16,6 +16,7 @@ mod widgets;
 fn web_browser_opts(command: crate::Command) -> Opts {
     Opts {
         attach: false,
+        setup: false,
         socket: None,
         http: false,
         listen: None,

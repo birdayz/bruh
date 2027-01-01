@@ -239,7 +239,6 @@ async fn one_screen_groups_providers_and_one_enter_takes_what_was_found() {
     );
     let done = setup.done().unwrap();
     assert_eq!(done.provider, ProviderId::default_instance("gemini"));
-    assert!(done.selected);
     let saves = host.saves.lock().unwrap();
     assert!(saves[0].select && saves[0].key.is_none() && saves[0].address.is_none());
 }
@@ -247,7 +246,7 @@ async fn one_screen_groups_providers_and_one_enter_takes_what_was_found() {
 #[tokio::test]
 async fn a_key_is_masked_kept_after_a_refusal_and_can_be_saved_anyway() {
     let host = host(vec![problem("401: this key\nwas revoked"), saved("m")]);
-    // A conversation asked for this one: no list first, and no new default.
+    // --setup --provider starts on this one directly.
     let mut setup = open(&host, Some("deepseek")).await;
     let shown = drawn(&mut setup, 80, 24);
     assert!(shown.contains("DeepSeek API"), "{shown}");
@@ -276,12 +275,11 @@ async fn a_key_is_masked_kept_after_a_refusal_and_can_be_saved_anyway() {
         panic!("not saved");
     };
     assert!(line.contains("key in ~/.bruh/credentials.json"), "{line}");
-    assert!(!setup.done().unwrap().selected);
     let saves = host.saves.lock().unwrap();
     assert_eq!(saves.len(), 2);
     for (save, unchecked) in saves.iter().zip([false, true]) {
         assert_eq!(save.key.as_deref(), Some(KEY));
-        assert_eq!((save.unchecked, save.select), (unchecked, false));
+        assert_eq!((save.unchecked, save.select), (unchecked, true));
     }
 }
 

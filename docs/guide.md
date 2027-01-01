@@ -53,8 +53,10 @@ Five things, and the loop is 40 lines of the five.
 
 ## Auth
 
-Run `bruh` to set up a provider on first use, or type `:setup` in either
-terminal to change the current conversation and the default for new ones.
+Type `:setup` in either terminal to change the current conversation and the
+default for new ones. If nothing is set up yet, `bruh` offers setup on first
+use. If a conversation cannot start, run `bruh --setup` first. For a daemon,
+use `bruh --setup --attach` with the same `--socket` if you specified one.
 Setup stores keys on the host in `~/.bruh/credentials.json` (mode `0600`),
 not in `config.yaml`. To avoid storing a key, set the provider’s environment
 variable instead. Headless runs never prompt.

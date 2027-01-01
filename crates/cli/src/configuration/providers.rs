@@ -182,7 +182,7 @@ impl ProviderKinds {
         }
         rows.sort_by_key(|(unset, ..)| *unset);
         let mut help = String::from(
-            "Run `bruh` in a terminal to set up a provider, or set a key and choose it:",
+            "Run `bruh --setup` in a terminal to set up a provider, or set a key and choose it:",
         );
         for (unset, variable, id) in rows {
             let set = if unset { "" } else { " (set)" };

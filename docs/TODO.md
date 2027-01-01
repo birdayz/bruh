@@ -3,13 +3,6 @@
 Scratchpad. Work we know we need to do, with enough context to start.
 Specs live in `docs/specs/`; this is the queue, not the design of record.
 
-## Daemon provider repair
-
-- [ ] Distinguish a daemon's implicit model from a saved or explicit one when
-  attaching after [setup](specs/setup.md). With only a daemon-side `--provider`,
-  the retry may use an unavailable default instead of the sole listed model.
-  For now pass both `--provider` and `--model` to `bruh --attach`.
-
 ## Shared status for long-running frontend work
 
 - [ ] One status concept that the TUI and the web UI both render (a status bar
