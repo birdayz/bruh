@@ -142,6 +142,7 @@ pub(crate) fn github(gh: Option<&GitHub>) -> Result<Client> {
         )));
     }
     let http = reqwest::Client::builder()
+        .use_rustls_tls()
         .timeout(Duration::from_secs(60))
         .user_agent("bruh-review")
         .build()

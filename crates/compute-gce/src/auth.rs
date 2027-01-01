@@ -31,6 +31,7 @@ struct Reqwest;
 
 fn http() -> Result<reqwest::Client> {
     reqwest::Client::builder()
+        .use_rustls_tls()
         .timeout(Duration::from_secs(30))
         .build()
         .context("build the token HTTP client")

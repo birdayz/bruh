@@ -386,6 +386,7 @@ impl BitwardenApiClient {
     pub fn new(server: &str) -> Result<Self> {
         let endpoints = BitwardenEndpoints::from_server_url(server)?;
         let http = Client::builder()
+            .use_rustls_tls()
             .redirect(reqwest::redirect::Policy::none())
             .timeout(Duration::from_secs(30))
             .build()

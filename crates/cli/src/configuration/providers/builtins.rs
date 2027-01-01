@@ -22,6 +22,13 @@ pub(crate) fn register(extensions: &mut ProcessPluginHost<'_>) -> Result<()> {
         ),
     )?;
     extensions.register_provider(
+        ProviderKind::new(bruh_codex::NAME, |_, settings| {
+            bruh_codex::Codex::from_settings(settings)
+        })
+        .with_default_instance()
+        .with_interactive_login(codex_login),
+    )?;
+    extensions.register_provider(
         ProviderKind::new("kimi-code", |_, settings| {
             bruh_kimi_code::KimiCode::from_settings(settings)
         })
@@ -95,6 +102,21 @@ pub(crate) fn register(extensions: &mut ProcessPluginHost<'_>) -> Result<()> {
         ),
     )?;
     Ok(())
+}
+
+/// ChatGPT sign-in; the provider owns the OAuth protocol and where the
+/// credential is saved (its `auth_path`, or Codex CLI's `~/.codex/auth.json`).
+async fn codex_login(
+    _: ProviderId,
+    settings: bruh_codex::Settings,
+    mut flow: LoginFlow,
+) -> Result<()> {
+    let login = match settings.auth_path {
+        Some(path) => bruh_codex::begin_login_at(path).await?,
+        None => bruh_codex::begin_login().await?,
+    };
+    flow.show_url(login.url())?;
+    login.complete_with_manual(flow.manual_input()).await
 }
 
 async fn google_ai_ultra_login(id: ProviderId, settings: bruh_google_ai::Settings) -> Result<()> {

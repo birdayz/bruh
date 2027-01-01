@@ -106,3 +106,103 @@ fn logout_removes_a_stored_key_whatever_the_configuration_says() {
     let left: serde_json::Value = serde_json::from_slice(&left).unwrap();
     assert_eq!(left["keys"], serde_json::json!({"anthropic/work": "b"}));
 }
+
+fn home_with(providers: serde_json::Value) -> tempfile::TempDir {
+    let home = tempfile::tempdir().unwrap();
+    std::fs::create_dir(home.path().join(".bruh")).unwrap();
+    // JSON is a subset of YAML. Reuse the real config loader and invocation.
+    std::fs::write(
+        home.path().join(".bruh/config.yaml"),
+        serde_json::json!({"version": 1, "providers": providers}).to_string(),
+    )
+    .unwrap();
+    home
+}
+
+fn run(home: &std::path::Path, args: &[&str]) -> std::process::Output {
+    Command::new(env!("CARGO_BIN_EXE_bruh"))
+        .args(args)
+        .env_clear()
+        .env("HOME", home)
+        .current_dir(home)
+        .stdin(Stdio::null())
+        .output()
+        .unwrap()
+}
+
+fn error(home: &std::path::Path, args: &[&str]) -> String {
+    let output = run(home, args);
+    assert!(!output.status.success(), "{args:?} unexpectedly succeeded");
+    String::from_utf8(output.stderr).unwrap()
+}
+
+const LOGIN_KINDS: &[&str] = &["codex"];
+
+#[test]
+fn login_kinds_have_an_implicit_default_that_a_configured_name_replaces() {
+    for kind in LOGIN_KINDS {
+        // A registered instance reaches the action, which these kinds lack.
+        let (default, work) = (format!("{kind}/default"), format!("{kind}/work"));
+        let home = home_with(serde_json::json!({}));
+        let err = error(home.path(), &["providers", &default, "logout"]);
+        assert!(err.contains("does not support logout"), "{err}");
+
+        let home = home_with(serde_json::json!({*kind: {"work": {}}}));
+        let err = error(home.path(), &["providers", &work, "logout"]);
+        assert!(err.contains("does not support logout"), "{err}");
+        let err = error(home.path(), &["providers", &default, "logout"]);
+        assert!(!err.contains("does not support logout"), "{err}");
+        assert!(err.contains(&default), "{err}");
+    }
+}
+
+#[test]
+fn invalid_settings_report_the_exact_instance_before_auth() {
+    for (kind, settings) in [
+        ("codex", serde_json::json!({"unexpected": true})),
+        (
+            "codex",
+            serde_json::json!({"auth_path": "relative/auth.json"}),
+        ),
+        (
+            "codex",
+            serde_json::json!({"client": "native", "transport": "websocket"}),
+        ),
+        (
+            "codex",
+            serde_json::json!({"base_url": "https://gateway.example", "api_key_command": ["true"]}),
+        ),
+    ] {
+        let home = home_with(serde_json::json!({kind: {"work": settings}}));
+        let err = error(
+            home.path(),
+            &["providers", &format!("{kind}/work"), "login"],
+        );
+        assert!(err.contains(&format!("providers.{kind}.work")), "{err}");
+    }
+}
+
+#[test]
+fn an_explicit_codex_credential_path_is_not_replaced_by_the_ambient_login() {
+    let home = home_with(serde_json::json!({}));
+    let path = home.path().join("missing-codex-work.json");
+    std::fs::write(
+        home.path().join(".bruh/config.yaml"),
+        serde_json::json!({"version": 1, "providers": {"codex": {"work": {"auth_path": &path}}}})
+            .to_string(),
+    )
+    .unwrap();
+    let err = error(
+        home.path(),
+        &[
+            "--plain",
+            "--no-session",
+            "--provider",
+            "codex/work",
+            "-p",
+            "unused",
+        ],
+    );
+    assert!(err.contains(path.to_str().unwrap()), "{err}");
+    assert!(!path.exists());
+}

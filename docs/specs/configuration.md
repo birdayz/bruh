@@ -72,9 +72,12 @@ name to value template, sent on every completion request of that instance. A
 template is literal text plus `{conversation_id}`; `{{` and `}}` are literal
 braces. `{conversation_id}` is the request's opaque routing id: one per agent and
 session, stable across its turns and auxiliary calls, never a path and never part
-of the prompt. A header that uses it is omitted on a request without one. Unknown
-variables, invalid names or values, and headers the provider sets itself for
-authentication or protocol fail startup (`bruh_core::headers::HeaderTemplates`).
+of the prompt. A header that uses it is omitted on a request without one. A provider
+with an `api_key_command` setting also offers `{api_key}`, the command's output: the
+command and a header that uses it require each other, and such a value is treated as
+a secret. Unknown variables, invalid names or values, and headers the provider sets
+itself for authentication or protocol fail startup
+(`bruh_core::headers::HeaderTemplates`).
 
 Every instance of every kind also accepts `max_request_bytes`, a positive integer:
 the encoded request size that whatever stands in front of the provider, such as a

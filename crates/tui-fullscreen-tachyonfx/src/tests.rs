@@ -1537,3 +1537,171 @@ fn only_a_failed_turn_asks_whether_its_provider_wants_a_login() {
         assert_eq!(app.sign_in_due, due, "{error:?}");
     }
 }
+
+#[test]
+fn what_goes_on_beside_the_conversation_is_on_screen() {
+    let message = |text: &str| pb::PendingInputItem {
+        kind: Some(pb::__buffa::oneof::pending_input_item::Kind::Message(
+            text.into(),
+        )),
+        ..Default::default()
+    };
+    let agent = |name: &str, state: pb::AgentState| pb::AgentStatus {
+        name: name.into(),
+        state: state.into(),
+        ..Default::default()
+    };
+    let mut app = app();
+    app.load(&[user("hello")], 1);
+    app.beside = crate::app::Beside {
+        agents: vec![
+            agent("lead", pb::AgentState::AGENT_STATE_RUNNING),
+            agent("tests", pb::AgentState::AGENT_STATE_IDLE),
+        ],
+        tasks: pb::TaskTally {
+            running: 2,
+            ready: 1,
+            ..Default::default()
+        },
+        computer: Some(pb::ExecutionTarget {
+            computer: "devbox".into(),
+            cwd: "/srv".into(),
+            connection: pb::execution_target::Connection::CONNECTION_CONNECTED.into(),
+            ..Default::default()
+        }),
+        inbox: pb::InboxSnapshot {
+            pending: ["one", "two", "three", "four", "five"].map(message).into(),
+            desired: pb::DesiredSettings {
+                settings: pb::SettingsInfo {
+                    provider: pb::ProviderIdentity {
+                        r#type: "mock".into(),
+                        name: "default".into(),
+                        ..Default::default()
+                    }
+                    .into(),
+                    model: "mock-2".into(),
+                    ..Default::default()
+                }
+                .into(),
+                effort_label: Some("high".into()),
+                model_pending: true,
+                ..Default::default()
+            }
+            .into(),
+            ..Default::default()
+        },
+    };
+    assert!(app.ticking(), "an agent at work moves");
+    let mut terminal = Terminal::new(TestBackend::new(140, 30)).unwrap();
+    let shown = draw(&mut app, &mut terminal);
+    for text in [
+        "lead  awaiting provider",
+        "⇢ one",
+        "⇢ three",
+        "⇢ +2 more queued",
+        "tests",
+        "2 bg",
+        "1 ready",
+        "⌁devbox:/srv",
+        "mock-2 (pending) · high",
+    ] {
+        assert!(shown.contains(text), "{text}:\n{shown}");
+    }
+    // A message takes their room until the next key.
+    app.message = Some("said".into());
+    let shown = draw(&mut app, &mut terminal);
+    assert!(shown.contains("said") && !shown.contains("2 bg"), "{shown}");
+    app.event(key(crossterm::event::KeyCode::Left));
+    assert!(draw(&mut app, &mut terminal).contains("2 bg"));
+    // On a narrow one they give way to the state and the model.
+    let mut terminal = Terminal::new(TestBackend::new(60, 30)).unwrap();
+    let shown = draw(&mut app, &mut terminal);
+    let bar = shown.lines().last().unwrap();
+    assert!(
+        bar.contains(" idle ") && bar.contains("mock-2 (pending)"),
+        "{bar}"
+    );
+    assert!(bar.contains("2 bg") && !bar.contains("lead"), "{bar}");
+    // A short screen keeps the conversation and the composer.
+    let mut terminal = Terminal::new(TestBackend::new(140, 11)).unwrap();
+    let shown = draw(&mut app, &mut terminal);
+    assert!(shown.contains("hello") && shown.contains("Message bruh"));
+    assert!(!shown.contains("⇢"), "{shown}");
+}
+
+#[test]
+fn a_lost_connection_says_so_until_it_is_back() {
+    use bruh_tui::link::ConnectionState;
+    use crossterm::event::KeyCode;
+    let now = std::time::Instant::now();
+    let mut app = app();
+    app.load(&[user("hello")], 1);
+    app.running_turn = Some(1);
+    app.turn_started = Some(now);
+    app.connection_changed(ConnectionState::Reconnecting {
+        error: "daemon not running".into(),
+        attempts: 1,
+        since: now,
+        retry_at: Some(now + std::time::Duration::from_secs(9)),
+    });
+    app.beside.agents = vec![pb::AgentStatus {
+        name: "lead".into(),
+        state: pb::AgentState::AGENT_STATE_RUNNING.into(),
+        ..Default::default()
+    }];
+    assert!(!app.ticking());
+    app.event(key(KeyCode::Char('a')));
+    let mut terminal = Terminal::new(TestBackend::new(100, 20)).unwrap();
+    let shown = draw(&mut app, &mut terminal);
+    assert!(shown.contains("⚠ disconnected: daemon not running"));
+    assert!(shown.contains(" offline ") && shown.contains("retrying in"));
+    assert!(!shown.contains("interrupt"), "{shown}");
+    // Nothing moves but the countdown.
+    std::thread::sleep(std::time::Duration::from_millis(100));
+    let later = draw(&mut app, &mut terminal);
+    let agents = |shown: &str| -> Vec<String> {
+        let lines = shown.lines().filter(|line| line.contains("lead"));
+        lines.map(String::from).collect()
+    };
+    assert_eq!(agents(&shown).len(), 2, "its row and the bar: {shown}");
+    assert_eq!(agents(&shown), agents(&later));
+    app.connection_changed(ConnectionState::Connected);
+    let shown = draw(&mut app, &mut terminal);
+    assert!(!shown.contains(" offline ") && shown.contains("interrupt"));
+
+    // What was found comes after the history, before what is being written.
+    app.recover(
+        &bruh_tui::link::Recovery {
+            switch_from: None,
+            switched_to: None,
+            reloaded: false,
+            items: vec![user("hello")],
+            human_turns: 1,
+            status: pb::AgentStatus::default(),
+            context_files: vec![],
+            context_measured: true,
+            running_turn: None,
+            streaming_text: "writing".into(),
+            streaming_reasoning: String::new(),
+            title: None,
+            title_revision: 0,
+            applied: None,
+            reconnected: Some(bruh_tui::link::Reconnected {
+                error: "gone".into(),
+                after: std::time::Duration::from_secs(2),
+                reopened: false,
+                replaced: false,
+            }),
+            earlier: None,
+        },
+        None,
+    );
+    let shown = draw(&mut app, &mut terminal);
+    let at = |text: &str| {
+        shown
+            .find(text)
+            .unwrap_or_else(|| panic!("{text}: {shown}"))
+    };
+    assert!(at("hello") < at("↻ reconnected to the daemon"));
+    assert!(at("the turn that was running ended") < at("writing"));
+}

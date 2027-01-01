@@ -129,8 +129,9 @@ jobs:
       - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
         with:
           toolchain: 1.99.1
-      # Dependencies only, as in check: the image's target directory and the
-      # downloaded crates. release.yml has no cache and always builds from nothing.
+      # Dependencies only, as in check: the image's target directory, the
+      # downloaded crates and the git dependencies. release.yml has no cache and
+      # always builds from nothing.
       # Keyed on build-linux.sh too, so a new image (compiler) starts a new cache.
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
@@ -140,7 +141,9 @@ jobs:
       # release.yml's script; here with the cache, which release.yml never sets.
       - name: Build the static musl binary with release.yml's script
         run: |
-          BRUH_BUILD_TARGET_DIR=target/musl BRUH_BUILD_CARGO_REGISTRY="${CARGO_HOME:-$HOME/.cargo}/registry" \
+          cargo_home="${CARGO_HOME:-$HOME/.cargo}"
+          BRUH_BUILD_TARGET_DIR=target/musl BRUH_BUILD_CARGO_REGISTRY="$cargo_home/registry" \
+            BRUH_BUILD_CARGO_GIT="$cargo_home/git" \
             scripts/release/build-linux.sh "$PWD" dist
       - run: file dist/bruh | tee /dev/stderr | grep -q 'static'
       - run: dist/bruh --version

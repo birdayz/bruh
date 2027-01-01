@@ -105,7 +105,7 @@ fn state(entry: &Entry) -> State<'_> {
     }
 }
 
-pub(crate) fn running(entry: &Entry) -> bool {
+pub fn running(entry: &Entry) -> bool {
     matches!(state(entry), State::Running)
 }
 

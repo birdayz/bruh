@@ -386,6 +386,7 @@ too, not the end of the attachment. Losing the stream is not a turn's end: the
 terminal invents none, and keeps showing what it last saw.
 
 - **Visible.** The status bar's state segment reads `OFFLINE`. The line below it
+  (full screen: the composer's last row, in place of the running turn's)
   counts down to the next attempt with the reason (`daemon not running
   (connection refused)`, `the connection to the daemon broke`, `no word from
   the daemon for 50s`, the daemon's own refusal), and says Enter retries now

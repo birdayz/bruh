@@ -5,6 +5,10 @@ and versions follow [Semantic Versioning](https://semver.org/). Release process:
 
 ## [Unreleased]
 
+- The `codex` provider: GPT models on a ChatGPT plan through the Codex backend, with ChatGPT
+  sign-in (`bruh providers codex/default login`) or the Codex CLI's `~/.codex/auth.json`.
+  Building from source on Linux now also needs `pkg-config` and OpenSSL's headers.
+
 ## [0.1.0] - unreleased
 
 The first tagged release.

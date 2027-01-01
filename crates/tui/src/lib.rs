@@ -32,6 +32,7 @@ pub mod computers;
 mod input;
 mod keys;
 pub mod link;
+mod live;
 pub use link::SecretControl;
 mod mcp;
 mod metadata;
@@ -72,9 +73,12 @@ pub mod kit {
     use bruh_proto::pb;
     use ratatui::text::Line;
 
+    pub use crate::agents::{running as agent_running, status_spans as agent_spans};
     pub use crate::backend::{link_columns, row as encode_row};
     pub use crate::command::Places;
+    pub use crate::connection::{COUNTDOWN, back, lost, waiting};
     pub use crate::input::{Input, is_command, normalize_newlines};
+    pub use crate::live::{agents as agent_rows, desired, queue as queue_rows};
     pub use crate::output::OutputRow;
     pub use crate::view::{
         browser_activity_lines, md_lines_with_palette, phase, pwd, step_usage, tool_exchange_lines,
@@ -239,11 +243,6 @@ const RUNNING_TOOL_MAX: usize = 4;
 /// The same for a running script that is calling things: its calls are the
 /// progress worth watching.
 const RUNNING_SCRIPT_MAX: usize = 14;
-/// Rows the live region gives running agents before summarising the rest.
-const AGENT_STRIP_MAX: usize = 3;
-
-/// Queued messages listed in full before the rest become a count.
-const QUEUE_MAX: usize = 3;
 
 /// Bound ratatui's temporary `width × height` buffer when a large resumed
 /// transcript is inserted. The terminal still receives every row in order.
@@ -5504,27 +5503,12 @@ impl Ui {
         // Agents working alongside: one row each for what they are doing now,
         // never entering scrollback.
         if let Some(agents) = &self.opts.agents {
-            let strip = agents::strip(&agents.entries(), frame, &self.places, width);
-            let total = strip.len();
-            let room = extra.saturating_sub(rows.len()).min(AGENT_STRIP_MAX);
-            if total > 0 && room > 0 {
-                let shown = if total > room { room - 1 } else { total };
-                rows.extend(
-                    strip
-                        .into_iter()
-                        .take(shown)
-                        .map(|line| view::background(line, background)),
-                );
-                if shown < total {
-                    rows.push(view::background(
-                        view::note(&format!(
-                            "  … {} more agents running · Ctrl-T",
-                            total - shown
-                        )),
-                        background,
-                    ));
-                }
-            }
+            let room = extra.saturating_sub(rows.len());
+            rows.extend(
+                live::agents(&agents.entries(), frame, &self.places, width, room)
+                    .into_iter()
+                    .map(|line| view::background(line, background)),
+            );
         }
 
         // Rows beyond the three that are always there — one edit row, the
@@ -5547,86 +5531,12 @@ impl Ui {
             );
         }
         let spare = extra.saturating_sub(rows.len());
-        let queued: Vec<String> = self
-            .inbox
-            .snapshot()
-            .pending
-            .into_iter()
-            .filter_map(|item| match item.kind? {
-                link::PendingKind::Message(text) => Some(text),
-                link::PendingKind::Action(pending) => {
-                    let label = match pending.action.as_option()?.kind.as_ref()? {
-                        ActionKind::Compact(_) if pending.running => {
-                            return Some("compacting… (Esc to cancel)".into());
-                        }
-                        ActionKind::Compact(_) => "compact".into(),
-                        ActionKind::Effort(level) if !level.is_empty() => format!("effort {level}"),
-                        ActionKind::Effort(_) => "show effort".into(),
-                        ActionKind::CycleEffort(_) => "cycle effort".into(),
-                        ActionKind::Name(name) if !name.is_empty() => format!("name {name}"),
-                        ActionKind::Name(_) => "clear name".into(),
-                        ActionKind::GenerateName(_) if pending.running => {
-                            return Some("naming session… (Esc to cancel)".into());
-                        }
-                        ActionKind::GenerateName(_) => "name session".into(),
-                        ActionKind::InspectName(_) => "show name".into(),
-                        ActionKind::Select(select) => {
-                            let id = select.provider.as_option()?;
-                            format!(
-                                "model {}/{} · effort {}",
-                                link::provider_id(id).label(),
-                                select.model,
-                                select.effort.as_deref().unwrap_or("default")
-                            )
-                        }
-                        ActionKind::Resume(path) => {
-                            format!("resume {}", display_path(Path::new(path)))
-                        }
-                        ActionKind::ChangeDirectory(path) => {
-                            format!("cd {}", display_path(Path::new(path)))
-                        }
-                    };
-                    Some(format!(
-                        "{label} ({})",
-                        if pending.running { "running" } else { "queued" }
-                    ))
-                }
-            })
-            .collect();
-        let want = queued.len().min(QUEUE_MAX);
-        // A row saying how many did not fit costs one of the rows they would
-        // have taken, so it never asks for more than it saves.
-        let block = if queued.len() > want { want + 1 } else { want };
-        let block = block.min(spare);
-        if block > 0 {
-            let shown = if block < queued.len() {
-                block - 1
-            } else {
-                block
-            };
-            let palette = self.palette.borrow().agents.clone();
-            for msg in queued.iter().take(shown) {
-                rows.push(
-                    match agents::header(msg) {
-                        // Another agent's message waiting for the next step: who
-                        // sent it, in their colour, and what it says.
-                        Some(header) => view::queued_from(
-                            header.from,
-                            header.request,
-                            header.reply,
-                            header.body,
-                            width,
-                            &palette,
-                        ),
-                        None => view::queued(msg, width),
-                    }
-                    .into(),
-                );
-            }
-            if shown < queued.len() {
-                rows.push(view::queued_more(queued.len() - shown).into());
-            }
-        }
+        let palette = self.palette.borrow().agents.clone();
+        rows.extend(
+            live::queue(self.inbox.snapshot().pending, &palette, width, spare)
+                .into_iter()
+                .map(OutputRow::from),
+        );
 
         // Rows the region is holding rather than giving back. Blank, and above
         // the prompt, so that what is left of the activity block stays where it
@@ -5718,29 +5628,13 @@ impl Ui {
             .as_ref()
             .map(|name| format!("{name} · {here}"));
         let mut status = self.status.clone();
-        let snapshot = self.inbox.snapshot();
-        if let Some(desired) = snapshot.desired.as_option()
-            && let Some(settings) = desired.settings.as_option()
-            && let Some(id) = settings.provider.as_option()
-        {
-            let provider = link::provider_id(id);
-            if status.provider != provider || status.model != settings.model {
-                // The old model's capacity does not describe the desired model.
-                status.window = None;
-            }
-            status.provider = provider;
-            status.model = settings.model.clone();
-            status.effort = desired
-                .effort_label
-                .clone()
-                .unwrap_or_else(|| "effort selection".into());
-            if desired.model_pending {
-                status.model.push_str(" (pending)");
-            }
-            if desired.effort_pending {
-                status.effort.push_str(" (pending)");
-            }
-        }
+        live::desired(
+            &self.inbox.snapshot(),
+            &mut status.provider,
+            &mut status.model,
+            &mut status.effort,
+            &mut status.window,
+        );
         let badge = self.diagnostics.badge(width, &palette);
         let bar_width = width.saturating_sub(badge.as_ref().map_or(0, Span::width));
         let mut line = view::status_with_context(

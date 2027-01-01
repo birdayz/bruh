@@ -220,13 +220,13 @@ and image preparation.
 rebuild in about a minute); `BRUH_BUILD_PIN_ONLY=1` writes only
 `bench/dist/bruh-<commit>`; `BRUH_BUILD_EXTRAS=<bruh-extras checkout>` builds the
 extended binary with the private provider plugins, pinned as
-`bench/dist/bruh-<commit>-x`, for arms on a subscription provider. A `codex/*`
-model needs that binary: the adapter uploads the host's Codex sign-in
+`bench/dist/bruh-<commit>-x`, for arms on `claude-subscription`. For a `codex/*`
+model the adapter uploads the host's Codex sign-in
 (`BRUH_CODEX_AUTH` names another file) without its refresh token, so a guest
 cannot sign the host out but its token expires a few days after the host last
 signed in; refresh on the host before a long run. A `claude/*` model (the
-`claude-subscription` provider) works the same way with the Claude CLI's
-sign-in (`BRUH_CLAUDE_AUTH` names another file): the guest gets only
+`claude-subscription` provider) needs the extended binary and works the same way
+with the Claude CLI's sign-in (`BRUH_CLAUDE_AUTH` names another file): the guest gets only
 `claudeAiOauth` without the refresh token, never the host's file itself.
 `tbench.py` keeps that sanitized copy in `bench/.cache/claude-auth/` (mode
 0600) and bind-mounts the directory read-only into the agent's container; the

@@ -330,8 +330,8 @@ shows the error's message, as today.
 
 Both terminals share one implementation, a `bruh_tui::overlays` panel: full-screen
 draws it as a window, inline on the alternate screen. At first run the same panel
-runs before there is a conversation. It includes sign-in, which the full-screen
-terminal does not have today. The browser has one component, used on the home page
+runs before there is a conversation. It includes sign-in, through the
+`SignIn` overlay of both terminals. The browser has one component, used on the home page
 and in its dialog. No frontend decides what a provider needs, what counts as
 ready, or whether a check passed.
 

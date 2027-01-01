@@ -21,6 +21,7 @@ pub const HOPS_HEADER: &str = "x-bruh-speech-hops";
 impl Remote {
     pub fn new(server: Server) -> Result<Self> {
         let client = reqwest::blocking::Client::builder()
+            .use_rustls_tls()
             .connect_timeout(Duration::from_secs(10))
             .timeout(Duration::from_secs(60))
             .build()?;
