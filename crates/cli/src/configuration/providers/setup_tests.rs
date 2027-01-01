@@ -557,6 +557,10 @@ async fn a_provider_that_never_answers_is_given_up() {
     let fixture = Fixture::new("version: 1\n", "", NOWHERE).await;
     tokio::time::pause();
     let save = fixture.setup.save(with_key("shop", "slow"));
+    tokio::pin!(save);
+    assert!(futures_util::poll!(&mut save).is_pending());
+    // The file watcher holds a blocking worker, so time cannot auto-advance.
+    tokio::time::advance(LIST).await;
     let SetupResult::Problem(problem) = save.await.unwrap() else {
         panic!("expected a problem");
     };
