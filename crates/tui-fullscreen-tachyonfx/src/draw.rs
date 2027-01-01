@@ -632,6 +632,17 @@ impl App {
     }
 
     fn draw_status(&mut self, buf: &mut Buffer, area: Rect) {
+        // Setup already names the provider and model. Give the greeting the
+        // whole line so the key location and model shortcut are visible.
+        if self.after_setup && !self.opening && self.toast.is_none()
+            && let Some(message) = &self.message
+        {
+            self.map.pill = Rect::default();
+            self.map.toast = Rect::default();
+            let line = Line::styled(message.as_str(), Style::default().fg(theme::WARN));
+            buf.set_line(area.x, area.y, &line, area.width);
+            return;
+        }
         let (label, colour) = match self.status.phase {
             _ if !self.connection.is_connected() => ("offline", theme::ERR),
             pb::Phase::PHASE_AWAITING_PROVIDER => ("thinking", theme::ACCENT),

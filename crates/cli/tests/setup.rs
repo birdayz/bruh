@@ -47,6 +47,13 @@ fn server(open: bool) -> String {
                 ("200 OK", "application/json", list)
             } else {
                 let delta = r#"{"choices":[{"delta":{"content":"Hello from the fixture."},"finish_reason":"stop"}],"usage":{"prompt_tokens":9,"completion_tokens":5}}"#;
+                let body: serde_json::Value = serde_json::from_slice(&body).unwrap();
+                let model = body["model"].as_str().unwrap();
+                let origin = if open { "local" } else { "keyed" };
+                let delta = delta.replace(
+                    "Hello from the fixture.",
+                    &format!("Hello from {origin} {model}."),
+                );
                 let stream = format!("data: {delta}\n\ndata: [DONE]\n\n");
                 ("200 OK", "text/event-stream", stream)
             };
@@ -90,16 +97,7 @@ fn a_new_user_enters_a_key_and_gets_an_answer_in_both_terminals() {
         let mut pty = start(home.path(), &env, args);
         shows(&mut pty, "Set up a provider");
         shows(&mut pty, "Coding subscription");
-        for _ in 0..15 {
-            if pty.vt.screen().contains("› DeepSeek") {
-                break;
-            }
-            pty.send(key::DOWN);
-            pty.pump_for(Duration::from_millis(50));
-        }
-        shows(&mut pty, "› DeepSeek");
-        pty.send(key::ENTER);
-        shows(&mut pty, "Stored in ~/.bruh/credentials.json");
+        choose_deepseek(&mut pty);
         pty.send(&key::paste(BAD));
         pty.send(key::ENTER);
         shows(&mut pty, "✗ deepseek: API key refused (401 Unauthorized)");
@@ -111,7 +109,7 @@ fn a_new_user_enters_a_key_and_gets_an_answer_in_both_terminals() {
         assert!(!pty.vt.screen().contains("Set up a provider"));
         pty.type_text("hi");
         pty.send(key::ENTER);
-        shows(&mut pty, "Hello from the fixture.");
+        shows(&mut pty, "Hello from keyed deepseek-flash.");
         let written = pty.written();
         assert!(!written.contains(GOOD) && !written.contains(BAD));
         pty.send(key::CTRL_D);
@@ -140,26 +138,71 @@ fn a_new_user_enters_a_key_and_gets_an_answer_in_both_terminals() {
     }
 }
 
-#[test]
-fn one_enter_starts_on_a_local_server_and_setup_opens_again() {
-    let server = server(true);
-    let home = tempfile::tempdir().unwrap();
-    let url = format!("{server}/v1");
-    let env = [("OPENAI_BASE_URL", url.as_str())];
-    let mut pty = start(home.path(), &env, &[]);
-    shows(&mut pty, "running, 1 model");
-    pty.send(key::ENTER);
-    shows(&mut pty, "Ctrl-P changes the model");
+fn choose_deepseek(pty: &mut Pty) {
+    let marked = |screen: &str| {
+        screen
+            .lines()
+            .find(|line| line.contains('›'))
+            .map(String::from)
+    };
+    for _ in 0..15 {
+        let current = marked(&pty.vt.screen()).expect("marked provider");
+        if current.contains("› DeepSeek") {
+            pty.send(key::ENTER);
+            shows(pty, "Stored in ~/.bruh/credentials.json");
+            return;
+        }
+        pty.send(key::DOWN);
+        pty.until_volatile_within(WAIT, |vt| {
+            marked(&vt.screen()).is_some_and(|row| row != current)
+        });
+    }
+    panic!("DeepSeek missing: {}", pty.vt.screen());
+}
+
+fn ask(pty: &mut Pty, reply: &str) {
     pty.type_text("hi");
     pty.send(key::ENTER);
-    shows(&mut pty, "Hello from the fixture.");
-    pty.type_text(":setup");
-    pty.send(key::ENTER);
-    shows(&mut pty, "Ready");
-    pty.send(key::ESC);
-    pty.until_volatile_within(WAIT, |vt| !vt.screen().contains("Ready"));
+    shows(pty, reply);
+}
+
+fn finish(pty: &mut Pty) {
     pty.send(key::CTRL_D);
     assert!(pty.wait_for_exit(WAIT).success());
+}
+
+#[test]
+fn one_enter_uses_a_local_server_then_setup_switches_the_live_conversation() {
+    let url = format!("{}/v1", server(true));
+    let keyed = server(false);
+    for args in [&[][..], &["--fullscreen"]] {
+        let home = tempfile::tempdir().unwrap();
+        let env = [
+            ("OPENAI_BASE_URL", url.as_str()),
+            ("DEEPSEEK_BASE_URL", keyed.as_str()),
+        ];
+        let mut pty = start(home.path(), &env, args);
+        shows(&mut pty, "running, 1 model");
+        pty.send(key::ENTER);
+        shows(&mut pty, "Ctrl-P changes the model");
+        ask(&mut pty, "Hello from local deepseek-flash.");
+        pty.type_text(":setup");
+        pty.send(key::ENTER);
+        shows(&mut pty, "Coding subscription");
+        choose_deepseek(&mut pty);
+        pty.send(&key::paste(GOOD));
+        pty.send(key::ENTER);
+        shows(&mut pty, "key in ~/.bruh/credentials.json");
+        ask(&mut pty, "Hello from keyed deepseek-flash.");
+        finish(&mut pty);
+    }
+}
+
+fn cancel(pty: &mut Pty) {
+    pty.send(key::ESC);
+    assert_eq!(pty.wait_for_exit(WAIT).code(), Some(1));
+    shows(pty, "Run `bruh` in a terminal to set up a provider");
+    shows(pty, "--provider gemini/default");
 }
 
 #[test]
@@ -167,8 +210,117 @@ fn leaving_setup_says_how_to_go_on_without_it() {
     let home = tempfile::tempdir().unwrap();
     let mut pty = start(home.path(), &[], &[]);
     shows(&mut pty, "Set up a provider");
-    pty.send(key::ESC);
-    assert_eq!(pty.wait_for_exit(WAIT).code(), Some(1));
-    shows(&mut pty, "ANTHROPIC_API_KEY");
+    cancel(&mut pty);
     assert!(!home.path().join(".bruh/credentials.json").exists());
+}
+
+#[test]
+fn an_attached_terminal_can_cancel_then_repair_an_explicit_provider() {
+    let home = tempfile::tempdir().unwrap();
+    let base = server(false);
+    let socket = home.path().join("d.sock");
+    let socket = socket.to_str().unwrap();
+    let mut daemon = start(
+        home.path(),
+        &[("DEEPSEEK_BASE_URL", &base)],
+        &["daemon", "--socket", socket],
+    );
+    shows(&mut daemon, "The default provider is not ready");
+    shows(&mut daemon, "bruh daemon:");
+    let args = ["--attach", "--socket", socket];
+    let mut pty = start(home.path(), &[], &args);
+    shows(&mut pty, "Coding subscription");
+    cancel(&mut pty);
+    assert!(!home.path().join(".bruh/credentials.json").exists());
+    let args = [&args[..], &["--provider", "deepseek/default"]].concat();
+    let mut pty = start(home.path(), &[], &args);
+    shows(&mut pty, "platform.deepseek.com");
+    pty.send(&key::paste(GOOD));
+    pty.send(key::ENTER);
+    shows(&mut pty, "DeepSeek · deepseek-flash");
+    ask(&mut pty, "Hello from keyed deepseek-flash.");
+    finish(&mut pty);
+}
+
+#[test]
+fn switching_away_from_an_explicit_provider_drops_its_model_and_effort() {
+    let home = tempfile::tempdir().unwrap();
+    let url = format!("{}/v1", server(true));
+    let mut pty = start(
+        home.path(),
+        &[("OPENAI_BASE_URL", &url)],
+        &[
+            "--provider",
+            "deepseek/default",
+            "--model",
+            "old-model",
+            "--effort",
+            "old-effort",
+        ],
+    );
+    shows(&mut pty, "platform.deepseek.com");
+    pty.send(key::ESC);
+    shows(&mut pty, "running, 1 model");
+    pty.send(b"\x1b[H");
+    shows(&mut pty, "› OpenAI-compatible server");
+    pty.send(key::ENTER);
+    shows(&mut pty, "Ctrl-P changes the model");
+    ask(&mut pty, "Hello from local deepseek-flash.");
+    finish(&mut pty);
+}
+
+#[test]
+fn a_resume_can_only_repair_the_journals_provider_and_copies_it_just_once() {
+    let home = tempfile::tempdir().unwrap();
+    let base = server(false);
+    let env = [("DEEPSEEK_BASE_URL", base.as_str())];
+    let mut pty = start(
+        home.path(),
+        &env,
+        &[
+            "--provider",
+            "deepseek/default",
+            "--model",
+            "chosen-model",
+            "--session",
+            "original.jsonl",
+        ],
+    );
+    shows(&mut pty, "platform.deepseek.com");
+    pty.send(&key::paste(GOOD));
+    pty.send(key::ENTER);
+    shows(&mut pty, "DeepSeek · chosen-model");
+    ask(&mut pty, "Hello from keyed chosen-model.");
+    finish(&mut pty);
+    std::fs::remove_file(home.path().join(".bruh/credentials.json")).unwrap();
+    let args = ["--resume", "original.jsonl", "--session", "copy.jsonl"];
+    let mut pty = start(home.path(), &env, &args);
+    shows(&mut pty, "platform.deepseek.com");
+    cancel(&mut pty);
+    assert!(!home.path().join("copy.jsonl").exists());
+    let mut pty = start(home.path(), &env, &args);
+    shows(&mut pty, "platform.deepseek.com");
+    pty.send(&key::paste(GOOD));
+    pty.send(key::ENTER);
+    shows(&mut pty, "DeepSeek · chosen-model");
+    assert!(home.path().join("copy.jsonl").exists());
+    finish(&mut pty);
+}
+
+#[test]
+fn an_unchecked_key_refused_on_the_first_turn_points_back_to_setup() {
+    let base = server(false);
+    for args in [&[][..], &["--fullscreen"]] {
+        let home = tempfile::tempdir().unwrap();
+        let mut pty = start(home.path(), &[("DEEPSEEK_BASE_URL", &base)], args);
+        shows(&mut pty, "Coding subscription");
+        choose_deepseek(&mut pty);
+        pty.send(&key::paste(BAD));
+        pty.send(key::ENTER);
+        shows(&mut pty, "Ctrl-S save anyway");
+        pty.send(b"\x13");
+        shows(&mut pty, "Ctrl-P changes the model");
+        ask(&mut pty, "Use :setup to check or change your provider.");
+        finish(&mut pty);
+    }
 }
