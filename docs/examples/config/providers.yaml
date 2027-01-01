@@ -27,6 +27,10 @@ providers:
       api_key_command: [gateway-cli, print-key]  # Runs without a shell; prints the key.
       extra_headers:
         x-gateway-key: "{api_key}"
+  claude-code-sdk:
+    work:  # Run `bruh providers claude-code-sdk/work setup` once.
+      config_dir: /home/you/.claude-work  # Absolute; holds that account's Claude Code login.
+      cache_ttl: 5m  # Or 1h; omitted, Claude Code chooses.
   anthropic:
     direct:
       model: claude-sonnet-4-6  # Reads ANTHROPIC_API_KEY from bruh’s environment.

@@ -125,6 +125,7 @@ for (const [name, license, file] of [
   ["KaTeX 0.16.47 fonts", "OFL-1.1", "crates/web/ui/licenses/KATEX-FONTS.txt"],
   ["models.dev provider logos 47bca0693e957d595bd28feae9bf70edc19d1896", "MIT", "crates/web/ui/licenses/MODELS-DEV-LOGOS.txt"],
   ["Substrate protobuf projections f69f41d36fccd9ac5535b320696381ac83b9089e, Copyright 2026 Google LLC", "Apache-2.0", "crates/compute-substrate/fixtures/LICENSE-APACHE-2.0"],
+  ["OpenCode 2.2.3 prompt-free context probe (Claude Agent SDK bridge)", "MIT", "crates/claude-code-sdk/NOTICE"],
 ]) addComponent(`Vendored/adapted: ${name}`, license, [{ file: join(root, file), provenance: file }]);
 
 for (const [name, files] of Object.entries(uiOverrides).filter(([name]) => name.startsWith("vendored:"))) {
@@ -178,6 +179,11 @@ ${[...inputFiles].sort().map((file) => `<!-- notice-source-sha256: ${relative(ro
   adapt the Apache-2.0 Google LLC schema at
   f69f41d36fccd9ac5535b320696381ac83b9089e. Their copyright/modification notices
   remain in crates/compute-substrate/src/{wire,resources,egress}.rs.
+- The Claude Agent SDK bridge's context-window discovery in
+  crates/claude-code-sdk/bridge is adapted from OpenCode 2.2.3 at
+  082ac6281fd395c2d0c17fd3c38214db2f89621f (MIT). The Agent SDK itself is
+  proprietary, is not part of bruh, and is downloaded from npm only by the
+  explicit setup action.
 - Geist, Newsreader, and KaTeX fonts retain their own OFL-1.1 copyright and
   reserved-name statements below. KaTeX's JavaScript MIT grant does not replace
   the fonts' terms.

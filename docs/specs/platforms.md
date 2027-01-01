@@ -21,6 +21,7 @@ means a `sys/windows.rs` per module and removing the `compile_error!`.
 | Dictation in the terminal (PipeWire's `pw-record`) | yes | no |
 | Desktop control (sway, X11) | yes | no |
 | `bruh service` (systemd units) | yes | no |
+| `claude-code-sdk` provider | yes | no; setup and use say so ([why](../../crates/claude-code-sdk/README.md#ownership-and-isolation)) |
 | Workspace mounts of computers (SSHFS/FUSE) | yes | no |
 | Noticing that a finished command left something running that holds its output | yes | no; the call returns as on Linux, without the note |
 | VM sandbox host and guest daemon (Firecracker, KVM, vsock) | yes | no; the `bruh sandbox` client works |
