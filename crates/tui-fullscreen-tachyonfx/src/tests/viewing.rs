@@ -1,0 +1,147 @@
+use super::*;
+use crate::commands::{Command, Panel};
+use bruh_tui::link::{AgentTable, AgentTranscript, Agents, Change, News};
+use crossterm::event::{Event, KeyCode, KeyEvent};
+use std::sync::{Arc, Mutex};
+
+#[derive(Default)]
+struct Table {
+    items: Mutex<Option<AgentTranscript>>,
+    told: Mutex<Vec<(String, String)>>,
+}
+
+impl AgentTable for Table {
+    fn entries(&self) -> Vec<pb::AgentStatus> {
+        if self.items.lock().unwrap().is_none() {
+            return vec![];
+        }
+        vec![pb::AgentStatus {
+            name: "worker".into(),
+            parent: "root".into(),
+            execution: pb::ExecutionTarget {
+                computer: "devbox".into(),
+                ..Default::default()
+            }
+            .into(),
+            ..Default::default()
+        }]
+    }
+    fn transcript(&self, name: &str) -> Option<AgentTranscript> {
+        assert_eq!(name, "worker");
+        self.items.lock().unwrap().clone()
+    }
+    fn tell(&self, name: &str, text: &str) -> anyhow::Result<()> {
+        anyhow::ensure!(self.entry(name).is_some(), "agent deleted");
+        self.told.lock().unwrap().push((name.into(), text.into()));
+        Ok(())
+    }
+    fn deleted(&self) -> Vec<pb::DeletedAgent> {
+        Vec::new()
+    }
+    fn delivery(&self, _: &str) -> Option<pb::Delivery> {
+        None
+    }
+    fn subscribe(&self) -> tokio::sync::watch::Receiver<u64> {
+        tokio::sync::watch::channel(0).1
+    }
+    fn stop(&self, _: &str) -> anyhow::Result<()> {
+        unreachable!()
+    }
+    fn delete(&self, _: &str) -> anyhow::Result<Vec<String>> {
+        unreachable!()
+    }
+    fn human_input(&self) {
+        unreachable!()
+    }
+    fn shutdown(&self, _: std::time::Duration) -> futures_util::future::BoxFuture<'static, ()> {
+        unreachable!()
+    }
+}
+
+#[test]
+fn view_and_message_a_child_while_the_root_keeps_streaming() {
+    let mut app = app();
+    app.load(&[user("root question")], 1);
+    app.news(News::Started(2), Default::default);
+    app.text_delta("root ");
+    let table = Arc::new(Table::default());
+    *table.items.lock().unwrap() = Some(AgentTranscript {
+        revision: 3,
+        items: vec![assistant("child reply")],
+    });
+    let agents: Agents = table.clone();
+    app.beside.agents = agents.entries();
+    let mut terminal = Terminal::new(TestBackend::new(120, 25)).unwrap();
+    app.composer.paste(":agent worker");
+    let view = Action::Command(Command::View("worker".into()));
+    assert_eq!(app.event(key(KeyCode::Enter)), view);
+    app.view_agent(Some(&agents), "worker");
+    app.text_delta("answer");
+    let shown = draw(&mut app, &mut terminal);
+    assert!(
+        shown.contains("child reply") && !shown.contains("root answer"),
+        "{shown}"
+    );
+    assert!(
+        shown.contains("⇄ viewing worker ⌁devbox disconnected"),
+        "{shown}"
+    );
+    assert!(
+        shown.contains("root working · Esc returns") && !shown.contains("interrupt"),
+        "{shown}"
+    );
+    app.composer.paste("more please");
+    let Action::Submit(text) = app.event(key(KeyCode::Enter)) else {
+        panic!()
+    };
+    app.tell_viewed(Some(&agents), &text);
+    assert_eq!(
+        *table.told.lock().unwrap(),
+        [("worker".into(), "more please".into())]
+    );
+    *table.items.lock().unwrap() = Some(AgentTranscript {
+        revision: 4,
+        items: vec![assistant("replaced history")],
+    });
+    app.refresh_view(&agents);
+    let shown = draw(&mut app, &mut terminal);
+    assert!(
+        shown.contains("replaced history") && !shown.contains("child reply"),
+        "{shown}"
+    );
+    let ctrl_t = Event::Key(KeyEvent::new(KeyCode::Char('t'), KeyModifiers::CONTROL));
+    assert_eq!(app.event(ctrl_t), Action::Open(Panel::Agents));
+    app.open_overlay(Box::new(bruh_tui::overlays::Agents::open(
+        agents.clone(),
+        app.root_status(),
+        app.look.places.clone(),
+        app.viewed().unwrap(),
+    )));
+    assert_eq!(app.event(key(KeyCode::Enter)), view);
+    assert_eq!(app.event(key(KeyCode::Esc)), Action::None);
+    let shown = draw(&mut app, &mut terminal);
+    assert!(
+        shown.contains("root answer") && !shown.contains("replaced history"),
+        "{shown}"
+    );
+    app.view_agent(Some(&agents), "worker");
+    app.composer.paste(":root");
+    assert_eq!(
+        app.event(key(KeyCode::Enter)),
+        Action::Command(Command::View("root".into()))
+    );
+    *table.items.lock().unwrap() = None;
+    app.tell_viewed(Some(&agents), "unsent");
+    assert_eq!(app.composer.text(), "unsent");
+    app.refresh_view(&agents);
+    assert!(app.viewed().is_none());
+    app.news(
+        News::Root(Change::Entry(Box::new(assistant("settled answer")))),
+        Default::default,
+    );
+    let shown = draw(&mut app, &mut terminal);
+    assert!(
+        shown.contains("settled answer") && !shown.contains("root answer"),
+        "{shown}"
+    );
+}

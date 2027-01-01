@@ -107,7 +107,7 @@ moves through a panel's rows.
 | Ctrl-K | skills |
 | Ctrl-M, `:mcp` | MCP servers |
 | Ctrl-B | background tasks |
-| Ctrl-T | agents |
+| Ctrl-T | agents; Enter opens the selected conversation |
 | Ctrl-R | tool outputs |
 | Ctrl-W in an empty composer, `:diagnostics` | diagnostics: notices, retries and errors in full, counted on the status bar |
 | F1, `?` in an empty composer | keys |
@@ -116,6 +116,11 @@ moves through a panel's rows.
 (`:compact`, `:effort [level]`, `:name [text|-]`, `:cd`, `:pwd`, the panels,
 `:secrets`, `:q`) and the plugins' (`:goal`), whose answer goes into the
 transcript; Tab completes and the composer's last row lists what fits.
+
+Enter in the agents panel or `:agent NAME` shows that agent’s conversation.
+The row above the composer names the recipient and its remote computer, if
+any. Enter sends to that agent. Esc or `:root` returns to the root without
+stopping its turn.
 
 Ctrl-P signs in to a provider that wants a login, and a turn that fails for
 want of one offers it. The sign-in stays until Esc; a click outside does not
@@ -186,7 +191,7 @@ On exit the transcript's last 2,000 rows are written to the normal screen
 
 ## Not here
 
-Viewing another agent's conversation, `--think` expansion, status palette
+`--think` expansion, status palette
 customization,
 `:delivery`, `:scripts`, images, the script call log past what a result itemized
 (`ListExecutionCalls`).

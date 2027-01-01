@@ -20,6 +20,7 @@ pub enum Panel {
 #[derive(Debug, PartialEq, Eq)]
 pub enum Command {
     Open(Panel),
+    View(String),
     Compact,
     Browser,
     BrowserProfile(Option<String>),
@@ -62,6 +63,8 @@ pub fn parse(line: &str) -> Command {
         "secrets" if bare => Command::Open(Panel::Secrets),
         "tasks" if bare => Command::Open(Panel::Tasks),
         "agents" if bare => Command::Open(Panel::Agents),
+        "agent" if !bare => Command::View(args.to_string()),
+        "root" if bare => Command::View("root".into()),
         "models" | "model" if bare => Command::Open(Panel::Models),
         "effort" => Command::Effort(args.to_string()),
         "name" if bare => Command::GenerateName,
@@ -72,14 +75,14 @@ pub fn parse(line: &str) -> Command {
         "redraw" if bare => Command::Redraw,
         "" => Command::Say(String::new()),
         name if inline_only(name) => Command::Say(format!(
-            ":{name} is not in the full-screen renderer yet (omit --fullscreen to use it)"
+            ":{name} is not in the full-screen renderer yet (use --inline instead)"
         )),
         _ => Command::Say(format!("E492: Not an editor command: {command}")),
     }
 }
 
 fn inline_only(name: &str) -> bool {
-    matches!(name, "root" | "agent" | "delivery" | "scripts")
+    matches!(name, "delivery" | "scripts")
 }
 
 /// The commands Tab completes and help lists, `plugins`' after this
