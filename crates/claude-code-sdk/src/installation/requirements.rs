@@ -1,9 +1,7 @@
 //! Local checks for the setup screen. Nothing is installed by discovery.
 
-use std::ffi::CString;
-use std::os::unix::ffi::OsStrExt;
-
 use super::*;
+use crate::sys::executable;
 use crate::{ClaudeCodeSdk, Settings};
 
 /// One row of the provider's setup checklist. Only the first unmet row can
@@ -34,15 +32,6 @@ impl Requirement {
                 .unwrap_or_default(),
         }
     }
-}
-
-fn executable(path: &Path) -> bool {
-    path.is_file()
-        && CString::new(path.as_os_str().as_bytes()).is_ok_and(|name| {
-            // Match the bridge's access(X_OK), including when a file is executable
-            // only for a different user. The C string lives through the call.
-            unsafe { libc::access(name.as_ptr(), libc::X_OK) == 0 }
-        })
 }
 
 fn on_path(name: &str) -> Option<PathBuf> {
@@ -107,9 +96,14 @@ pub async fn requirements(settings: Settings, install: bool) -> Result<Vec<Requi
         return Ok(vec![platform]);
     }
     let provider = ClaudeCodeSdk::from_settings(settings)?;
+    let program = if std::env::var_os("BRUH_CLAUDE_PATH").is_some() {
+        "\"$BRUH_CLAUDE_PATH\""
+    } else {
+        "claude"
+    };
     let claude = Requirement::check(
         "Claude Code",
-        "Install Claude Code or run `claude update`",
+        &format!("Install Claude Code or run `{program} update`"),
         check_claude(&provider).await,
     );
     let node = Requirement::check(
@@ -164,11 +158,6 @@ pub async fn requirements(settings: Settings, install: bool) -> Result<Vec<Requi
         "CLAUDE_CONFIG_DIR=/path/to/config "
     } else {
         ""
-    };
-    let program = if std::env::var_os("BRUH_CLAUDE_PATH").is_some() {
-        "\"$BRUH_CLAUDE_PATH\""
-    } else {
-        "claude"
     };
     let login = Requirement::check(
         "Claude Code sign-in",
@@ -253,6 +242,15 @@ mod tests {
         );
         let rows = requirements(settings(), true).await.unwrap();
         assert!(!rows[1].met && rows[2].met && rows[3].met && !rows[4].installable);
+        let program = if use_override {
+            "\"$BRUH_CLAUDE_PATH\""
+        } else {
+            "claude"
+        };
+        assert_eq!(
+            rows[1].action,
+            format!("Install Claude Code or run `{program} update`")
+        );
         assert!(!installed.exists() && !home.join("auth").exists());
         script(
             &claude,
@@ -280,8 +278,10 @@ esac"#,
         let rows = requirements(settings(), false).await.unwrap();
         assert!(rows[4].installable && rows[4].action.contains("npm"));
         assert!(!rows[5].met && rows[5].action.contains("CLAUDE_CONFIG_DIR="));
-        assert_eq!(rows[5].action.contains("BRUH_CLAUDE_PATH"), use_override);
-        assert!(rows[5].action.contains("auth login"));
+        assert_eq!(
+            rows[5].action,
+            format!("Run `CLAUDE_CONFIG_DIR=/path/to/config {program} auth login`")
+        );
         assert!(!installed.exists());
         let rows = requirements(settings(), true).await.unwrap();
         assert!(installed.exists());
