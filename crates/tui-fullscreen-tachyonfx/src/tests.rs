@@ -1760,6 +1760,57 @@ fn a_plugin_answers_its_command_and_its_check_is_a_row() {
 }
 
 #[test]
+fn a_rejected_control_does_not_break_a_successful_stream_or_its_footer() {
+    use bruh_tui::link::{Change, News};
+    let mut app = app();
+    app.text_delta("hel");
+    let mut send = |change| app.news(News::Root(change), Default::default);
+    send(Change::Notice(Box::new(pb::Notice {
+        core_error: true,
+        text: "control rejected".into(),
+        ..Default::default()
+    })));
+    send(Change::Entry(Box::new(assistant("hello"))));
+    send(Change::TurnEnded(Box::new(pb::TurnEnded {
+        reason: pb::turn_ended::Reason::REASON_COMPLETE.into(),
+        ..Default::default()
+    })));
+    let mut terminal = Terminal::new(TestBackend::new(90, 20)).unwrap();
+    let shown = draw(&mut app, &mut terminal);
+    assert_eq!(shown.matches("hel").count(), 1, "{shown}");
+    assert!(
+        !shown.contains("Failed") && !shown.contains("control rejected"),
+        "{shown}"
+    );
+}
+
+#[test]
+fn a_failed_action_is_a_single_error_even_with_its_display_notice() {
+    use bruh_tui::link::{Change, News};
+    use pb::__buffa::oneof::action_finished_update::Result as Finished;
+    let mut app = app();
+    let error = "no directory\nnot found";
+    let mut send = |change| app.news(News::Root(change), Default::default);
+    send(Change::Notice(Box::new(pb::Notice {
+        level: pb::notice::Level::LEVEL_ERROR.into(),
+        text: error.into(),
+        ..Default::default()
+    })));
+    send(Change::Status(Box::new(pb::AgentStatus {
+        action_finished: pb::ActionFinishedUpdate {
+            result: Some(Finished::Error(error.into())),
+            ..Default::default()
+        }
+        .into(),
+        ..Default::default()
+    })));
+    assert_eq!(app.message.as_deref(), Some("no directory"));
+    let log = app.diagnostics.lock().unwrap();
+    let (symbol, count, _) = log.tally().unwrap();
+    assert_eq!((symbol, count), ("!", 1));
+}
+
+#[test]
 fn notices_go_to_the_diagnostics_and_errors_are_kept_whole() {
     use bruh_tui::link::{Change, News};
     use crossterm::event::{Event, KeyCode, KeyEvent};

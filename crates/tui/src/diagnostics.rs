@@ -1,3 +1,5 @@
+use std::sync::{Mutex, PoisonError};
+
 use super::*;
 use ratatui::style::{Color, Modifier, Style};
 
@@ -42,6 +44,17 @@ pub struct Diagnostics {
 
 impl Diagnostics {
     pub fn push(&mut self, severity: Severity, source: String, message: String) {
+        // Action failures arrive first as a display-only daemon notice,
+        // then as the typed outcome. Keep just the latter.
+        if source == "command"
+            && self.entries.back().is_some_and(|last| {
+                last.source == "daemon"
+                    && last.severity == Severity::Error
+                    && last.message == message
+            })
+        {
+            self.entries.pop_back();
+        }
         if self.entries.len() == CAPACITY {
             self.entries.pop_front();
         }
@@ -213,6 +226,9 @@ pub fn file(notice: &pb::Notice) -> Result<Filed, String> {
         "session" | "switch" => (Severity::Error, true),
         link::CONNECTION => (Severity::Warning, true),
         "startup" => (Severity::Warning, false),
+        _ if notice.level.as_known() == Some(pb::notice::Level::LEVEL_ERROR) => {
+            (Severity::Error, false)
+        }
         _ => (Severity::Info, false),
     };
     Ok(Filed {

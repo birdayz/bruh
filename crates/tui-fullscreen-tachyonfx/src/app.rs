@@ -1202,7 +1202,6 @@ impl App {
             return;
         }
         if notice.core_error {
-            self.close_stream();
             self.root_error(notice.text.clone());
             return;
         }
@@ -1311,6 +1310,11 @@ impl App {
         self.dirty = true;
     }
 
+    pub fn command_error(&mut self, message: String) {
+        self.say(&message);
+        self.diagnostic(Severity::Error, "command", message);
+    }
+
     /// Keep `message` for Ctrl-W; the status bar counts it.
     pub fn diagnostic(&mut self, severity: Severity, source: impl Into<String>, message: String) {
         let mut log = self
@@ -1357,12 +1361,13 @@ impl App {
             self.status.cost = cost.clone();
         }
         let stopped = ended.reason.as_known() == Some(pb::turn_ended::Reason::REASON_STOPPED);
+        let failed = !ended.error.is_empty()
+            || ended.reason.as_known() == Some(pb::turn_ended::Reason::REASON_FAILED);
         if !ended.error.is_empty() {
             self.sign_in_due = !stopped;
             self.root_error(ended.error);
         }
-        let failed = self.turn_failed.is_some();
-        if let Some(error) = self.turn_failed.take().filter(|_| !stopped) {
+        if let Some(error) = self.turn_failed.take().filter(|_| failed && !stopped) {
             self.push(Kind::Note {
                 rows: vec![Line::styled(
                     format!("✘ {error}"),
@@ -2119,9 +2124,7 @@ impl App {
             }
             KeyCode::Char('l') if ctrl => return Action::Redraw,
             // In a draft it deletes a word.
-            KeyCode::Char('w')
-                if ctrl && (self.composer.is_empty() || self.focus == Focus::Transcript) =>
-            {
+            KeyCode::Char('w') if ctrl && self.composer.is_empty() => {
                 return Action::Open(Panel::Diagnostics);
             }
             KeyCode::Char('c') | KeyCode::Char('C') if ctrl && shift => {

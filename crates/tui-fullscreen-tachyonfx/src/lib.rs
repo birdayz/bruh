@@ -423,7 +423,7 @@ impl Handles {
             Ok(None) => app.message = Some(format!("E492: Not an editor command: {line}")),
             Err(error) => {
                 app.composer.paste(line);
-                app.message = Some(format!("{error:#}"));
+                app.command_error(format!("{error:#}"));
             }
         }
     }
@@ -446,9 +446,9 @@ impl Handles {
                 {
                     Some(dir) => queue(ActionKind::ChangeDirectory(dir.display().to_string())),
                     None if typed == Some("-") => {
-                        app.message = Some("E186: No previous directory".into());
+                        app.command_error("E186: No previous directory".into());
                     }
-                    None => app.message = Some("cd: no home directory".into()),
+                    None => app.command_error("cd: no home directory".into()),
                 }
             }
             Command::Pwd => app.message = Some(app.status.cwd.clone()),
@@ -458,13 +458,13 @@ impl Handles {
                     .session_path()
                     .ok_or_else(|| anyhow::anyhow!("no session to name"))
                     .and_then(|path| app.name_saves.rename(path, &name, app.title.clone(), root));
-                app.message = Some(match result {
+                match result {
                     Ok(title) => {
                         app.title = title;
-                        "saving session name…".into()
+                        app.message = Some("saving session name…".into());
                     }
-                    Err(error) => format!("{error:#}"),
-                });
+                    Err(error) => app.command_error(format!("{error:#}")),
+                }
                 app.dirty = true;
             }
             Command::Open(_)
@@ -894,6 +894,7 @@ async fn run(
                         );
                     }
                     link::Selected::Said(message) => app.message = Some(message),
+                    link::Selected::Failed(error) => app.command_error(error),
                 }
             }
             Action::BrowserProfile(source) => handles.browser_profile(&mut app, source),

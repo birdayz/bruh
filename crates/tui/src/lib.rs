@@ -3865,6 +3865,10 @@ impl Ui {
             }
             link::Selected::Done => {}
             link::Selected::Said(message) => self.message = Some(message),
+            link::Selected::Failed(error) => {
+                self.message = Some(error.lines().next().unwrap_or_default().into());
+                self.diagnostic(Severity::Error, "switch", error);
+            }
         }
         self.dirty = true;
     }
