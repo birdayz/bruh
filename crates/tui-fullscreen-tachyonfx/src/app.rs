@@ -219,10 +219,12 @@ struct Clicks {
     count: u8,
 }
 
+mod search;
 mod viewing;
 
 pub struct App {
     viewing: Option<viewing::Viewing>,
+    pub search: Option<search::Search>,
     pub blocks: Vec<Block>,
     next_id: u64,
     /// Tool calls' blocks, by call id.
@@ -372,6 +374,24 @@ fn source_row(layout: &Layout, logical: u32, byte: usize, end: bool) -> Option<u
     last
 }
 
+fn screen_cell(layout: &Layout, block: usize, logical: u32, byte: usize, end: bool) -> Option<Pos> {
+    let text = layout.logical.get(logical as usize)?;
+    let row = source_row(layout, logical, byte, end)?;
+    let r = &layout.rows[row];
+    let from = r.src.0 as usize;
+    let through = byte.clamp(from, r.src.1 as usize);
+    let col = usize::from(r.col) + wrap::width(text.get(from..through)?);
+    Some(Pos {
+        block,
+        row,
+        col: if end {
+            col.saturating_sub(1).max(r.col as usize)
+        } else {
+            col
+        },
+    })
+}
+
 fn origin_of(message: &pb::Message) -> Option<Origin> {
     match message.origin.as_known() {
         Some(pb::message::Origin::ORIGIN_RUNTIME) => Some(Origin::Runtime),
@@ -408,6 +428,7 @@ impl App {
         };
         let mut app = App {
             viewing: None,
+            search: None,
             blocks: Vec::new(),
             next_id: 0,
             tools: HashMap::new(),
@@ -625,7 +646,7 @@ impl App {
         let (blocks, tools, turn) =
             self.build(items, self.window_turn, self.running_turn.is_some(), None);
         self.map = FrameMap::default();
-        self.focus = Focus::Composer;
+        self.restore_input();
         *self.root_blocks() = blocks;
         self.tools = tools;
         self.turn = turn;
@@ -662,6 +683,9 @@ impl App {
         *self.root_blocks() = blocks;
         if self.viewing.is_some() {
             return;
+        }
+        if let Some(search) = &mut self.search {
+            search.prepend(shift);
         }
         bump(&mut self.focused);
         bump(&mut self.hover);
@@ -1759,20 +1783,7 @@ impl App {
         if layout.logical.get(logical as usize)? != &text {
             return None;
         }
-        let row = source_row(layout, logical, byte, end)?;
-        let r = &layout.rows[row];
-        let from = r.src.0 as usize;
-        let through = byte.clamp(from, r.src.1 as usize);
-        let col = usize::from(r.col) + wrap::width(text.get(from..through)?);
-        Some(Pos {
-            block,
-            row,
-            col: if end {
-                col.saturating_sub(1).max(r.col as usize)
-            } else {
-                col
-            },
-        })
+        screen_cell(layout, block, logical, byte, end)
     }
 
     /// Scroll so block `b` is on screen.
@@ -2062,13 +2073,16 @@ impl App {
             };
             return self.overlay_step(step);
         }
+        if self.search_event(&event) {
+            return Action::None;
+        }
         match event {
             Event::Key(key) if key.kind != KeyEventKind::Release => self.key(key),
             Event::Mouse(mouse) => self.mouse(mouse),
             // Typed text would land inside the dictated words.
             Event::Paste(_) if self.dictation.is_some() => Action::None,
             Event::Paste(text) => {
-                self.focus = Focus::Composer;
+                self.restore_input();
                 self.composer.paste(&text);
                 Action::None
             }
@@ -2107,13 +2121,17 @@ impl App {
         Action::None
     }
 
-    pub fn open_overlay(&mut self, panel: Box<dyn bruh_tui::overlays::Overlay>) {
+    // A panel or Find can swallow the mouse-up of an ongoing drag.
+    fn cancel_drag(&mut self) {
         self.selection = None;
-        // One that opens by itself can interrupt a drag, whose end it swallows.
         self.press = None;
         self.clicked = false;
         self.selecting = false;
         self.autoscroll = 0;
+    }
+
+    pub fn open_overlay(&mut self, panel: Box<dyn bruh_tui::overlays::Overlay>) {
+        self.cancel_drag();
         self.overlay = Some(crate::overlay::Host::new(panel));
         self.anims.push(Anim {
             target: Target::Overlay,
@@ -2124,7 +2142,7 @@ impl App {
 
     pub fn close_overlay(&mut self) {
         self.overlay = None;
-        self.focus = Focus::Composer;
+        self.restore_input();
         self.anims
             .retain(|anim| !matches!(anim.target, Target::Overlay));
         self.dirty = true;
@@ -2272,11 +2290,11 @@ impl App {
                 self.message = Some("dictation fills the message, not the command line".into());
                 return;
             }
-            let Some(engine) = &self.speech else {
+            let Some(engine) = self.speech.clone() else {
                 self.message = Some("dictation is not available in this terminal".into());
                 return;
             };
-            self.focus = Focus::Composer;
+            self.restore_input();
             match bruh_tui::dictation::Dictating::start(engine.as_ref(), &self.composer) {
                 Ok(dictating) => self.dictation = Some(dictating),
                 Err(error) => self.message = Some(format!("dictation: {error}")),
@@ -2372,6 +2390,7 @@ impl App {
                         return Action::Plugin(text);
                     }
                     return match commands::parse(&text) {
+                        Command::Find(query) => self.find(query),
                         Command::Quit => Action::Quit,
                         Command::Fork => self.fork(),
                         Command::TogglePanel => {
@@ -2477,6 +2496,10 @@ impl App {
         let last = self.blocks.len() - 1;
         let focused = self.focused.unwrap_or(last).min(last);
         match key.code {
+            KeyCode::Char('/') => return self.find(String::new()),
+            KeyCode::Char('n' | 'N') if self.search.is_some() => {
+                self.repeat_find(key.code == KeyCode::Char('N'));
+            }
             KeyCode::Char('j') | KeyCode::Down => self.focus_block((focused + 1).min(last)),
             KeyCode::Char('k') | KeyCode::Up => self.focus_block(focused.saturating_sub(1)),
             KeyCode::Char('g') | KeyCode::Home => {
@@ -2495,9 +2518,11 @@ impl App {
                 return Action::Copy(self.blocks[focused].copy_all());
             }
             KeyCode::Char('c') => return Action::Copy(self.blocks[focused].copy_all()),
-            KeyCode::Tab | KeyCode::Char('i') => self.focus = Focus::Composer,
+            KeyCode::Tab | KeyCode::Char('i') => {
+                self.restore_input();
+            }
             KeyCode::Char(c) => {
-                self.focus = Focus::Composer;
+                self.restore_input();
                 let mut buf = [0u8; 4];
                 self.composer.insert(c.encode_utf8(&mut buf));
             }
@@ -2564,7 +2589,7 @@ impl App {
                     return Action::None;
                 }
                 if self.map.composer.contains((x, y).into()) {
-                    self.focus = Focus::Composer;
+                    self.restore_input();
                     return Action::None;
                 }
                 let Some(pos) = self.pos_at(x, y, false) else {

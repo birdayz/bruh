@@ -204,6 +204,178 @@ fn an_agent_message_has_a_sender_and_its_body_is_markdown() {
 }
 
 #[test]
+fn find_selects_wrapped_text_and_esc_keeps_the_draft_and_turn() {
+    use crossterm::event::{Event, KeyCode};
+    let mut app = app();
+    app.load(
+        &[
+            user("a very long message 🙂 with a word"),
+            assistant("the same **🙂 with** a word"),
+        ],
+        1,
+    );
+    app.running_turn = Some(7);
+    let mut terminal = Terminal::new(TestBackend::new(27, 16)).unwrap();
+    draw(&mut app, &mut terminal);
+    let press = |app: &mut App, code| assert_eq!(app.event(key(code)), Action::None);
+    press(&mut app, KeyCode::Char('/'));
+    app.composer.paste("draft");
+    press(&mut app, KeyCode::Tab);
+    press(&mut app, KeyCode::Char('/'));
+    app.event(Event::Paste("🙂 with".into()));
+    let shown = draw(&mut app, &mut terminal);
+    assert!(
+        shown
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ")
+            .contains("Find: 🙂 with"),
+        "{shown}"
+    );
+    // The host can replace the transcript or open a panel between keys.
+    app.load(
+        &[
+            user("a very long message 🙂 with a word"),
+            assistant("the same **🙂 with** a word"),
+        ],
+        1,
+    );
+    app.open_overlay(Box::new(bruh_tui::overlays::Help::open(
+        crate::commands::help(&[]),
+    )));
+    press(&mut app, KeyCode::Esc);
+    press(&mut app, KeyCode::Enter);
+    assert_eq!(app.selected_text(), "🙂 with");
+    for (key, block) in [('n', 1), ('n', 0), ('N', 1)] {
+        press(&mut app, KeyCode::Char(key));
+        assert_eq!(app.selection.unwrap().anchor.block, block);
+        assert_eq!(app.selected_text(), "🙂 with");
+    }
+    press(&mut app, KeyCode::Esc);
+    assert!(app.search.is_none() && app.selection.is_none());
+    assert_eq!(app.composer.text(), "/draft");
+    assert_eq!(app.running_turn, Some(7));
+    press(&mut app, KeyCode::Tab);
+    press(&mut app, KeyCode::Char('/'));
+    press(&mut app, KeyCode::Char('x'));
+    press(&mut app, KeyCode::Esc);
+    assert_eq!(app.composer.text(), "/draft");
+}
+
+#[test]
+fn find_only_searches_visible_tool_output() {
+    use crossterm::event::KeyCode;
+    let mut app = app();
+    let call = pb::ToolCall {
+        id: "one".into(),
+        name: "bash".into(),
+        args: r#"{"command":"echo test"}"#.into(),
+        ..Default::default()
+    };
+    let result = pb::ToolResult {
+        id: "one".into(),
+        output: format!("{}needle\n{}", "before\n".repeat(32), "after\n".repeat(32)),
+        ..Default::default()
+    };
+    app.load(
+        &[
+            pb::Entry {
+                kind: Some(call.into()),
+                ..Default::default()
+            },
+            pb::Entry {
+                kind: Some(result.into()),
+                ..Default::default()
+            },
+        ],
+        0,
+    );
+    app.composer.paste(":find needle");
+    app.event(key(KeyCode::Enter));
+    assert!(app.message.as_deref().unwrap().contains("no match"));
+    assert!(app.selection.is_none());
+    app.event(key(KeyCode::Enter)); // expand
+    app.event(key(KeyCode::Char('n')));
+    assert_eq!(app.selected_text(), "needle");
+}
+
+#[test]
+fn find_skips_hidden_wrap_spaces_and_clears_a_disappearing_preview() {
+    use crossterm::event::KeyCode;
+    let mut app = app();
+    app.width = 8;
+    app.load(&[user("1234567 abc")], 1);
+    app.event(key(KeyCode::Tab));
+    app.autoscroll = 1;
+    app.event(key(KeyCode::Char('/')));
+    assert_eq!(app.autoscroll, 0);
+    app.event(key(KeyCode::Char(' ')));
+    app.event(key(KeyCode::Enter));
+    assert!(app.selection.is_none());
+    app.event(key(KeyCode::Esc));
+
+    for (line, query, expected) in [
+        ("1234567 a a b", " a ", " a "),
+        ("        abc", "        abc", ""),
+    ] {
+        app.load(&[user(line)], 1);
+        app.event(key(KeyCode::Tab));
+        app.event(key(KeyCode::Char('/')));
+        app.event(crossterm::event::Event::Paste(query.into()));
+        app.event(key(KeyCode::Enter));
+        assert_eq!(app.selected_text(), expected);
+        app.event(key(KeyCode::Esc));
+    }
+
+    app.load(&[], 0);
+    app.think_delta("abc");
+    app.composer.paste(":find abc");
+    app.event(key(KeyCode::Enter));
+    assert_eq!(app.selected_text(), "abc");
+    app.think_delta("\nxyz");
+    app.event(key(KeyCode::Char('n')));
+    assert!(app.selection.is_none());
+}
+
+#[test]
+fn find_does_not_trap_typing_or_swallow_a_modal_escape() {
+    use crossterm::event::{Event, KeyCode};
+    let mut app = app();
+    app.composer.paste(":find abc");
+    app.event(key(KeyCode::Enter));
+    app.event(key(KeyCode::Char('a')));
+    assert_eq!(app.composer.text(), "a");
+    app.composer.clear();
+    app.load(&[user("abc")], 1);
+    app.composer.paste(":find abc");
+    app.event(key(KeyCode::Enter));
+    app.quit.prompt = true;
+    app.event(key(KeyCode::Esc));
+    assert!(!app.quit.prompt);
+    app.event(Event::Paste("message".into()));
+    assert!(app.search.is_none() && app.selection.is_none());
+    assert_eq!(app.composer.text(), "message");
+}
+
+#[test]
+fn find_from_the_command_line_visits_each_match_in_one_line() {
+    use crossterm::event::KeyCode;
+    let mut app = app();
+    app.load(&[user("one one")], 1);
+    app.composer.paste(":find one");
+    assert_eq!(app.event(key(KeyCode::Enter)), Action::None);
+    assert_eq!(app.selected_text(), "one");
+    assert_eq!(app.selection.unwrap().anchor.col, 0);
+    app.event(key(KeyCode::Char('n')));
+    assert_eq!(app.selection.unwrap().anchor.col, 4);
+    app.event(key(KeyCode::Esc));
+    app.composer.paste(":find missing");
+    app.event(key(KeyCode::Enter));
+    assert!(app.message.as_deref().unwrap().contains("no match"));
+    assert!(app.selection.is_none());
+}
+
+#[test]
 fn esc_in_the_idle_composer_cancels_maintenance() {
     use crossterm::event::KeyCode;
 
@@ -927,6 +1099,11 @@ fn a_narrow_panel_overlays_only_the_transcript_and_dismisses_without_editing() {
     app.composer.paste("keep this draft");
     draw(&mut app, &mut terminal);
     let (transcript, composer) = (app.map.transcript, app.map.composer);
+    app.event(key(KeyCode::Tab));
+    app.event(key(KeyCode::Char('/')));
+    app.event(key(KeyCode::Char('o')));
+    app.event(key(KeyCode::Enter));
+    let first = app.selection.unwrap().anchor;
     toggle_panel(&mut app);
     let shown = draw(&mut app, &mut terminal);
     assert!(shown.contains("keep this draft"));
@@ -938,6 +1115,10 @@ fn a_narrow_panel_overlays_only_the_transcript_and_dismisses_without_editing() {
     assert!(app.map.sidebar.bottom() <= composer.y);
     app.event(key(KeyCode::Esc));
     assert!(!app.panel_open && !app.panel_overlay);
+    app.event(key(KeyCode::Char('n')));
+    assert!(app.selection.unwrap().anchor.col > first.col);
+    assert_eq!(app.composer.text(), "keep this draft");
+    app.event(key(KeyCode::Esc));
     toggle_panel(&mut app);
     draw(&mut app, &mut terminal);
     app.event(Event::Mouse(MouseEvent {

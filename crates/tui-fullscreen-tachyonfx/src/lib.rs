@@ -492,6 +492,7 @@ impl Handles {
                 app.dirty = true;
             }
             Command::Open(_)
+            | Command::Find(_)
             | Command::Fork
             | Command::TogglePanel
             | Command::Browser

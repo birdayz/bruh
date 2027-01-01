@@ -181,6 +181,7 @@ Dropping it restores the terminal even if startup fails.
 | click on a tool heading, `▸` | expand / collapse in place |
 | ↑ / ↓ in the composer | a line up or down, then through the messages sent |
 | Tab, then j/k, Enter, y, c, g/G | keyboard focus in the transcript |
+| Tab then /, or `:find TEXT` | find in the transcript; Enter selects, n/N next/previous, Esc leaves the draft alone |
 | Shift + drag | the terminal's own selection |
 | Alt-M | mouse reporting off (native selection and scrolling; ↑/↓ scroll instead of recalling) and on |
 | Ctrl-L, `:redraw` | paint the whole screen again |

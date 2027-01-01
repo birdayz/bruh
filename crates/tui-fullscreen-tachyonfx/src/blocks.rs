@@ -205,7 +205,6 @@ impl Block {
         self.layout = None;
     }
 
-    #[cfg(test)]
     pub fn cached(&self) -> Option<&Layout> {
         self.layout.as_ref()
     }

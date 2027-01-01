@@ -24,7 +24,7 @@ impl App {
 
     fn reset_view(&mut self) {
         self.map = FrameMap::default();
-        self.focus = Focus::Composer;
+        self.restore_input();
         self.focused = None;
         self.hover = None;
         self.press = None;

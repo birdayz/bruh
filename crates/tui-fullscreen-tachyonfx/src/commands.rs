@@ -21,6 +21,7 @@ pub enum Panel {
 pub enum Command {
     Open(Panel),
     View(String),
+    Find(String),
     Compact,
     Browser,
     BrowserProfile(Option<String>),
@@ -54,6 +55,7 @@ pub fn parse(line: &str) -> Command {
         "mcp" | "mcps" if bare => Command::Open(Panel::Mcp),
         "sessions" if bare => Command::Open(Panel::Sessions),
         "fork" if bare => Command::Fork,
+        "find" => Command::Find(args.to_string()),
         "panel" if bare => Command::TogglePanel,
         "browser" if bare => Command::Browser,
         "browser-profile" => Command::BrowserProfile((!bare).then(|| args.to_string())),
@@ -91,7 +93,7 @@ pub fn completions<'a>(prefix: &str, plugins: &'a [String]) -> Vec<&'a str> {
     let own = || {
         bruh_tui::overlays::commands()
             .iter()
-            .chain(["models", "panel"].iter())
+            .chain(["models", "panel", "find"].iter())
             .copied()
             .filter(|name| !inline_only(name))
     };
@@ -164,6 +166,7 @@ pub fn help(plugins: &[String]) -> Vec<(String, Vec<(String, String)>)> {
                 ("Wheel  PgUp/PgDn", "scroll"),
                 ("Ctrl-Home / Ctrl-End", "top / follow the end"),
                 ("Tab", "move into the transcript: j/k, Enter, y, g/G"),
+                ("/  (:find TEXT)", "find in transcript; n/N next/previous"),
                 ("Click a tool row", "expand or collapse it"),
                 (
                     "Drag  double  triple",
