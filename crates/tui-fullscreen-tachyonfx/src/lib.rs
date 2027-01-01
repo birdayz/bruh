@@ -57,6 +57,8 @@ pub struct Colours {
 const FRAME: Duration = Duration::from_millis(16);
 /// The spinner's and the clock's frame, while a turn runs.
 const TICK: Duration = Duration::from_millis(80);
+/// How often the wait to reconnect counts down.
+const COUNTDOWN: Duration = Duration::from_millis(500);
 /// How often a drag past an edge scrolls.
 const AUTOSCROLL: Duration = Duration::from_millis(50);
 /// Rows of the transcript written to the normal screen on exit, unless
@@ -274,6 +276,21 @@ struct Handles {
 }
 
 impl Handles {
+    /// A frame of what the host says now.
+    fn paint(&self, terminal: &mut Term, app: &mut App) -> Result<()> {
+        app.beside = app::Beside {
+            agents: self.agents.as_ref().map_or_else(Vec::new, |a| a.entries()),
+            tasks: self.tasks.tally(),
+            computer: self
+                .agents
+                .as_ref()
+                .and_then(|agents| agents.entry("root"))
+                .and_then(|root| root.execution.into_option()),
+            inbox: self.inbox.snapshot(),
+        };
+        paint(terminal, app)
+    }
+
     /// Put pending secret requests to the human, as soon as no panel is open.
     fn ask_secrets(&self, app: &mut App) {
         use bruh_tui::overlays as o;
@@ -570,6 +587,8 @@ async fn run(
         mcp_control: opts.mcp_control.clone(),
         secrets: opts.secrets.clone(),
     };
+    let mut agents_watch = opts.agents.as_ref().map(|agents| agents.subscribe());
+    let mut tasks_watch = handles.tasks.subscribe_tally();
     let mut secrets_watch = opts.secrets.as_ref().map(|secrets| secrets.subscribe());
     // A panel that must be answered is open: keys are not the composer's.
     let mut asking = false;
@@ -605,10 +624,10 @@ async fn run(
     if let Ok(size) = terminal.size() {
         app.resize(size.width);
     }
-    if offline() {
-        app.diagnostic("disconnected · Enter retries".into());
+    if let Some(connection) = &connection {
+        app.connection = connection.state();
     }
-    paint(&mut terminal, &mut app)?;
+    handles.paint(&mut terminal, &mut app)?;
     app.live = true;
     let mut painted = Instant::now();
 
@@ -641,7 +660,7 @@ async fn run(
             (host.panel.asks(), host.panel.must_answer())
         });
         if asks || (std::mem::replace(&mut asking, must_answer) && !must_answer) {
-            paint(&mut terminal, &mut app)?;
+            handles.paint(&mut terminal, &mut app)?;
             painted = Instant::now();
             // A resize among them is taken up by the next frame.
             keys.drain();
@@ -649,7 +668,7 @@ async fn run(
         }
         let now = Instant::now();
         if (app.toast_expired() || app.dirty || app.animating()) && now >= painted + FRAME {
-            paint(&mut terminal, &mut app)?;
+            handles.paint(&mut terminal, &mut app)?;
             painted = Instant::now();
         }
         inbox.frame_boundary();
@@ -658,10 +677,10 @@ async fn run(
             Some(painted + FRAME)
         } else if app.autoscroll != 0 {
             Some(painted + AUTOSCROLL)
-        } else if app.running_turn.is_some()
-            || app.blocks.iter().rev().take(8).any(|b| b.volatile())
-        {
+        } else if app.ticking() {
             Some(painted + TICK)
+        } else if app.counting_down() {
+            Some(painted + COUNTDOWN)
         } else if let Some(dictating) = &app.dictation {
             // The listening clock's next second.
             Some(Instant::now() + dictating.tick())
@@ -713,14 +732,11 @@ async fn run(
                 );
             }
             Some(state) = next_connection(&mut connection_watch) => {
-                // Also wake a quit that was waiting for a turn end when the link dropped.
-                let message = match state {
-                    link::ConnectionState::Connected => "reconnected to the daemon",
-                    link::ConnectionState::Reconnecting { .. } => "disconnected · Enter retries",
-                    link::ConnectionState::Lost { .. } => "connection lost · Enter retries",
-                };
-                app.diagnostic(message.into());
+                // Also wakes a quit that was waiting for a turn end.
+                app.connection_changed(state);
             }
+            Some(()) = next_change(&mut agents_watch) => app.dirty = true,
+            Ok(()) = tasks_watch.changed() => app.dirty = true,
             // The next turn of the loop asks.
             Some(()) = next_change(&mut secrets_watch) => {}
             Ok(()) = panel.changed() => {
@@ -786,11 +802,11 @@ async fn run(
             }
             _ = tokio::time::sleep_until(wake.unwrap_or(now).into()), if wake.is_some() => {
                 app.autoscroll_tick();
-                if app.running_turn.is_some() && painted.elapsed() >= TICK {
+                if app.ticking() && painted.elapsed() >= TICK {
                     app.frame = app.frame.wrapping_add(1);
                     app.dirty = true;
                 }
-                if app.dictation.is_some() {
+                if app.dictation.is_some() || app.counting_down() {
                     app.dirty = true;
                 }
             }
@@ -1005,7 +1021,7 @@ async fn run(
         }
         if input && app.dirty {
             // A key or a click is drawn at once, not at the next frame.
-            paint(&mut terminal, &mut app)?;
+            handles.paint(&mut terminal, &mut app)?;
             painted = Instant::now();
         }
     }

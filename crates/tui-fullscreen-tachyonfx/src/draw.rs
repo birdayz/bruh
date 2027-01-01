@@ -39,11 +39,17 @@ impl App {
         let conversation_width = area.width - sidebar_width;
         let composer_width = conversation_width.saturating_sub(5).max(1) as usize;
         let composer_rows = self.composer.height(composer_width) as u16;
-        // The transcript, a blank row, the composer (a pad row above its text
-        // and one below, which says what a running turn is doing), the status bar.
-        let [transcript, _gap, composer, status] = Split::vertical([
+        let beside = self.beside_rows(
+            conversation_width.saturating_sub(1) as usize,
+            area.height.saturating_sub(composer_rows + 10) as usize,
+        );
+        // The transcript, a blank row, agents at work and the queue, the
+        // composer (a pad row above its text and one below, which says what a
+        // running turn is doing), the status bar.
+        let [transcript, _gap, above, composer, status] = Split::vertical([
             Constraint::Min(1),
             Constraint::Length(1),
+            Constraint::Length(beside.len() as u16),
             Constraint::Length((composer_rows + 2).min(area.height - 3)),
             Constraint::Length(1),
         ])
@@ -86,6 +92,9 @@ impl App {
             self.draw_empty(buf, transcript);
         } else {
             self.draw_transcript(buf, transcript);
+        }
+        for (y, row) in (above.y..).zip(&beside) {
+            buf.set_line(above.x, y, row, conversation_width.saturating_sub(1));
         }
         let caret = self.draw_composer(buf, composer, composer_width);
         self.draw_status(buf, status);
@@ -428,6 +437,28 @@ impl App {
         focused.then_some((text_x + col as u16, area.y + 1 + row as u16))
     }
 
+    /// Agents at work, then what waits for the running turn.
+    fn beside_rows(&self, width: usize, room: usize) -> Vec<Line<'static>> {
+        use bruh_tui::kit;
+        let beside = &self.beside;
+        let mut rows = kit::agent_rows(
+            &beside.agents,
+            kit::spinner_frame(),
+            &self.look.places,
+            width,
+            room,
+        );
+        let room = room - rows.len();
+        let pending = beside.inbox.pending.clone();
+        rows.extend(kit::queue_rows(
+            pending,
+            &self.look.palette.agents,
+            width,
+            room,
+        ));
+        rows
+    }
+
     fn draw_activity(&mut self, buf: &mut Buffer, area: Rect) {
         let mut spans: Vec<Span> = Vec::new();
         let typed = self.composer.text();
@@ -479,6 +510,15 @@ impl App {
                 spans.push(Span::styled(" Tab", Style::default().fg(theme::TEXT)));
                 spans.push(Span::styled(" complete", Style::default().fg(theme::DIM)));
             }
+        } else if let Some(waiting) = bruh_tui::kit::waiting(&self.connection) {
+            let line: String = waiting
+                .chars()
+                .map(|c| if c.is_control() { ' ' } else { c })
+                .collect();
+            spans.push(Span::styled(
+                bruh_tui::clip_columns(&line, area.width as usize),
+                Style::default().fg(theme::WARN),
+            ));
         } else if self.running_turn.is_some() {
             // A pulse moving through blocks, as OpenCode's working indicator.
             let head = (self.frame % 14) as f32;
@@ -527,6 +567,7 @@ impl App {
 
     fn draw_status(&mut self, buf: &mut Buffer, area: Rect) {
         let (label, colour) = match self.status.phase {
+            _ if !self.connection.is_connected() => ("offline", theme::ERR),
             pb::Phase::PHASE_AWAITING_PROVIDER => ("thinking", theme::ACCENT),
             pb::Phase::PHASE_RUNNING_TOOLS => ("tools", theme::WARN),
             pb::Phase::PHASE_CHECKING_STOP => ("checking", theme::USER),
@@ -560,12 +601,45 @@ impl App {
                 Style::default().fg(theme::WARN),
             ));
         }
+        // A message takes their room, and goes at the next key.
+        if toast_text.is_none() && self.message.is_none() {
+            let mut beside = vec![bruh_tui::kit::agent_spans(
+                &self.beside.agents,
+                bruh_tui::kit::spinner_frame(),
+                area.width as usize / 3,
+                &self.look.palette.agents,
+            )];
+            for (count, what) in [
+                (self.beside.tasks.running, "bg"),
+                (self.beside.tasks.ready, "ready"),
+            ] {
+                if count > 0 {
+                    let text = format!("{count} {what}");
+                    beside.push(vec![Span::styled(text, Style::default().fg(theme::MUTED))]);
+                }
+            }
+            for spans in beside.into_iter().filter(|spans| !spans.is_empty()) {
+                right.extend(spans);
+                right.push(Span::styled("  ·  ", Style::default().fg(theme::DIM)));
+            }
+        }
         right.push(Span::styled(
             format!("{}↑ {}↓", abbrev(input), abbrev(self.status.cost.output)),
             Style::default().fg(theme::MUTED),
         ));
         let context = self.status.context.unwrap_or(self.status.cost.context);
-        let (ctx_text, ctx_colour) = match self.status.window.filter(|w| *w > 0) {
+        let mut provider = self.status.provider.clone();
+        let mut model = self.status.model.clone();
+        let mut effort = self.status.effort.clone();
+        let mut window = self.status.window;
+        bruh_tui::kit::desired(
+            &self.beside.inbox,
+            &mut provider,
+            &mut model,
+            &mut effort,
+            &mut window,
+        );
+        let (ctx_text, ctx_colour) = match window.filter(|w| *w > 0) {
             Some(window) => {
                 let pct = context * 100 / window;
                 (
@@ -593,16 +667,13 @@ impl App {
                     .add_modifier(Modifier::BOLD),
             ),
             Span::raw(" "),
-            Span::styled(
-                self.status.provider.label(),
-                Style::default().fg(theme::MUTED),
-            ),
+            Span::styled(provider.label(), Style::default().fg(theme::MUTED)),
             Span::styled("/", Style::default().fg(theme::DIM)),
-            Span::styled(self.status.model.clone(), Style::default().fg(theme::TEXT)),
+            Span::styled(model, Style::default().fg(theme::TEXT)),
         ];
-        if self.status.effort != "default" {
+        if effort != "default" {
             left.push(Span::styled(
-                format!(" · {}", self.status.effort),
+                format!(" · {effort}"),
                 Style::default().fg(theme::MUTED),
             ));
         }
@@ -621,10 +692,16 @@ impl App {
         let cwd_room = room.saturating_sub(title_room);
         if cwd_room > 4 {
             left.push(sep());
-            left.push(Span::styled(
-                clip_start(&self.status.cwd, cwd_room),
-                Style::default().fg(theme::MUTED),
-            ));
+            // The root's calls run where it is attached, once that is another
+            // computer.
+            let (place, style) = match &self.beside.computer {
+                Some(computer) => (
+                    bruh_tui::computers::location(computer),
+                    bruh_tui::computers::style(computer),
+                ),
+                None => (self.status.cwd.clone(), Style::default().fg(theme::MUTED)),
+            };
+            left.push(Span::styled(clip_start(&place, cwd_room), style));
         }
         if title_room > 4 {
             left.push(sep());

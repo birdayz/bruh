@@ -140,8 +140,14 @@ not change an already-open browser.
 
 Every row earns its place: the transcript, one blank row, the composer card
 (a padding row, the text, and a last row that only says something while
-dictating: the clock and its keys; while a turn runs: a pulse, its time, the
-running tool, Esc interrupt; or while typing a `:` command: what fits), and the status bar. No permanent key
+dictating: the clock and its keys; while the daemon is not reached: the wait
+for the next attempt; while a turn runs: a pulse, its time, the running tool,
+Esc interrupt; or while typing a `:` command: what fits), and the status bar.
+Above the composer, as inline: a row for each of up to three agents at work,
+then up to three messages and settings that wait for the running turn. The
+status bar names the other agents and counts background tasks, shows settings
+asked for as `(pending)`, and the remote computer the root's calls run on in
+place of the directory. No permanent key
 hints: F1 has them; the empty session points at it.
 
 ## Startup
@@ -176,6 +182,5 @@ On exit the transcript's last 2,000 rows are written to the normal screen
 
 Viewing another agent's conversation, `--think` expansion, status palette
 customization,
-`:delivery`, `:diagnostics`, `:scripts`, plugin commands, queued-message
-previews, images, the script call log past what a result itemized
+`:delivery`, `:diagnostics`, `:scripts`, plugin commands, images, the script call log past what a result itemized
 (`ListExecutionCalls`).

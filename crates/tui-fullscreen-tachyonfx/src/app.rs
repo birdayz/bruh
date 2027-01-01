@@ -190,6 +190,18 @@ pub struct Status {
     pub activity: Option<String>,
 }
 
+/// What goes on beside the conversation, as the host last said: read again
+/// for every frame.
+#[derive(Default)]
+pub struct Beside {
+    pub agents: Vec<pb::AgentStatus>,
+    pub tasks: pb::TaskTally,
+    /// The remote computer the root's calls run on.
+    pub computer: Option<pb::ExecutionTarget>,
+    /// The queue, and the settings asked for.
+    pub inbox: pb::InboxSnapshot,
+}
+
 /// What the blocks are laid out with.
 pub struct Look {
     pub places: Places,
@@ -221,6 +233,8 @@ pub struct App {
     pub look: Look,
     pub previous_dir: Option<std::path::PathBuf>,
     pub status: Status,
+    pub beside: Beside,
+    pub connection: link::ConnectionState,
     pub title: Option<String>,
     pub(crate) title_revision: u64,
     pub(crate) name_saves: names::Saves,
@@ -405,6 +419,8 @@ impl App {
                 cwd: pwd,
                 activity: None,
             },
+            beside: Beside::default(),
+            connection: link::ConnectionState::Connected,
             title: None,
             title_revision: 0,
             name_saves: names::Saves::new(None),
@@ -654,6 +670,7 @@ impl App {
         }
         self.switching = false;
         self.sign_in_due = false;
+        let turn_ended = self.running_turn.is_some() && recovery.running_turn.is_none();
         let same_turn = self.running_turn.is_some()
             && self.running_turn == recovery.running_turn
             && recovery.switch_from.is_none();
@@ -679,6 +696,11 @@ impl App {
         if !same_turn {
             self.turn_base = self.status.cost.clone();
             self.turn_tools = 0;
+        }
+        // Below what was settled, above what is still being written.
+        if let Some(reconnected) = &recovery.reconnected {
+            self.connection = link::ConnectionState::Connected;
+            self.note(kit::back(reconnected, turn_ended), theme::MUTED);
         }
         if !recovery.streaming_reasoning.is_empty() {
             self.think_delta(&recovery.streaming_reasoning);
@@ -1202,6 +1224,49 @@ impl App {
         if let Err(error) = saved.result {
             self.diagnostic(format!("session name not saved: {error}"));
         }
+    }
+
+    fn note(&mut self, text: String, colour: ratatui::style::Color) {
+        self.push(Kind::Note {
+            rows: vec![Line::styled(text, Style::default().fg(colour))],
+            gap: true,
+        });
+    }
+
+    /// Coming back is said by the recovery that brings the conversation back.
+    pub fn connection_changed(&mut self, state: link::ConnectionState) {
+        let was = std::mem::replace(&mut self.connection, state);
+        if let Some(lost) = kit::lost(&was, &self.connection) {
+            // What streamed so far is what was seen; it stays above.
+            self.close_stream();
+            let colour = if lost.for_good {
+                theme::ERR
+            } else {
+                theme::WARN
+            };
+            self.note(lost.line, colour);
+        }
+        self.dirty = true;
+    }
+
+    /// Something on screen moves with time: nothing does while the host is
+    /// not heard.
+    pub fn ticking(&self) -> bool {
+        self.connection.is_connected()
+            && (self.running_turn.is_some()
+                || self.beside.agents.iter().any(kit::agent_running)
+                || self.blocks.iter().rev().take(8).any(|b| b.volatile()))
+    }
+
+    /// The wait for the next attempt to reconnect is counted down.
+    pub fn counting_down(&self) -> bool {
+        matches!(
+            self.connection,
+            link::ConnectionState::Reconnecting {
+                retry_at: Some(_),
+                ..
+            }
+        )
     }
 
     /// A notice from the terminal's own host, not the conversation.

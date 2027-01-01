@@ -419,6 +419,7 @@ impl Session {
         cmd.env("LANG", "C.UTF-8");
         cmd.env("TERM", self.term);
         cmd.env_remove("NO_COLOR");
+        cmd.env_remove("BRUH_THEME");
 
         let mut pty = Pty::spawn(cmd, self.cols, self.rows).expect("pty");
         pty.vt.kitty = self.kitty;

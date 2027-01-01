@@ -742,6 +742,7 @@ in every view and after every restart, and the root has its own.
 
 - **Status bar:** with room, every agent with its state glyph (spinner running,
   `·` idle, `‼` paused); otherwise `3 agents (1 running)`; absent without agents.
+  Full screen shows the same, except while the bar shows a message.
 - **Live strip:** above the prompt, one row per running agent showing what it
   is doing now: the active tool call (described as the transcript would, with
   `(+N)` when additional parallel calls are running) or its current step
