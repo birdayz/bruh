@@ -1,5 +1,5 @@
 //! The terminal itself: raw mode, the alternate screen, mouse and paste
-//! reporting, the clipboard, what colours it shows, panics while it is
+//! reporting, what colours it shows, panics while it is
 //! ours, and writing the transcript to the normal screen once the alternate
 //! one is gone.
 

@@ -191,6 +191,29 @@ async fn next_notice(
     }
 }
 
+type PendingCopy = BoxFuture<'static, clipboard::Outcome>;
+
+fn start_copy(app: &mut App, text: String) -> PendingCopy {
+    app.toast = None;
+    Box::pin(clipboard::copy(text))
+}
+
+fn copy_finished(app: &mut App, outcome: clipboard::Outcome) {
+    match outcome {
+        clipboard::Outcome::Copied(message) => app.toast(message),
+        clipboard::Outcome::Requested => app.say("copy requested (OSC 52)"),
+        clipboard::Outcome::Failed(error) => app.command_error(format!("copy failed: {error}")),
+    }
+}
+
+// The outer select won't poll a copy after quit or during browser takeover.
+// Let the bounded helper finish before yielding the terminal.
+async fn finish_copy(app: &mut App, pending: &mut Option<PendingCopy>) {
+    if let Some(copy) = pending.take() {
+        copy_finished(app, copy.await);
+    }
+}
+
 type PendingFork = BoxFuture<'static, Result<link::ForkOpening>>;
 /// The providers' readiness, listed again for the one whose request failed.
 type Readiness = (
@@ -639,7 +662,7 @@ async fn run(
     let mut browser_graphics = BrowserGraphics::default();
     let mut root = Some(root);
     let mut pending_fork = None;
-    let mut copying: Option<BoxFuture<'static, clipboard::Outcome>> = None;
+    let mut copying: Option<PendingCopy> = None;
     let mut readiness: Option<Readiness> = None;
     let mut suspended = false;
     let mut suspend_requested = false;
@@ -843,11 +866,7 @@ async fn run(
             }
             outcome = async { copying.as_mut().unwrap().await }, if copying.is_some() => {
                 copying = None;
-                match outcome {
-                    clipboard::Outcome::Copied(message) => app.toast(message),
-                    clipboard::Outcome::Requested => app.say("copy requested (OSC 52)"),
-                    clipboard::Outcome::Failed(error) => app.command_error(format!("copy failed: {error}")),
-                }
+                copy_finished(&mut app, outcome);
             }
             Some(update) = task_news.recv() => app.task_update(update),
             news = next_dictation(&mut app.dictation) => {
@@ -919,6 +938,7 @@ async fn run(
                     app.message = Some("this session has no browser to show".into());
                     continue;
                 }
+                finish_copy(&mut app, &mut copying).await;
                 browser_graphics.negotiate(&mut keys.reader).await;
                 let mut departure = BrowserDeparture::Back;
                 let shown = app.viewed().unwrap_or("root").to_owned();
@@ -1038,8 +1058,7 @@ async fn run(
                 break;
             }
             Action::Copy(text) => {
-                app.toast = None;
-                copying = Some(Box::pin(clipboard::copy(text)));
+                copying = Some(start_copy(&mut app, text));
             }
             Action::Open(panel) => handles.open(&mut app, panel),
             Action::CycleEffort => {
@@ -1065,6 +1084,7 @@ async fn run(
         }
     }
 
+    finish_copy(&mut app, &mut copying).await;
     app.view_root();
     drop(pending_fork);
     let name_saves = std::mem::replace(&mut app.name_saves, names::Saves::new(None));

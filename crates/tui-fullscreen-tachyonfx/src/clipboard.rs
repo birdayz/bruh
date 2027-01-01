@@ -19,11 +19,18 @@ pub enum Outcome {
 }
 
 pub async fn copy(text: String) -> Outcome {
-    let remote = ["SSH_TTY", "SSH_CLIENT", "SSH_CONNECTION"]
-        .iter()
-        .any(|key| std::env::var_os(key).is_some());
-    let helper = if remote { None } else { sys::helper() };
-    send(helper, &text, io::stdout()).await
+    let command = helper(|key| std::env::var_os(key).is_some());
+    send(command, &text, io::stdout()).await
+}
+
+fn helper(has: impl Fn(&str) -> bool) -> Option<Command> {
+    if ["SSH_TTY", "SSH_CLIENT", "SSH_CONNECTION"]
+        .into_iter()
+        .any(&has)
+    {
+        return None;
+    }
+    sys::helper(has)
 }
 
 async fn send(helper: Option<Command>, text: &str, mut out: impl Write) -> Outcome {
@@ -68,6 +75,13 @@ async fn local(mut command: Command, text: &str) -> io::Result<()> {
 mod tests {
     use super::*;
 
+    #[test]
+    fn ssh_skips_local_helpers_even_with_forwarded_displays() {
+        for ssh in ["SSH_TTY", "SSH_CLIENT", "SSH_CONNECTION"] {
+            assert!(helper(|name| [ssh, "WAYLAND_DISPLAY", "DISPLAY"].contains(&name)).is_none());
+        }
+    }
+
     #[tokio::test]
     async fn only_a_successful_local_copy_is_confirmed() {
         let mut out = vec![];
@@ -78,7 +92,13 @@ mod tests {
             Outcome::Copied(_)
         ));
         assert!(out.is_empty());
-        for helper in [None, Some(Command::new("false"))] {
+        let mut failed = Command::new("sh");
+        failed.args(["-c", "cat >/dev/null; exit 1"]);
+        for helper in [
+            None,
+            Some(failed),
+            Some(Command::new("/nonexistent/clipboard")),
+        ] {
             assert!(matches!(
                 send(helper, "abc", &mut out).await,
                 Outcome::Requested

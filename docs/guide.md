@@ -123,7 +123,9 @@ Inside the browser Ctrl-G hands control back to the agent. If the panel is
 empty, ask the agent to “track progress in the session panel.” Terminal
 sessions do not ask agents to publish sections automatically.
 
-Drag to copy via OSC 52, or press Alt-M to use your terminal's own selection.
+Drag to copy with a local clipboard helper. Over SSH, or when the helper is
+unavailable or fails, bruh sends an OSC 52 request the terminal may ignore.
+Press Alt-M to use your terminal's own selection.
 Colours follow the terminal: light backgrounds, 256 or 16 colours and
 `NO_COLOR` are detected. `tui.theme` and `tui.colors` in the config, or
 `BRUH_THEME=dark|light` and `BRUH_COLORS=truecolor|256|16|none` for one run,

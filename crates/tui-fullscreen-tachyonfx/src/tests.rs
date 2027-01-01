@@ -469,6 +469,43 @@ fn a_frame_shows_the_transcript_the_composer_and_the_status_bar() {
     app.mouse(click(MouseEventKind::Up(MouseButton::Left)));
 }
 
+#[tokio::test]
+async fn only_local_copy_success_gets_a_toast_even_when_quit_is_queued() {
+    use crate::clipboard::Outcome;
+    use crossterm::event::{KeyCode, KeyEvent};
+
+    let mut app = app();
+    app.load(&[assistant("abc")], 0);
+    app.event(key(KeyCode::Tab));
+    let Action::Copy(text) = app.event(key(KeyCode::Char('y'))) else {
+        panic!("expected copy");
+    };
+    drop(crate::start_copy(&mut app, text.clone()));
+    let mut pending: Option<crate::PendingCopy> = Some(Box::pin(async {
+        tokio::task::yield_now().await;
+        Outcome::Copied("copied 3 chars".into())
+    }));
+    assert_eq!(
+        app.key(KeyEvent::new(KeyCode::Char('d'), KeyModifiers::CONTROL)),
+        Action::Quit
+    );
+    crate::finish_copy(&mut app, &mut pending).await;
+    assert!(pending.is_none());
+    assert_eq!(app.toast.as_ref().unwrap().0, "copied 3 chars");
+
+    drop(crate::start_copy(&mut app, text.clone()));
+    assert!(app.toast.is_none());
+    crate::copy_finished(&mut app, Outcome::Requested);
+    assert!(app.toast.is_none());
+    assert_eq!(app.message.as_deref(), Some("copy requested (OSC 52)"));
+
+    drop(crate::start_copy(&mut app, text));
+    crate::copy_finished(&mut app, Outcome::Failed(std::io::Error::other("broken")));
+    assert!(app.toast.is_none());
+    assert_eq!(app.message.as_deref(), Some("copy failed: broken"));
+    assert_eq!(app.diagnostics.lock().unwrap().tally().unwrap().1, 1);
+}
+
 #[test]
 fn dragging_over_a_wrapped_paragraph_copies_one_line() {
     let mut app = app();
