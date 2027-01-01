@@ -204,6 +204,64 @@ fn an_agent_message_has_a_sender_and_its_body_is_markdown() {
 }
 
 #[test]
+fn find_selects_wrapped_text_and_esc_keeps_the_draft_and_turn() {
+    use crossterm::event::{Event, KeyCode};
+    let mut app = app();
+    app.load(
+        &[
+            user("a very long message 🙂 with a word"),
+            assistant("the same **🙂 with** a word"),
+        ],
+        1,
+    );
+    app.running_turn = Some(7);
+    let mut terminal = Terminal::new(TestBackend::new(27, 16)).unwrap();
+    draw(&mut app, &mut terminal);
+    let press = |app: &mut App, code| assert_eq!(app.event(key(code)), Action::None);
+    press(&mut app, KeyCode::Char('/'));
+    app.composer.paste("draft");
+    press(&mut app, KeyCode::Tab);
+    press(&mut app, KeyCode::Char('/'));
+    app.event(Event::Paste("🙂 with".into()));
+    let shown = draw(&mut app, &mut terminal);
+    assert!(shown.contains("Find: 🙂 with"), "{shown}");
+    press(&mut app, KeyCode::Enter);
+    assert_eq!(app.selected_text(), "🙂 with");
+    for (key, block) in [('n', 1), ('n', 0), ('N', 1)] {
+        press(&mut app, KeyCode::Char(key));
+        assert_eq!(app.selection.unwrap().anchor.block, block);
+        assert_eq!(app.selected_text(), "🙂 with");
+    }
+    press(&mut app, KeyCode::Esc);
+    assert!(app.search.is_none() && app.selection.is_none());
+    assert_eq!(app.composer.text(), "/draft");
+    assert_eq!(app.running_turn, Some(7));
+    press(&mut app, KeyCode::Tab);
+    press(&mut app, KeyCode::Char('/'));
+    press(&mut app, KeyCode::Char('x'));
+    press(&mut app, KeyCode::Esc);
+    assert_eq!(app.composer.text(), "/draft");
+}
+
+#[test]
+fn find_from_the_command_line_visits_each_match_in_one_line() {
+    use crossterm::event::KeyCode;
+    let mut app = app();
+    app.load(&[user("one one")], 1);
+    app.composer.paste(":find one");
+    assert_eq!(app.event(key(KeyCode::Enter)), Action::None);
+    assert_eq!(app.selected_text(), "one");
+    assert_eq!(app.selection.unwrap().anchor.col, 0);
+    app.event(key(KeyCode::Char('n')));
+    assert_eq!(app.selection.unwrap().anchor.col, 4);
+    app.event(key(KeyCode::Esc));
+    app.composer.paste(":find missing");
+    app.event(key(KeyCode::Enter));
+    assert!(app.message.as_deref().unwrap().contains("no match"));
+    assert!(app.selection.is_none());
+}
+
+#[test]
 fn esc_in_the_idle_composer_cancels_maintenance() {
     use crossterm::event::KeyCode;
 

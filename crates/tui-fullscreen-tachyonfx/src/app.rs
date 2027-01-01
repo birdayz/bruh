@@ -219,10 +219,12 @@ struct Clicks {
     count: u8,
 }
 
+mod search;
 mod viewing;
 
 pub struct App {
     viewing: Option<viewing::Viewing>,
+    pub search: Option<search::Search>,
     pub blocks: Vec<Block>,
     next_id: u64,
     /// Tool calls' blocks, by call id.
@@ -408,6 +410,7 @@ impl App {
         };
         let mut app = App {
             viewing: None,
+            search: None,
             blocks: Vec::new(),
             next_id: 0,
             tools: HashMap::new(),
@@ -626,6 +629,7 @@ impl App {
             self.build(items, self.window_turn, self.running_turn.is_some(), None);
         self.map = FrameMap::default();
         self.focus = Focus::Composer;
+        self.search = None;
         *self.root_blocks() = blocks;
         self.tools = tools;
         self.turn = turn;
@@ -662,6 +666,9 @@ impl App {
         *self.root_blocks() = blocks;
         if self.viewing.is_some() {
             return;
+        }
+        if let Some(search) = &mut self.search {
+            search.prepend(shift);
         }
         bump(&mut self.focused);
         bump(&mut self.hover);
@@ -2062,6 +2069,9 @@ impl App {
             };
             return self.overlay_step(step);
         }
+        if self.search_event(&event) {
+            return Action::None;
+        }
         match event {
             Event::Key(key) if key.kind != KeyEventKind::Release => self.key(key),
             Event::Mouse(mouse) => self.mouse(mouse),
@@ -2372,6 +2382,7 @@ impl App {
                         return Action::Plugin(text);
                     }
                     return match commands::parse(&text) {
+                        Command::Find(query) => self.find(query),
                         Command::Quit => Action::Quit,
                         Command::Fork => self.fork(),
                         Command::TogglePanel => {
@@ -2477,6 +2488,10 @@ impl App {
         let last = self.blocks.len() - 1;
         let focused = self.focused.unwrap_or(last).min(last);
         match key.code {
+            KeyCode::Char('/') => return self.find(String::new()),
+            KeyCode::Char('n' | 'N') if self.search.is_some() => {
+                self.repeat_find(key.code == KeyCode::Char('N'));
+            }
             KeyCode::Char('j') | KeyCode::Down => self.focus_block((focused + 1).min(last)),
             KeyCode::Char('k') | KeyCode::Up => self.focus_block(focused.saturating_sub(1)),
             KeyCode::Char('g') | KeyCode::Home => {
@@ -2495,8 +2510,12 @@ impl App {
                 return Action::Copy(self.blocks[focused].copy_all());
             }
             KeyCode::Char('c') => return Action::Copy(self.blocks[focused].copy_all()),
-            KeyCode::Tab | KeyCode::Char('i') => self.focus = Focus::Composer,
+            KeyCode::Tab | KeyCode::Char('i') => {
+                self.focus = Focus::Composer;
+                self.search = None;
+            }
             KeyCode::Char(c) => {
+                self.search = None;
                 self.focus = Focus::Composer;
                 let mut buf = [0u8; 4];
                 self.composer.insert(c.encode_utf8(&mut buf));

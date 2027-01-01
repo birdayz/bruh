@@ -400,6 +400,33 @@ impl App {
             buf.set_string(area.x, y, "▎", Style::default().fg(accent).bg(theme::PANEL));
         }
         let rows = area.height.saturating_sub(2) as usize;
+        if let Some(query) = self.search.as_ref().and_then(|search| search.editing()) {
+            // Keep the end of a long search and its caret in view.
+            let mut query = query;
+            let available = width.saturating_sub(7);
+            let mut used = 0;
+            for (at, grapheme) in
+                unicode_segmentation::UnicodeSegmentation::grapheme_indices(query, true).rev()
+            {
+                used += wrap::width(grapheme);
+                if used > available {
+                    query = &query[at + grapheme.len()..];
+                    break;
+                }
+            }
+            let prompt = format!("Find: {query}");
+            buf.set_stringn(
+                area.x + GUTTER,
+                area.y + 1,
+                &prompt,
+                width,
+                Style::default().fg(theme::TEXT),
+            );
+            return Some((
+                area.x + GUTTER + wrap::width(&prompt).min(width - 1) as u16,
+                area.y + 1,
+            ));
+        }
         let (lines, (row, col)) = self.composer.view(width, rows.max(1));
         let text_x = area.x + GUTTER;
         if self.composer.is_empty() {

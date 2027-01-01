@@ -24,6 +24,7 @@ impl App {
 
     fn reset_view(&mut self) {
         self.map = FrameMap::default();
+        self.search = None;
         self.focus = Focus::Composer;
         self.focused = None;
         self.hover = None;
