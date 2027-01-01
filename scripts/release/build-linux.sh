@@ -16,7 +16,7 @@
 # BRUH_BUILD_TARGET_DIR keeps cargo's target directory there instead of in a
 # temporary one, and BRUH_BUILD_CARGO_REGISTRY and BRUH_BUILD_CARGO_GIT are mounted
 # as the image's cargo registry (downloaded crates) and git directory (the git
-# dependencies, some 600 MB with openai/codex). CI's static job builds only this
+# dependencies, some 440 MB with openai/codex). CI's static job builds only this
 # cached way; the uncached path is what a release takes.
 set -eu
 

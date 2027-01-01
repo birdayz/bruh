@@ -111,8 +111,8 @@ impl Codex {
             if r.status() == reqwest::StatusCode::UNAUTHORIZED
                 && !self.routed
                 && attempt == 0
-                && let Ok(refreshed) =
-                    auth::refresh(&self.auth_path, &self.http, Some(&auth.access_token)).await
+                && let Some(refreshed) =
+                    auth::refresh_rejected(&self.auth_path, &self.http, &auth.access_token).await?
             {
                 auth = refreshed;
                 continue;

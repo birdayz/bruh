@@ -10,8 +10,8 @@ to the script runtime or the script-mode prompt can be compared in minutes:
     uv run --no-project python evals/script-batching/run.py --report /tmp/sb1
 
 Needs DEEPSEEK_API_KEY (default model deepseek/default:deepseek-flash, effort high).
-A codex/<instance> model (a binary built with the private providers) uses the
-Codex CLI login in ~/.codex/auth.json. The usd column prices DeepSeek Flash.
+A codex/<instance> model uses the Codex CLI login in ~/.codex/auth.json. The
+usd column prices DeepSeek Flash.
 
 An arm may add configuration to the same binary, `name=binary:config.json`, so
 two arms can compare settings rather than builds:

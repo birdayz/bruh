@@ -1,6 +1,6 @@
 ---
 name: eval
-description: Measure one change to this harness before shipping it. Covers choosing an eval (offline fake worlds and quick local loops under evals/, Terminal-Bench and DeepSWE through Harbor under bench/, the Hugging Face Harness Leaderboard's setup), building and pinning binaries (incl. the extended binary for Codex subscription arms), running an A/B with both arms in one job, parallelism, infrastructure failures and resume, comparing arms with bench/compare_arms.py, reading failures and reporting honestly. Load for "measure / A-B / benchmark this change". For improving something over many rounds, load hillclimb, which builds on this.
+description: Measure one change to this harness before shipping it. Covers choosing an eval (offline fake worlds and quick local loops under evals/, Terminal-Bench and DeepSWE through Harbor under bench/, the Hugging Face Harness Leaderboard's setup), building and pinning binaries (incl. the extended binary for private providers), running an A/B with both arms in one job, parallelism, infrastructure failures and resume, comparing arms with bench/compare_arms.py, reading failures and reporting honestly. Load for "measure / A-B / benchmark this change". For improving something over many rounds, load hillclimb, which builds on this.
 ---
 
 # Evaluating a change
@@ -32,8 +32,8 @@ uv run --no-project python evals/script-batching/run.py --report <dir>
 
 ## Models
 
-- **Codex subscription** (`codex/gpt-6.2-sol`, effort medium): no API cost. Needs the
-  extended binary (below). The adapter uploads the host's Codex sign-in file
+- **Codex subscription** (`codex/gpt-6.2-sol`, effort medium): no API cost.
+  The adapter uploads the host's Codex sign-in file
   (`BRUH_CODEX_AUTH` overrides which) **without its refresh token**: a refresh in a
   container would sign the host out. The guest's access token therefore expires about
   3-4 days after the last sign-in on the host; refresh by running `codex` on the host
@@ -54,7 +54,7 @@ uv run --no-project python evals/script-batching/run.py --report <dir>
 | `BRUH_BUILD_REV=<commit>` | build that commit, exported clean, instead of the working tree |
 | `BRUH_BUILD_PIN_ONLY=1` | write only `bench/dist/bruh-<commit>`, leave `bench/dist/bruh` alone |
 | `BRUH_BUILD_PROFILE=dev` | unoptimized: an incremental rebuild in about a minute, for iterations |
-| `BRUH_BUILD_EXTRAS=<bruh-extras checkout>` | the extended binary with the private providers (Codex, ...); pins get a `-x` suffix: `bench/dist/bruh-<commit>-x` |
+| `BRUH_BUILD_EXTRAS=<bruh-extras checkout>` | the extended binary with the private providers (`claude-subscription`, ...); pins get a `-x` suffix: `bench/dist/bruh-<commit>-x` |
 
 An arm pins a binary with `binary = "bench/dist/bruh-<commit>[-x]"` in `bench/tbench.toml`;
 the hill-climb arms there (`hc-*`, `hcx-*`) are examples and need their binaries built:

@@ -52,8 +52,8 @@ pub const DEFAULT_MODEL: &str = "gpt-5.6-sol";
 const REASONING_EFFORTS: &[&str] = &["none", "minimal", "low", "medium", "high", "xhigh", "max"];
 const READ_IDLE_TIMEOUT: Duration = Duration::from_secs(300);
 
-/// Startup-selected Responses implementation. Changing it requires rebuilding
-/// the provider registry; an attempt never falls back to the other decoder.
+/// The instance's Responses implementation. An attempt never falls back to the
+/// other decoder.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Deserialize, serde::Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ClientBackend {
@@ -62,7 +62,7 @@ pub enum ClientBackend {
     Upstream,
 }
 
-/// Startup transport policy. Auto prefers the official WebSocket client when
+/// The instance's transport policy. Auto prefers the official WebSocket client when
 /// its typed request can represent the prompt; native always uses HTTP/SSE.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Deserialize, serde::Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -670,8 +670,8 @@ impl Codex {
             if r.status() == reqwest::StatusCode::UNAUTHORIZED
                 && !self.routed
                 && attempt == 0
-                && let Ok(refreshed) =
-                    auth::refresh(&self.auth_path, &self.http, Some(&auth.access_token)).await
+                && let Some(refreshed) =
+                    auth::refresh_rejected(&self.auth_path, &self.http, &auth.access_token).await?
             {
                 auth = refreshed;
                 continue;
@@ -923,8 +923,8 @@ impl Codex {
             if r.status() == reqwest::StatusCode::UNAUTHORIZED
                 && !self.routed
                 && attempt == 0
-                && let Ok(refreshed) =
-                    auth::refresh(&self.auth_path, &self.http, Some(&auth.access_token)).await
+                && let Some(refreshed) =
+                    auth::refresh_rejected(&self.auth_path, &self.http, &auth.access_token).await?
             {
                 auth = refreshed;
                 continue;

@@ -102,12 +102,8 @@ pub fn request_body(req: &Request<'_>, reasoning_effort: &str) -> Value {
             bruh_core::provider::ToolChoice::Auto => "auto",
             bruh_core::provider::ToolChoice::None => "none",
         },
-        // Let the model ask for several at once. `Agent::run` still executes a
-        // batch one at a time, so nothing races — and a batch of *deferred*
-        // calls is how two background jobs start in one round trip, which is
-        // the whole point of them. Disabling this also made the two providers
-        // disagree: anthropic never disabled it, so the same model could batch
-        // there and not here.
+        // The model may ask for several at once; core orders them by each
+        // tool's `Concurrency`.
         "parallel_tool_calls": true,
         "stream": true,
         "store": false,

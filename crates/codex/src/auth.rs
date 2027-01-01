@@ -10,6 +10,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use anyhow::{Context, Result, bail};
 use base64::Engine;
+use bruh_core::provider::Interrupted;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -45,6 +46,9 @@ struct AuthFile {
     tokens: Option<Tokens>,
     #[serde(skip_serializing_if = "Option::is_none")]
     last_refresh: Option<String>,
+    /// What else the Codex CLI keeps in its file, written back unchanged.
+    #[serde(flatten)]
+    other: serde_json::Map<String, serde_json::Value>,
 }
 
 #[derive(Debug, Serialize, Deserialize, Clone, Default)]
@@ -279,7 +283,15 @@ async fn refresh_locked(
         ])
         .send()
         .await
-        .context("codex: token refresh request failed")?;
+        .map_err(|error| {
+            let retryable = error.is_connect() || error.is_timeout() || error.is_request();
+            let error = anyhow::Error::new(error).context("codex: token refresh request failed");
+            if retryable {
+                Interrupted::new("codex: token refresh interrupted", error, true).into()
+            } else {
+                error
+            }
+        })?;
 
     let status = response.status();
     let text = response.text().await.unwrap_or_default();
@@ -315,7 +327,8 @@ async fn refresh_locked(
     save_tokens(
         path,
         &Tokens {
-            id_token: refreshed.id_token,
+            // The Codex CLI cannot read its file without one.
+            id_token: refreshed.id_token.or_else(|| saved_id_token(path)),
             access_token: Some(refreshed.access_token.clone()),
             refresh_token: Some(new_refresh.clone()),
             account_id: Some(new_account_id.clone()),
@@ -328,6 +341,36 @@ async fn refresh_locked(
         refresh_token: Some(new_refresh),
         expires_at: new_expires_at,
     })
+}
+
+fn saved_id_token(path: &Path) -> Option<String> {
+    let data = std::fs::read_to_string(path).ok()?;
+    let saved: AuthFile = serde_json::from_str(&data).ok()?;
+    saved.tokens?.id_token
+}
+
+/// Refresh after the backend answered 401. `None` means the login itself is
+/// refused, so the 401 stands. A refresh that failed for another reason says
+/// nothing about the login, and its error is returned as it is.
+pub(crate) async fn refresh_rejected(
+    path: &Path,
+    http: &reqwest::Client,
+    rejected_token: &str,
+) -> Result<Option<Auth>> {
+    refresh_rejected_at(path, http, TOKEN_URL, rejected_token).await
+}
+
+async fn refresh_rejected_at(
+    path: &Path,
+    http: &reqwest::Client,
+    token_url: &str,
+    rejected_token: &str,
+) -> Result<Option<Auth>> {
+    match refresh_at(path, http, token_url, Some(rejected_token)).await {
+        Ok(auth) => Ok(Some(auth)),
+        Err(error) if error.is::<Refused>() => Ok(None),
+        Err(error) => Err(error),
+    }
 }
 
 /// The response was already decoded by reqwest. Keep that complete private
@@ -344,6 +387,9 @@ fn refresh_failure(
     // on the login.
     let error = if matches!(status.as_u16(), 400 | 401) {
         Refused::new(summary.clone(), access_token).into()
+    } else if status.is_server_error() {
+        let error = anyhow::anyhow!(summary.clone());
+        Interrupted::new(summary.clone(), error, true).into()
     } else {
         anyhow::anyhow!(summary.clone())
     };
@@ -734,6 +780,7 @@ fn save_tokens(path: &Path, tokens: &Tokens) -> Result<()> {
             openai_api_key: None,
             tokens: None,
             last_refresh: None,
+            other: Default::default(),
         })
     } else {
         AuthFile {
@@ -741,6 +788,7 @@ fn save_tokens(path: &Path, tokens: &Tokens) -> Result<()> {
             openai_api_key: None,
             tokens: None,
             last_refresh: None,
+            other: Default::default(),
         }
     };
 
@@ -1109,6 +1157,7 @@ mod tests {
     /// A token endpoint that accepts exactly one connection. The listener is
     /// closed right after that accept, so a second refresh POST is refused.
     fn one_shot_token_server(
+        status: u16,
         response: String,
     ) -> (
         String,
@@ -1148,7 +1197,7 @@ mod tests {
             rx_respond.recv_timeout(Duration::from_secs(5)).unwrap();
             write!(
                 reader.into_inner(),
-                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{response}",
+                "HTTP/1.1 {status} X\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{response}",
                 response.len()
             )
             .unwrap();
@@ -1178,7 +1227,7 @@ mod tests {
             "expires_in": 3600,
         })
         .to_string();
-        let (url, rx_received, tx_respond, peer) = one_shot_token_server(response);
+        let (url, rx_received, tx_respond, peer) = one_shot_token_server(200, response);
         let http = test_http_client();
         {
             let mut refresh_fut =
@@ -1234,7 +1283,7 @@ mod tests {
         })
         .to_string();
         // One connection only: a second refresh POST is refused.
-        let (url, rx_received, tx_respond, peer) = one_shot_token_server(response);
+        let (url, rx_received, tx_respond, peer) = one_shot_token_server(200, response);
         let http = test_http_client();
 
         let mut first = std::pin::pin!(auth_or_refresh_at(&path, &http, &url));
@@ -1257,5 +1306,59 @@ mod tests {
         assert_eq!(b.access_token, "new-access");
         assert_eq!(a.refresh_token.as_deref(), Some("new-refresh"));
         assert_eq!(b.refresh_token.as_deref(), Some("new-refresh"));
+    }
+
+    #[tokio::test]
+    async fn only_a_refused_refresh_is_a_verdict_on_the_login() {
+        for (status, refused) in [(400, true), (401, true), (503, false)] {
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().join("auth.json");
+            std::fs::write(
+                &path,
+                r#"{"tokens":{"access_token":"old","refresh_token":"r","account_id":"a"}}"#,
+            )
+            .unwrap();
+            let (url, _received, respond, peer) = one_shot_token_server(status, "{}".into());
+            respond.send(()).unwrap();
+            let http = test_http_client();
+            let result = refresh_rejected_at(&path, &http, &url, "old").await;
+            peer.join().unwrap();
+            if refused {
+                assert!(result.unwrap().is_none(), "{status}");
+                continue;
+            }
+            let error = result.unwrap_err();
+            assert!(!error.is::<Refused>(), "{error:#}");
+            assert!(bruh_core::provider::is_retryable_interrupted(&error));
+            // The listener is gone: a transport failure is just as transient.
+            let error = refresh_rejected_at(&path, &http, &url, "old")
+                .await
+                .unwrap_err();
+            assert!(!error.is::<Refused>(), "{error:#}");
+            assert!(bruh_core::provider::is_retryable_interrupted(&error));
+        }
+    }
+
+    #[tokio::test]
+    async fn a_refresh_keeps_what_else_the_codex_cli_saved() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("auth.json");
+        std::fs::write(
+            &path,
+            r#"{"agent_identity":{"id":"kept"},"tokens":{"id_token":"saved-id","access_token":"old","refresh_token":"r","account_id":"a"}}"#,
+        )
+        .unwrap();
+        let (url, _received, respond, peer) =
+            one_shot_token_server(200, r#"{"access_token":"new"}"#.into());
+        respond.send(()).unwrap();
+        refresh_rejected_at(&path, &test_http_client(), &url, "old")
+            .await
+            .unwrap();
+        peer.join().unwrap();
+        let saved: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        assert_eq!(saved["tokens"]["access_token"], "new");
+        assert_eq!(saved["tokens"]["id_token"], "saved-id");
+        assert_eq!(saved["agent_identity"]["id"], "kept");
     }
 }

@@ -20,8 +20,8 @@ Protocol baseline: official OpenAI Codex revision
   was only read for this explicitly authorized verification; automated tests
   use this sanitized fixture and dummy credentials exclusively.
 * `public-test.json`: hand-transcribed structural subset of the pinned official
-  app-server mock response described in the research notes, prepared
-  2026-10-14. This is **public test data**, not a live recording. It supplies a
+  app-server mock response in `app-server/tests/suite/v2/rate_limits.rs`,
+  prepared 2026-10-14. This is **public test data**, not a live recording. It supplies a
   root pool and an additional `codex_other` pool. Expected fractions are 0.42,
   0.05 and 0.88, exact durations 3600, 86400 and 1800 seconds; parent flags
   belong only to the two status-only meters. Root and additional primary IDs

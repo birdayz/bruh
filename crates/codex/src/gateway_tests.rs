@@ -321,12 +321,16 @@ async fn gateway_key_cache_retries_failures_and_cancellation() {
     for _ in 0..2 {
         assert!(cache.key(&command).await.is_err());
     }
-    let slow = counting_helper(&calls, "sleep 0.2;");
-    assert!(
-        tokio::time::timeout(Duration::from_millis(100), cache.key(&slow))
-            .await
-            .is_err()
-    );
+    let slow = counting_helper(&calls, "sleep 30;");
+    tokio::select! {
+        key = cache.key(&slow) => panic!("the helper finished: {key:?}"),
+        // Cancel it only once it has started.
+        () = async {
+            while std::fs::read_to_string(&calls).unwrap().lines().count() < 3 {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        } => {}
+    }
     cache.key(&counting_helper(&calls, "")).await.unwrap();
     assert_eq!(std::fs::read_to_string(&calls).unwrap().lines().count(), 4);
 }

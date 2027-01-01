@@ -234,9 +234,13 @@ pub(super) async fn try_stream(
                         if *status == reqwest::StatusCode::UNAUTHORIZED);
                     if unauthorized
                         && attempt == 0
-                        && let Ok(refreshed) =
-                            auth::refresh(&codex.auth_path, &codex.http, Some(&auth.access_token))
-                                .await
+                        && let Some(refreshed) = auth::refresh_rejected(
+                            &codex.auth_path,
+                            &codex.http,
+                            &auth.access_token,
+                        )
+                        .await
+                        .map_err(|error| Failure::new(error, false))?
                     {
                         auth = refreshed;
                         continue;

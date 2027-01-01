@@ -63,8 +63,8 @@ IMAGE=${BRUH_BUILD_IMAGE:-rust:1.99.1-alpine}
 
 # BRUH_BUILD_EXTRAS=<path to a bruh-extras checkout> builds that workspace's
 # binary instead: the public crates at the source above plus the private
-# provider plugins (codex, claude-subscription, ...), for arms that use a
-# subscription provider. Its committed HEAD is exported next to the source, as
+# provider plugins (claude-subscription, ...), for arms that use one of them.
+# Its committed HEAD is exported next to the source, as
 # the sibling directory its path dependencies (../bruh) expect.
 EXTRAS=${BRUH_BUILD_EXTRAS:-}
 

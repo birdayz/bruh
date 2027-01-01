@@ -90,8 +90,8 @@ there. Direct instances retain their existing redirect policy.
 ## Client modes
 
 `Settings.client` selects `native` (default) or `upstream`. The setting is
-read when the shared CLI/TUI and web provider registry starts; changing it
-requires a process restart. Unknown Codex settings or client values fail startup.
+fixed per provider instance: an edit to `config.yaml` rebuilds the instance for
+later selections, and a running conversation keeps the one it has. Unknown Codex settings or client values fail startup.
 The clients are distinct routes: there is no automatic fallback or mixed-decoder
 recovery. Authentication and neutral request construction are shared; model
 catalog and image-generation routes are unchanged.
@@ -171,7 +171,7 @@ Codex CLI parity**.
 ## Transport selection
 
 **Implemented, experimental.** `providers.codex.<instance>.transport` selects `auto` (default), `http`, or
-`websocket`, at startup only. Native remains HTTP for auto/http; native plus
+`websocket`, fixed per instance like `client`. Native remains HTTP for auto/http; native plus
 explicit websocket fails validation without network I/O. Upstream auto prefers
 the official SDK websocket route. Explicit http/websocket pin that route without
 transport fallback; neither transport switches client backends.
@@ -582,7 +582,7 @@ or other HTTP 4xx as retryable. The HTTP classification matches the official
 Codex transport at
 [`0c329ad`](https://github.com/openai/codex/blob/0c329ad2c9d5a2592128a1d536c66e16f9397e46/codex-rs/codex-client/src/retry.rs),
 with `retry_5xx: true` and `retry_429: false`. Authentication refresh remains
-separate. Core still owns the single retry loop, configured count, backoff and
+separate, but its connection failures and 5xx are transient too. Core still owns the single retry loop, configured count, backoff and
 output-delivery guards; the provider does not add upstream's independent retry
 loop. Defaults and server-deadline/fallback ownership are specified under Sampling
 retry process. Neither imported transport nor provider adds an independent replay
