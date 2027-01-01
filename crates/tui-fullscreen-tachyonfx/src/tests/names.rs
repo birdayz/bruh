@@ -95,7 +95,7 @@ impl link::CommandSource for Host {
 
 impl bruh_tui::BrowserProfile for Host {
     fn list(&self) -> Result<Vec<pb::BrowserProfile>> {
-        anyhow::bail!("list failed")
+        anyhow::bail!("list failed\nlist details")
     }
     fn select(&self, _: &str) -> Result<String> {
         anyhow::bail!("profile refused\nprofile details")
@@ -131,14 +131,25 @@ fn immediate_refusals_keep_the_full_error_after_the_next_key() {
     assert_eq!(app.composer.text(), ":goal ship");
     handles.browser_profile(&mut app, Some("profile".into()));
     assert_eq!(app.message.as_deref(), Some("profile refused"));
+    handles.browser_profile(&mut app, None);
+    assert_eq!(app.message.as_deref(), Some("list failed"));
+    app.browser_returned(Err(anyhow::anyhow!(
+        "could not hand the browser back: refused\nrelease details"
+    )));
+    assert_eq!(
+        app.message.as_deref(),
+        Some("Browser: could not hand the browser back: refused")
+    );
     assert!(app.blocks.is_empty());
-    assert_eq!(app.diagnostics.lock().unwrap().tally().unwrap().1, 4);
+    assert_eq!(app.diagnostics.lock().unwrap().tally().unwrap().1, 6);
     let shown = diagnostics(&handles, &mut app);
     for expected in [
         "switch details",
         "No previous directory",
         "plugin details",
         "profile details",
+        "list details",
+        "release details",
     ] {
         assert!(shown.contains(expected), "{shown}");
     }

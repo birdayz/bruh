@@ -938,11 +938,11 @@ async fn run(
                     };
                     Ok(wake)
                 }).await;
+                if result.is_err() || matches!(departure, BrowserDeparture::Back) {
+                    app.browser_returned(result);
+                }
                 match departure {
-                    BrowserDeparture::Back => match result {
-                        Ok(message) => app.message = message,
-                        Err(error) => app.command_error(format!("Browser: {error:#}")),
-                    },
+                    BrowserDeparture::Back => {}
                     BrowserDeparture::Recovery(recovery) => {
                         apply_recovery(
                             &mut app,

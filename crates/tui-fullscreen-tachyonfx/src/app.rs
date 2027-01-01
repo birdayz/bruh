@@ -1310,6 +1310,13 @@ impl App {
         self.dirty = true;
     }
 
+    pub fn browser_returned(&mut self, result: anyhow::Result<Option<String>>) {
+        match result {
+            Ok(message) => self.message = message,
+            Err(error) => self.command_error(format!("Browser: {error:#}")),
+        }
+    }
+
     pub fn selected(&mut self, result: link::Selected) {
         match result {
             link::Selected::Done => self.switching = true,
