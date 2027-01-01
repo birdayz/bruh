@@ -184,7 +184,10 @@ fn an_agent_message_has_a_sender_and_its_body_is_markdown() {
             assert!(shown.contains(&format!("── tests · {label}")), "{shown}");
             assert!(shown.contains("│ A long message"), "{shown}");
             let layout = app.layout(0);
-            assert_eq!(layout.logical, ["A long message with a link that wraps."]);
+            assert_eq!(
+                layout.logical,
+                ["", "A long message with a link that wraps."]
+            );
             let row = layout
                 .rows
                 .iter()

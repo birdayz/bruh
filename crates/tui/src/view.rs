@@ -1977,8 +1977,7 @@ fn agent_call(args: &str, palette: &AgentPalette) -> Option<Vec<Span<'static>>> 
     Some(spans)
 }
 
-/// A message another agent sent, headed by who sent it and whether it waits
-/// for an answer, its body rendered as the Markdown a model writes.
+/// The heading, gutter and raw Markdown body of a message another agent sent.
 pub fn agent_parts<'a>(
     text: &'a str,
     width: usize,
