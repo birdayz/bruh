@@ -1621,6 +1621,15 @@ pub fn load(path: &Path) -> Result<Config> {
 }
 
 pub fn save_selection(path: &Path, selection: Selection) -> Result<()> {
+    save_selection_after(path, selection, || Ok(()))
+}
+
+/// `before` runs once the file is known to be valid, before it is replaced.
+fn save_selection_after(
+    path: &Path,
+    selection: Selection,
+    before: impl FnOnce() -> Result<()>,
+) -> Result<()> {
     selection.provider.validate()?;
     let _lock = config_write_lock(path)?;
     // Read at the write point so unrelated live sections survive a picker action.
@@ -1635,8 +1644,10 @@ pub fn save_selection(path: &Path, selection: Selection) -> Result<()> {
     if let Some(patched) = patch_selection_yaml(raw.as_deref().unwrap_or(""), &selection)
         && verify_patched_config(path, &patched, &expected)
     {
+        before()?;
         return write_private(path, patched.as_bytes());
     }
+    before()?;
     save_config(path, &expected)
 }
 
@@ -1653,8 +1664,10 @@ pub fn save_provider_setup(
     before: impl FnOnce() -> Result<()>,
 ) -> Result<()> {
     let Some((setting, value)) = address else {
-        before()?;
-        return selection.map_or(Ok(()), |selection| save_selection(path, selection));
+        return match selection {
+            Some(selection) => save_selection_after(path, selection, before),
+            None => before(),
+        };
     };
     id.validate()?;
     let _lock = config_write_lock(path)?;

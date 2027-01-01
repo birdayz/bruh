@@ -50,8 +50,8 @@ question before it. Empty headings are left out:
 4. **Local or custom server:** an address, with a key if it wants one.
 5. **Other:** plugin kinds that declare nothing.
 
-Within a heading the order is registration order, and a provider that cannot work
-yet says so and comes last. The host sends the list in this order with each
+Within a heading the order is registration order. A stock provider that cannot
+work yet says so and is registered last under its heading. The host sends the list in this order with each
 entry's heading; the frontends draw it.
 
 The cursor starts on the first row, so Enter alone accepts something detected. It
@@ -116,9 +116,9 @@ is a value:
 - the setting that holds its key, the environment variable that stands in for it,
   and the page where a person makes one;
 - for a server, the setting that holds its address, the variable that stands in
-  for it, and the default. If the default is a loopback address and none is
-  configured, the host looks for it when the list opens: one `GET
-  <address>/models` without any credential, for at most 500 ms;
+  for it, and the default. If the address in use is a loopback address, the host
+  looks for the server when the list opens: one `GET <address>/models` without
+  any credential, for at most 500 ms;
 - requirements: a function that checks them one after the other, running local
   programs if it must, and one that installs what bruh may install. They report
   lines and a reason and never print. Checking runs when the provider is chosen,
@@ -271,7 +271,7 @@ message SetupProvider {
   bool takes_key = 8;
   string key_url = 9;
   string key_found = 10;    // what is used if the key stays empty
-  optional string address = 11;  // the one in use; absent: takes none
+  optional string address = 11;  // the one in use; absent: not to be changed here
   bool interactive_login = 12;
   optional string login_notice = 13;
   bool requirements = 14;   // call PrepareProviderSetup first

@@ -311,6 +311,27 @@ async fn stream_with_limit(
 }
 
 #[tokio::test]
+async fn a_refused_catalog_is_reported_and_a_loaded_one_clears_it() {
+    let provider = |catalog| {
+        let (origin, _) = scripted_host(Vec::new(), catalog);
+        let mut provider = DeepSeek::new()
+            .with_base_url(origin)
+            .with_api_key("synthetic-key");
+        provider.http = reqwest::Client::builder().no_proxy().build().unwrap();
+        provider
+    };
+    let refused = provider(None);
+    assert_eq!(refused.catalog_error(), None);
+    assert_eq!(refused.models().await, [refused.default_model()]);
+    let error = refused.catalog_error().unwrap();
+    assert!(error.contains("model catalog returned 404"), "{error}");
+    assert!(!error.contains("synthetic-key"), "{error}");
+    let refused = refused.with_base_url(provider(Some(r#"{"data":[{"id":"m"}]}"#)).base_url);
+    assert_eq!(refused.models().await, ["m"]);
+    assert_eq!(refused.catalog_error(), None);
+}
+
+#[tokio::test]
 async fn a_window_refusal_is_sent_again_once_without_the_limit() {
     let sse = concat!(
         "data: {\"choices\":[{\"delta\":{\"reasoning_content\":\"hm\"}}]}\n\n",

@@ -429,6 +429,14 @@ fn fixture() -> (tempfile::TempDir, Arc<Server>, Arc<Fixture>) {
 }
 
 async fn http(server: &Arc<Server>, method: &str, message: Value) -> Result<Value, String> {
+    match http_answer(server, method, message).await {
+        (true, message) => Ok(message),
+        (false, error) => Err(error["code"].as_str().unwrap().into()),
+    }
+}
+
+/// Whether the call succeeded, and its response or error.
+async fn http_answer(server: &Arc<Server>, method: &str, message: Value) -> (bool, Value) {
     let request = http::Request::builder()
         .method("POST")
         .uri(format!("/rpc/bruh.web.v1.BruhService/{method}"))
@@ -441,12 +449,7 @@ async fn http(server: &Arc<Server>, method: &str, message: Value) -> Result<Valu
     let response = server.router().oneshot(request).await.unwrap();
     let success = response.status().is_success();
     let body = response.into_body().collect().await.unwrap().to_bytes();
-    let message: Value = serde_json::from_slice(&body).unwrap();
-    if success {
-        Ok(message)
-    } else {
-        Err(message["code"].as_str().unwrap().into())
-    }
+    (success, serde_json::from_slice(&body).unwrap())
 }
 
 async fn http_snapshot(server: &Arc<Server>, id: &str) -> Value {

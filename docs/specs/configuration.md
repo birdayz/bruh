@@ -15,7 +15,8 @@ typed selector and one of three contracts:
   provider instances). This is an explicit lifecycle delegation, not an
   implicit permission to ignore updates.
 - **Restart required**: changes are diagnosed and do not claim to have been applied.
-  Startup selection currently uses this contract.
+  Startup selection currently uses this contract, except for the one
+  [setup](setup.md#what-else-is-written) saves.
 
 Registration is sealed before attachment to the live source. Missing/duplicate
 owners are errors; the application schema's section inventory is exhaustive.

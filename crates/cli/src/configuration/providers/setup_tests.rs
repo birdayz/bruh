@@ -124,9 +124,7 @@ impl Fixture {
         let hub = ConfigHub::start_validated(loader, bruh_config::validate)
             .await
             .unwrap();
-        let following = live
-            .clone()
-            .follow(hub.handle(), |message| panic!("{message}"));
+        let following = live.clone().follow(hub.handle(), |_| {});
         Self {
             setup: Setup::new(live.clone(), hub.handle(), paths),
             live,
@@ -170,6 +168,14 @@ impl Fixture {
         files
     }
 
+    /// The key of `kind` the next bruh finds.
+    fn stored(&self, kind: &str) -> Option<String> {
+        let keys = bruh_config::load_keys(&self.dir.path().join("credentials.json")).unwrap();
+        let id = ProviderId::default_instance(kind);
+        let mut keys = keys.iter();
+        keys.find_map(|(stored, key)| (*stored == id).then(|| key.to_string()))
+    }
+
     fn settings(&self, kind: &str) -> Value {
         let applied = self.live.applied().current();
         let id = ProviderId::default_instance(kind);
@@ -197,6 +203,13 @@ fn with_key(kind: &str, key: &str) -> SetupRequest {
 
 /// A server on this machine that lists `models`; what it was asked.
 async fn server(models: Value) -> (String, tokio::sync::mpsc::UnboundedReceiver<String>) {
+    answering("200 OK", models.to_string()).await
+}
+
+async fn answering(
+    status: &'static str,
+    body: String,
+) -> (String, tokio::sync::mpsc::UnboundedReceiver<String>) {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = format!("http://{}/v1", listener.local_addr().unwrap());
     let (asked, requests) = tokio::sync::mpsc::unbounded_channel();
@@ -205,9 +218,8 @@ async fn server(models: Value) -> (String, tokio::sync::mpsc::UnboundedReceiver<
             let mut head = vec![0; 4096];
             let read = socket.read(&mut head).await.unwrap_or(0);
             let _ = asked.send(String::from_utf8_lossy(&head[..read]).into_owned());
-            let body = models.to_string();
             let answer = format!(
-                "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+                "HTTP/1.1 {status}\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
                 body.len()
             );
             let _ = socket.write_all(answer.as_bytes()).await;
@@ -294,6 +306,7 @@ async fn a_checked_key_is_saved_and_used_at_once_without_a_question() {
         (&shop, "small")
     );
     let files = fixture.files();
+    assert_eq!(fixture.stored("shop").as_deref(), Some("good"));
     assert!(files[0].1.starts_with(config), "{files:?}");
     assert!(!files[0].1.contains("good"), "{files:?}");
     assert_eq!(
@@ -310,6 +323,7 @@ async fn a_checked_key_is_saved_and_used_at_once_without_a_question() {
         fixture.settings("shop"),
         serde_json::json!({"token": "other"})
     );
+    assert_eq!(fixture.stored("shop").as_deref(), Some("other"));
     assert_eq!(fixture.files()[0], files[0], "the selection stays");
 }
 
@@ -321,6 +335,15 @@ async fn a_refused_key_writes_nothing_and_is_not_repeated() {
     assert!(problem.starts_with("401: ••• refused"), "{problem}");
     assert_eq!(fixture.problem(with_key("shop", "")).await, "shop: no key");
     assert_eq!(fixture.problem(request("shop")).await, "shop: no key");
+    let named = SetupRequest {
+        model: Some("big".into()),
+        ..with_key("shop", "sk-bad-sentinel")
+    };
+    let problem = fixture.problem(named).await;
+    assert!(
+        problem.starts_with("401: "),
+        "a named model is no check: {problem}"
+    );
     assert_eq!(fixture.files(), before);
     assert!(fixture.setup.selected().is_none());
     assert!(fixture.settings("shop").is_null());
@@ -330,6 +353,9 @@ async fn a_refused_key_writes_nothing_and_is_not_repeated() {
         ..with_key("shop", "sk-bad-sentinel")
     };
     assert_eq!(fixture.saved(anyway).await, "small");
+    // Nor is the stored one, when nobody entered it again.
+    let problem = fixture.problem(request("shop")).await;
+    assert!(problem.starts_with("401: ••• refused"), "{problem}");
 }
 
 #[tokio::test]
@@ -363,10 +389,13 @@ async fn an_address_is_saved_beside_comments_and_never_gets_the_old_key() {
     // The one in use, unchanged: the stored key stays.
     fixture.saved(to("http://old.example/v1/", None)).await;
     assert_eq!(fixture.settings("den")["token"], "old");
+    assert_eq!(fixture.stored("den").as_deref(), Some("old"));
     let new = "https://new.example/v1";
     fixture.saved(to(new, None)).await;
     assert_eq!(fixture.settings("den"), serde_json::json!({"url": new}));
+    assert_eq!(fixture.stored("den"), None);
     fixture.saved(to(new, Some("fresh"))).await;
+    assert_eq!(fixture.stored("den").as_deref(), Some("fresh"));
     assert_eq!(
         fixture.settings("den"),
         serde_json::json!({"url": new, "token": "fresh"})
@@ -414,4 +443,70 @@ async fn setup_refuses_what_it_did_not_offer_and_a_second_save_meanwhile() {
     // The caller left; nothing was written, and the next one is served.
     assert_eq!(fixture.files(), before);
     fixture.saved(request("shop")).await;
+}
+
+#[tokio::test]
+async fn a_caller_who_leaves_during_the_write_leaves_no_old_key_at_the_new_address() {
+    let config = "version: 1\nproviders:\n  den:\n    default:\n      url: http://old.example/v1\n";
+    let keys = r#"{"version": 1, "keys": {"den/default": "old"}}"#;
+    let fixture = Fixture::new(config, keys, NOWHERE).await;
+    let new = "https://new.example/v1";
+    let lock = std::fs::File::create(fixture.dir.path().join("config.yaml.lock")).unwrap();
+    lock.lock().unwrap();
+    let save = fixture.setup.save(SetupRequest {
+        address: Some(new.into()),
+        ..request("den")
+    });
+    let left = tokio::time::timeout(Duration::from_millis(200), save).await;
+    assert!(left.is_err(), "the write waits for the lock");
+    assert!(fixture.save(request("den")).await.is_err(), "still saving");
+    drop(lock);
+    let moved = async {
+        while fixture.settings("den")["url"] != new {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    };
+    let moved = tokio::time::timeout(Duration::from_secs(10), moved).await;
+    moved.expect("the write goes on");
+    assert_eq!(fixture.settings("den"), serde_json::json!({"url": new}));
+    assert_eq!(fixture.stored("den"), None);
+}
+
+#[tokio::test]
+async fn a_file_that_cannot_be_edited_or_used_is_said() {
+    let fixture = Fixture::new("version: 1\n", "", NOWHERE).await;
+    let config = fixture.dir.path().join("config.yaml");
+    std::fs::write(&config, "version: 1\nproviders: [\n").unwrap();
+    fixture.problem(with_key("shop", "good")).await;
+    assert_eq!(fixture.stored("shop"), None, "no key without its selection");
+
+    // Valid YAML, but the host cannot build this other provider from it.
+    let broken = "version: 1\nproviders:\n  club:\n    default: {nothing: known}\n";
+    std::fs::write(&config, broken).unwrap();
+    fixture.hub.handle().settle().await.unwrap();
+    let error = fixture.save(with_key("shop", "good")).await.err().unwrap();
+    let error = format!("{error:#}");
+    assert!(error.starts_with("saved, but not in use"), "{error}");
+    assert!(error.contains("club"), "{error}");
+}
+
+#[tokio::test]
+async fn a_server_is_listed_by_what_answers_within_a_moment() {
+    let silent = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let silent = format!("http://{}/v1", silent.local_addr().unwrap());
+    let locked = answering("401 Unauthorized", "{}".into()).await.0;
+    let config = format!(
+        "version: 1\nproviders:\n  den:\n    far: {{url: https://far.example/v1}}\n    \
+         locked: {{url: '{locked}', token: k}}\n    silent: {{url: '{silent}'}}\n"
+    );
+    let fixture = Fixture::new(&config, "", NOWHERE).await;
+    let list = tokio::time::timeout(Duration::from_secs(10), fixture.setup.list()).await;
+    let list = list.expect("a silent server holds nothing up");
+    let found = |label: &str| {
+        let mut rows = rows(&list).into_iter();
+        rows.find(|row| row.1 == label).unwrap().2
+    };
+    assert_eq!(found("Den (far)"), "https://far.example/v1");
+    assert_eq!(found("Den (locked)"), "running");
+    assert_eq!(found("Den (silent)"), "");
 }

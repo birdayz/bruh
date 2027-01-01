@@ -69,24 +69,39 @@ async fn a_provider_that_is_not_ready_is_a_typed_refusal() {
     );
     factory.not_ready.store(true, Ordering::SeqCst);
     let hosted = Hosted::start(&server, &dir.path().join("run/native.sock"));
-    let error = hosted
-        .client
-        .create_conversation(pb::CreateConversationRequest::default())
-        .await
-        .err()
-        .unwrap();
-    assert_eq!(error.code, connectrpc::ErrorCode::FailedPrecondition);
-    assert_eq!(error.message.as_deref(), Some("mock: no key"));
+    let mock = ProviderId::default_instance("mock");
     let not_ready = pb::ProviderNotReady {
-        provider: crate::provider_identity::to_proto(&ProviderId::default_instance("mock")).into(),
+        provider: crate::provider_identity::to_proto(&mock).into(),
         reason: "mock: no key".into(),
         chosen: true,
         ..Default::default()
     };
     let name = "bruh.web.v1.ProviderNotReady";
     let expected = connectrpc::ErrorDetail::from_message(name, &not_ready);
-    let detail = &error.details[0];
-    assert!(detail.type_url.ends_with(name), "{}", detail.type_url);
-    assert_eq!(detail.value, expected.value);
+    // A new conversation, and one whose journal is named.
+    for journal in [
+        None,
+        Some(dir.path().join("named.jsonl").display().to_string()),
+    ] {
+        let error = hosted
+            .client
+            .create_conversation(pb::CreateConversationRequest {
+                journal,
+                ..Default::default()
+            })
+            .await
+            .err()
+            .unwrap();
+        assert_eq!(error.code, connectrpc::ErrorCode::FailedPrecondition);
+        assert_eq!(error.message.as_deref(), Some("mock: no key"));
+        let detail = &error.details[0];
+        assert!(detail.type_url.ends_with(name), "{}", detail.type_url);
+        assert_eq!(detail.value, expected.value);
+    }
+    // And the browser's.
+    let (created, error) = http_answer(&server, "CreateConversation", json!({})).await;
+    assert!(!created);
+    assert_eq!(error["details"][0]["type"], name);
+    assert_eq!(error["details"][0]["value"], json!(expected.value));
     hosted.finish(&server).await;
 }

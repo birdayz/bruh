@@ -408,7 +408,8 @@ export type SetupProvider = Message$1<"bruh.web.v1.SetupProvider"> & {
   keyFound: string;
 
   /**
-   * A server's address in use; absent for a provider that takes none.
+   * A server's address in use. Absent where setup cannot change it: the
+   * provider takes none, or its key is in config.yaml.
    *
    * @generated from field: optional string address = 11;
    */

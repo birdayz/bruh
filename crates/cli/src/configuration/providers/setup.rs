@@ -1,7 +1,8 @@
 //! First-run provider setup (docs/specs/setup.md): what can be set up, and
 //! checking and saving one provider. The host's side; frontends only draw it.
 
-use std::sync::Mutex;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use anyhow::{Context, Result, bail, ensure};
@@ -12,7 +13,9 @@ use bruh_proto::pb;
 use bruh_web::{SetupRequest, SetupResult};
 use serde_json::Value;
 
-use super::{LiveProviders, Pay, Registration, build_instance, instance_ids, variable_set};
+use super::{
+    LiveProviders, Pay, Registration, build_instance, has_instance, instance_ids, variable_set,
+};
 
 /// How long a provider may take to list its models.
 const LIST: Duration = Duration::from_secs(30);
@@ -23,10 +26,10 @@ pub(crate) struct Setup {
     live: LiveProviders,
     config: ConfigHandle<Config>,
     paths: Paths,
-    /// What a save made the host's default, over the one it started with.
-    selected: Mutex<Option<Selection>>,
+    /// A save chose the host's default, over the one it started with.
+    selected: Arc<AtomicBool>,
     /// One save at a time: two would overwrite each other's choice.
-    saving: tokio::sync::Mutex<()>,
+    saving: Arc<tokio::sync::Mutex<()>>,
 }
 
 #[derive(Clone)]
@@ -61,14 +64,39 @@ impl Setup {
             live,
             config,
             paths,
-            selected: Mutex::default(),
+            selected: Default::default(),
             saving: Default::default(),
         }
     }
 
-    /// What new conversations run on, once a save chose it.
+    /// What new conversations run on, once a save chose it: the selection
+    /// config.yaml has now.
     pub(crate) fn selected(&self) -> Option<Selection> {
-        self.selected.lock().unwrap().clone()
+        let selected = self.selected.load(Ordering::SeqCst);
+        selected.then(|| self.config.current().value.selection.clone())?
+    }
+
+    /// Every key a check of `request` may use.
+    fn keys_of(&self, request: &SetupRequest) -> Vec<String> {
+        let id = &request.provider;
+        let declared = self
+            .live
+            .kinds()
+            .kind(&id.kind)
+            .and_then(|kind| kind.setup().key);
+        let in_use = declared.map(|key| {
+            let config = self.config.current().value.clone();
+            let config = self
+                .live
+                .kinds()
+                .with_stored_keys(&config, &self.live.keys());
+            let entry = self.live.kinds().entry(&config, id).unwrap_or_default();
+            let set = entry[key.setting].as_str().map(String::from);
+            [set, variable_set(key.variable)]
+        });
+        let entered = request.key.as_ref().map(|key| key.to_string());
+        let keys = in_use.into_iter().flatten().chain([entered]).flatten();
+        keys.filter(|key| !key.trim().is_empty()).collect()
     }
 
     fn row<'a>(&self, config: &Config, kind: &'a dyn Registration, id: ProviderId) -> Row<'a> {
@@ -113,7 +141,8 @@ impl Setup {
                 Probe::Models(1) => Some("running, 1 model".into()),
                 Probe::Models(n) => Some(format!("running, {n} models")),
                 Probe::Remote if *chosen => Some(address.clone()),
-                Probe::Remote | Probe::Silent => None,
+                Probe::Locked if *chosen && !row.key_found.is_empty() => Some("running".into()),
+                Probe::Remote | Probe::Locked | Probe::Silent => None,
             },
             None if !row.key_found.is_empty() => Some(row.key_found.clone()),
             None if row.kind.has_interactive() => Some("signed in".into()),
@@ -156,14 +185,69 @@ impl Setup {
         (rank, provider)
     }
 
-    async fn check_and_save(&self, request: &SetupRequest) -> Result<SetupResult, Refused> {
+    /// Write what was checked, and answer once a conversation would find it.
+    fn commit(
+        &self,
+        id: ProviderId,
+        key: Option<Option<zeroize::Zeroizing<String>>>,
+        address: Option<(&'static str, String)>,
+        selection: Option<Selection>,
+        saving: tokio::sync::OwnedMutexGuard<()>,
+    ) -> impl Future<Output = Result<(), Refused>> + use<> {
+        let (live, config, paths) = (self.live.clone(), self.config.clone(), self.paths.clone());
+        let selected = self.selected.clone();
+        let select = selection.is_some();
+        async move {
+            let _saving = saving;
+            let set_key = {
+                let (live, config, id) = (live.clone(), config.clone(), id.clone());
+                move |key: Option<&str>| config.with_current(|_| live.set_key(&id, key))
+            };
+            // No key is used with the other address, not for a moment.
+            let late = key.clone().flatten().filter(|_| address.is_some());
+            let (use_now, moves) = (set_key.clone(), address.is_some());
+            tokio::task::spawn_blocking(move || {
+                let address = address
+                    .as_ref()
+                    .map(|(setting, value)| (*setting, value.as_str()));
+                bruh_config::save_provider_setup(&paths.config, &id, address, selection, || {
+                    if let Some(key) = key {
+                        let key = key.as_ref().map(|key| key.as_str());
+                        bruh_config::save_key(&paths.credentials, &id, key)?;
+                        use_now(key.filter(|_| !moves));
+                    }
+                    Ok(())
+                })
+            })
+            .await
+            .context("saving was interrupted")?
+            .map_err(Refused::Problem)?;
+            config.settle().await.map_err(anyhow::Error::from)?;
+            if let Some(key) = late {
+                set_key(Some(key.as_str()));
+            }
+            if select {
+                selected.store(true, Ordering::SeqCst);
+            }
+            live.settle()
+                .await
+                .context("saved, but not in use: this host could not build its providers")?;
+            Ok(())
+        }
+    }
+
+    async fn check_and_save(
+        &self,
+        request: &SetupRequest,
+        saving: tokio::sync::OwnedMutexGuard<()>,
+    ) -> Result<SetupResult, Refused> {
         let id = &request.provider;
         let config = self.config.current().value.clone();
         let kind = self
             .live
             .kinds()
             .kind(&id.kind)
-            .filter(|kind| instance_ids(kind.as_ref(), &config).contains(id))
+            .filter(|kind| has_instance(kind.as_ref(), &config, id))
             .with_context(|| format!("unknown provider `{id}`"))?
             .clone();
         let row = self.row(&config, kind.as_ref(), id.clone());
@@ -204,18 +288,21 @@ impl Setup {
         let provider =
             build_instance(kind.as_ref(), id.clone(), entry).map_err(Refused::Problem)?;
         provider.ready().map_err(Refused::Problem)?;
-        let model = match &request.model {
-            Some(model) => model.clone(),
-            None if request.unchecked => provider.default_model().to_string(),
-            None => match default_model(&*provider).await? {
-                Ok(model) => model,
-                Err(models) => {
+        // Reading the list is the check, also where the model is already chosen.
+        let model = if request.unchecked {
+            let default = || provider.default_model().to_string();
+            request.model.clone().unwrap_or_else(default)
+        } else {
+            match (&request.model, default_model(&*provider).await?) {
+                (Some(model), _) => model.clone(),
+                (None, Ok(model)) => model,
+                (None, Err(models)) => {
                     return Ok(SetupResult::ChooseModel(Box::new(pb::SetupModels {
                         models,
                         ..Default::default()
                     })));
                 }
-            },
+            }
         };
 
         let selection = request.select.then(|| Selection {
@@ -223,33 +310,12 @@ impl Setup {
             model: model.clone(),
             effort: None,
         });
-        let (paths, owned) = (self.paths.clone(), id.clone());
-        let stored = key.map(|key| key.map(|key| zeroize::Zeroizing::new(key.to_string())));
-        let saved = selection.clone();
-        tokio::task::spawn_blocking(move || {
-            let address = address
-                .as_ref()
-                .map(|(setting, value)| (*setting, value.as_str()));
-            bruh_config::save_provider_setup(&paths.config, &owned, address, saved, || {
-                if let Some(key) = stored {
-                    let key = key.as_ref().map(|key| key.as_str());
-                    bruh_config::save_key(&paths.credentials, &owned, key)?;
-                }
-                Ok(())
-            })
-        })
-        .await
-        .context("saving was interrupted")?
-        .map_err(Refused::Problem)?;
-        if let Some(key) = key {
-            self.live.set_key(id, key);
-        }
-        if let Some(selection) = selection {
-            *self.selected.lock().unwrap() = Some(selection);
-        }
-        // Answer once a conversation would find the instance.
-        self.config.settle().await.map_err(anyhow::Error::from)?;
-        self.live.settle().await;
+        let key = key.map(|key| key.map(|key| zeroize::Zeroizing::new(key.to_string())));
+        // From here on a caller who leaves changes nothing: the files and the
+        // running host have to agree.
+        let commit = self.commit(id.clone(), key, address, selection, saving);
+        let saved = tokio::spawn(commit).await;
+        saved.context("saving was interrupted")??;
         Ok(SetupResult::Saved(Box::new(pb::SetupSaved {
             model,
             ..Default::default()
@@ -295,20 +361,20 @@ impl bruh_web::ProviderSetup for Setup {
     }
 
     async fn save(&self, request: SetupRequest) -> Result<SetupResult> {
-        let _saving = self
+        let saving = self
             .saving
-            .try_lock()
+            .clone()
+            .try_lock_owned()
             .ok()
             .context("another provider setup is in progress")?;
         // Providers redact their own key; this holds for what they forget.
+        let keys = self.keys_of(&request);
         let redact = |error: anyhow::Error| {
-            let message = format!("{error:#}");
-            match &request.key {
-                Some(key) if !key.is_empty() => message.replace(key.as_str(), "•••"),
-                _ => message,
-            }
+            keys.iter().fold(format!("{error:#}"), |message, key| {
+                message.replace(key.as_str(), "•••")
+            })
         };
-        match self.check_and_save(&request).await {
+        match self.check_and_save(&request, saving).await {
             Ok(result) => Ok(result),
             Err(Refused::Problem(error)) => Ok(SetupResult::Problem(Box::new(pb::SetupProblem {
                 message: redact(error),
@@ -369,6 +435,8 @@ fn check_address(address: &str) -> Result<()> {
 enum Probe {
     /// It answered with this many models.
     Models(usize),
+    /// It wants a key, which looking never sends.
+    Locked,
     /// It is on this machine and did not.
     Silent,
     /// It is elsewhere, and was not asked.
@@ -398,10 +466,13 @@ async fn probe(address: &str) -> Probe {
             .ok()?;
         let url = format!("{}/models", address.trim_end_matches('/'));
         let answer = client.get(url).send().await.ok()?;
+        if matches!(answer.status().as_u16(), 401 | 403) {
+            return Some(Probe::Locked);
+        }
         let list = answer.error_for_status().ok()?.json::<Value>().await.ok()?;
-        Some(list["data"].as_array()?.len())
+        Some(Probe::Models(list["data"].as_array()?.len()))
     };
-    models.await.map_or(Probe::Silent, Probe::Models)
+    models.await.unwrap_or(Probe::Silent)
 }
 
 #[cfg(test)]

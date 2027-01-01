@@ -954,15 +954,32 @@ async fn an_unready_default_is_refused_typed_until_setup_saves_another() {
     assert!(matches!(saved, bruh_web::SetupResult::Saved(_)));
     let default = bruh_web::Factory::provider(&factory, None).unwrap();
     assert_eq!(default.id(), second);
-    let mut web = bruh_web::Factory::create(&factory, cwd()).await.unwrap();
-    assert_eq!(web.agent.provider_id(), second);
-    assert_eq!(web.agent.model(), "test-model");
-    web.agent.tasks().shutdown(bruh_core::process::GRACE).await;
-    web.agents
-        .take()
-        .unwrap()
-        .shutdown(bruh_core::process::GRACE)
-        .await;
-    web.resources.take().unwrap().close().await;
+    // The browser's new conversation, and a terminal's.
+    let options = bruh_proto::pb::ConversationOptions {
+        no_browser: true,
+        no_desktop: true,
+        ..Default::default()
+    };
+    for mut session in [
+        bruh_web::Factory::create(&factory, cwd()).await.unwrap(),
+        bruh_web::Factory::create_native(&factory, cwd(), &options)
+            .await
+            .unwrap(),
+    ] {
+        assert_eq!(session.agent.provider_id(), second);
+        assert_eq!(session.agent.model(), "test-model");
+        session
+            .agent
+            .tasks()
+            .shutdown(bruh_core::process::GRACE)
+            .await;
+        session
+            .agents
+            .take()
+            .unwrap()
+            .shutdown(bruh_core::process::GRACE)
+            .await;
+        session.resources.take().unwrap().close().await;
+    }
     hub.close().await;
 }

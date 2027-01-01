@@ -93,6 +93,8 @@ pub struct DeepSeek {
     /// An explicit instance budget in place of `DEFAULT_MAX_OUTPUT_TOKENS`.
     max_output: Option<u64>,
     models: tokio::sync::Mutex<Option<Vec<ModelEntry>>>,
+    /// Why the last catalog load failed; see [`Provider::catalog_error`].
+    catalog_error: std::sync::Mutex<Option<String>>,
 }
 
 impl DeepSeek {
@@ -118,6 +120,7 @@ impl DeepSeek {
             extra_headers: HeaderTemplates::default(),
             max_output: None,
             models: tokio::sync::Mutex::new(None),
+            catalog_error: Default::default(),
         }
     }
 
@@ -209,10 +212,16 @@ impl DeepSeek {
             return models.clone();
         }
         // The lock is not held across the fetch.
-        let Ok(models) = self.fetch_catalog().await else {
+        let fetched = self.fetch_catalog().await;
+        let mut cached = self.models.lock().await;
+        let failure = match &fetched {
+            Err(error) if cached.is_none() => Some(format!("{error:#}")),
+            _ => None,
+        };
+        *self.catalog_error.lock().unwrap() = failure;
+        let Ok(models) = fetched else {
             return Vec::new();
         };
-        let mut cached = self.models.lock().await;
         if let Some(existing) = cached.as_ref() {
             return existing.clone();
         }
@@ -355,6 +364,10 @@ impl Provider for DeepSeek {
         };
         levels.insert(0, wire::NO_THINKING.into());
         EffortOptions { levels, default }
+    }
+
+    fn catalog_error(&self) -> Option<String> {
+        self.catalog_error.lock().unwrap().clone()
     }
 
     fn ready(&self) -> Result<()> {

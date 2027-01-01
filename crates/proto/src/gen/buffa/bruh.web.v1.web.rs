@@ -6487,7 +6487,8 @@ pub struct SetupProvider {
         skip_serializing_if = "::buffa::json_helpers::skip_if::is_empty_str"
     )]
     pub key_found: ::buffa::alloc::string::String,
-    /// A server's address in use; absent for a provider that takes none.
+    /// A server's address in use. Absent where setup cannot change it: the
+    /// provider takes none, or its key is in config.yaml.
     ///
     /// Field 11: `address`
     #[serde(rename = "address", skip_serializing_if = "::core::option::Option::is_none")]

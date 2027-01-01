@@ -17,6 +17,9 @@ use super::ProviderKinds;
 use super::login::{Bindings, ConfiguredLogins};
 use crate::configuration::plugins::ProcessPlugins;
 
+/// Told how a pass asked for went.
+type Pass = oneshot::Sender<Result<(), String>>;
+
 /// Factories do no network I/O, but a stuck credential file must not hold
 /// the reconciler forever. A build past it is abandoned: it may still finish,
 /// but only the reconciler publishes, so its result goes nowhere.
@@ -57,8 +60,8 @@ pub(crate) struct LiveProviders {
     /// stores one itself.
     keys: Arc<RwLock<StoredKeys>>,
     /// Asks the reconciler for a pass, answered once it is done.
-    passes: mpsc::UnboundedSender<oneshot::Sender<()>>,
-    asked: Arc<Mutex<Option<mpsc::UnboundedReceiver<oneshot::Sender<()>>>>>,
+    passes: mpsc::UnboundedSender<Pass>,
+    asked: Arc<Mutex<Option<mpsc::UnboundedReceiver<Pass>>>>,
     #[cfg(test)]
     before_publish: Option<Arc<dyn Fn() + Send + Sync>>,
 }
@@ -117,7 +120,9 @@ impl LiveProviders {
         self.keys.read().unwrap_or_else(|e| e.into_inner()).clone()
     }
 
-    /// Use `key` for `id` from the next pass on, which this asks for.
+    /// Use `key` for `id` from the next pass on, which this asks for. Called
+    /// under the hub's acceptance lock, so that no build with the old key is
+    /// published after it.
     pub(super) fn set_key(&self, id: &ProviderId, key: Option<&str>) {
         let mut keys = self.keys.write().unwrap_or_else(|e| e.into_inner());
         *keys = std::mem::take(&mut *keys).with(id, key);
@@ -125,12 +130,13 @@ impl LiveProviders {
     }
 
     /// Wait for a pass that began after this call, so that the registry has
-    /// what the hub accepted and [`Self::set_key`] set before it.
-    pub(super) async fn settle(&self) {
+    /// what the hub accepted and [`Self::set_key`] set before it. An error is
+    /// why the active instances stayed instead.
+    pub(super) async fn settle(&self) -> Result<()> {
         let (done, settled) = oneshot::channel();
-        if self.passes.send(done).is_ok() {
-            let _ = settled.await;
-        }
+        let _ = self.passes.send(done);
+        let result = settled.await.context("the host is closing")?;
+        result.map_err(anyhow::Error::msg)
     }
 
     /// Build `next`'s instances and sign-in bindings without publishing
@@ -190,7 +196,7 @@ impl LiveProviders {
                 let applied = self.applied.current();
                 if next.providers == applied.providers {
                     failed = None;
-                } else if failed.as_ref() != Some(&next.providers) {
+                } else if failed.as_ref().map(|(of, _)| of) != Some(&next.providers) {
                     let this = self.clone();
                     let candidate = next.clone();
                     let result = tokio::time::timeout(
@@ -219,10 +225,11 @@ impl LiveProviders {
                             failed = None;
                         }
                         Err(error) => {
+                            let error = format!("{error:#}");
                             notice(format!(
-                                "configuration providers: {error:#}; the active providers are unchanged"
+                                "configuration providers: {error}; the active providers are unchanged"
                             ));
-                            failed = Some(next.providers.clone());
+                            failed = Some((next.providers.clone(), error));
                         }
                     }
                 }
@@ -230,7 +237,8 @@ impl LiveProviders {
                 if !updates.has_changed().unwrap_or(false)
                     && let Some(asking) = asking.take()
                 {
-                    let _: Result<(), ()> = oneshot::Sender::send(asking, ());
+                    let failure = failed.as_ref().map(|(_, error)| error.clone());
+                    let _ = Pass::send(asking, failure.map_or(Ok(()), Err));
                 }
                 tokio::select! {
                     changed = updates.changed() => if changed.is_err() {

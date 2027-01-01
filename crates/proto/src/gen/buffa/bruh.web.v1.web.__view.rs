@@ -4103,7 +4103,8 @@ pub struct SetupProviderView<'a> {
     ///
     /// Field 10: `key_found`
     pub key_found: &'a str,
-    /// A server's address in use; absent for a provider that takes none.
+    /// A server's address in use. Absent where setup cannot change it: the
+    /// provider takes none, or its key is in config.yaml.
     ///
     /// Field 11: `address`
     pub address: ::core::option::Option<&'a str>,
@@ -4620,7 +4621,8 @@ impl SetupProviderOwnedView {
     pub fn key_found(&self) -> &'_ str {
         self.0.reborrow().key_found
     }
-    /// A server's address in use; absent for a provider that takes none.
+    /// A server's address in use. Absent where setup cannot change it: the
+    /// provider takes none, or its key is in config.yaml.
     ///
     /// Field 11: `address`
     #[must_use]

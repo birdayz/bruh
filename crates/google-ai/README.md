@@ -236,6 +236,10 @@ google-ai-ultra/<name> login` says so. The first successful plan response is
 recorded beside the credential (`google-ai-ultra.confirmed`) and the label goes
 away. An instance with its own `client_id` is not labeled.
 
+Provider setup lists `google-ai-ultra` last under the coding subscriptions, with a
+summary that says it is not usable yet; that text goes when Google enables the
+client. `gemini` is listed under API keys.
+
 ## Tests
 
 All tests run offline against local servers: DPoP proof shape and signature
