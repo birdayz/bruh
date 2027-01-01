@@ -1977,14 +1977,12 @@ fn agent_call(args: &str, palette: &AgentPalette) -> Option<Vec<Span<'static>>> 
     Some(spans)
 }
 
-/// A message another agent sent, headed by who sent it and whether it waits
-/// for an answer, its body rendered as the Markdown a model writes.
-fn agent_message(
-    text: &str,
+/// The heading, gutter and raw Markdown body of a message another agent sent.
+pub fn agent_parts<'a>(
+    text: &'a str,
     width: usize,
-    palette: &MarkdownPalette,
     agents: &AgentPalette,
-) -> Vec<OutputRow> {
+) -> (Line<'static>, Span<'static>, &'a str) {
     let (from, kind, body) = match crate::agents::header(text) {
         Some(header) => {
             let kind = match header.request {
@@ -1999,17 +1997,14 @@ fn agent_message(
     let width = width.max(1);
     let colour = agents.colour(from);
     let chrome = dim().fg(colour);
-    let mut out = vec![
-        Line::default().into(),
-        OutputRow::from(clip_line(
-            Line::from(vec![
-                Span::styled("── ", chrome),
-                Span::styled(from.to_string(), agents.style(from)),
-                Span::styled(kind, dim()),
-            ]),
-            width,
-        )),
-    ];
+    let header = clip_line(
+        Line::from(vec![
+            Span::styled("── ", chrome),
+            Span::styled(from.to_string(), agents.style(from)),
+            Span::styled(kind, dim()),
+        ]),
+        width,
+    );
     // Keep a readable column on wide terminals; shrink only the decorative
     // gutter on tiny ones. Do not trim the body: indentation is Markdown.
     let gutter = match width {
@@ -2019,7 +2014,18 @@ fn agent_message(
         5 => " │ ",
         _ => "  │ ",
     };
-    let content_width = width.saturating_sub(gutter.width()).min(100);
+    (header, Span::styled(gutter, chrome), body)
+}
+
+fn agent_message(
+    text: &str,
+    width: usize,
+    palette: &MarkdownPalette,
+    agents: &AgentPalette,
+) -> Vec<OutputRow> {
+    let (header, gutter, body) = agent_parts(text, width, agents);
+    let mut out = vec![Line::default().into(), OutputRow::from(header)];
+    let content_width = width.max(1).saturating_sub(gutter.width()).min(100);
     let body = md_lines_with_palette(body, content_width, palette);
     let start = body
         .iter()
@@ -2030,7 +2036,7 @@ fn agent_message(
         })
         .unwrap_or(body.len());
     for line in body.into_iter().skip(start) {
-        out.push(line.prepend_span(Span::styled(gutter, chrome)));
+        out.push(line.prepend_span(gutter.clone()));
     }
     out
 }

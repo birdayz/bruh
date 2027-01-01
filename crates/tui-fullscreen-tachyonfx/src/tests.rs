@@ -156,6 +156,53 @@ fn a_running_snapshot_keeps_its_unanswered_tools_live() {
 }
 
 #[test]
+fn an_agent_message_has_a_sender_and_its_body_is_markdown() {
+    use bruh_tui::link::{Change, News};
+    for (header, label) in [
+        ("note", "NOTE"),
+        ("reply", "REPLY"),
+        ("request #4", "REQUEST #4"),
+    ] {
+        let entry = pb::Entry {
+            kind: Some(pb::Message {
+                role: pb::message::Role::ROLE_USER.into(),
+                origin: pb::message::Origin::ORIGIN_AGENT.into(),
+                text: format!("[{header} from tests]\nA **long** message with [a link](https://example.org) that wraps."),
+                ..Default::default()
+            }.into()),
+            ..Default::default()
+        };
+        let mut app = app();
+        app.load(&[], 0);
+        app.news(
+            News::Root(Change::Entry(Box::new(entry.clone()))),
+            Default::default,
+        );
+        for width in [37, 130] {
+            let mut terminal = Terminal::new(TestBackend::new(width, 20)).unwrap();
+            let shown = draw(&mut app, &mut terminal);
+            assert!(shown.contains(&format!("── tests · {label}")), "{shown}");
+            assert!(shown.contains("│ A long message"), "{shown}");
+            let layout = app.layout(0);
+            assert_eq!(
+                layout.logical,
+                ["", "A long message with a link that wraps."]
+            );
+            let row = layout
+                .rows
+                .iter()
+                .find(|row| !row.line.links.is_empty())
+                .unwrap();
+            assert_eq!(
+                &row.line.to_string()[row.line.links[0].range.clone()],
+                "a link"
+            );
+            app.load(std::slice::from_ref(&entry), 0);
+        }
+    }
+}
+
+#[test]
 fn esc_in_the_idle_composer_cancels_maintenance() {
     use crossterm::event::KeyCode;
 
