@@ -9,6 +9,7 @@ use std::io::{BufRead as _, Read as _, Write as _};
 use std::os::unix::fs::PermissionsExt as _;
 use std::path::Path;
 use std::process::Command;
+use std::sync::mpsc;
 use std::time::Duration;
 
 use harness::{Pty, key};
@@ -21,6 +22,13 @@ const MODEL: &str = "deepseek-flash";
 /// Lists one model to whoever has the good key, or to anyone when `open`, and
 /// answers every chat with one sentence.
 fn server(open: bool) -> String {
+    gated_server(open, None)
+}
+
+fn gated_server(
+    open: bool,
+    mut first_chat: Option<(mpsc::Sender<()>, mpsc::Receiver<()>)>,
+) -> String {
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let address = format!("http://{}", listener.local_addr().unwrap());
     std::thread::spawn(move || {
@@ -62,13 +70,27 @@ fn server(open: bool) -> String {
                 let stream = format!("data: {delta}\n\ndata: [DONE]\n\n");
                 ("200 OK", "text/event-stream", stream)
             };
-            let _ = reader.into_inner().write_all(
-                format!(
-                    "HTTP/1.1 {status}\r\nContent-Type: {kind}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{answer}",
-                    answer.len()
-                )
-                .as_bytes(),
-            );
+            let reply = move || {
+                let _ = reader.into_inner().write_all(
+                    format!(
+                        "HTTP/1.1 {status}\r\nContent-Type: {kind}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{answer}",
+                        answer.len()
+                    )
+                    .as_bytes(),
+                );
+            };
+            if head.starts_with("POST")
+                && let Some((started, release)) = first_chat.take()
+            {
+                started.send(()).unwrap();
+                // The provider list can still be checked during the chat.
+                std::thread::spawn(move || {
+                    release.recv_timeout(WAIT).unwrap();
+                    reply();
+                });
+            } else {
+                reply();
+            }
         }
     });
     address
@@ -215,6 +237,54 @@ fn one_enter_uses_a_local_server_then_setup_switches_the_live_conversation() {
             pty.vt.screen()
         );
         ask(&mut pty, "Hello from keyed deepseek-flash.");
+        finish(&mut pty);
+    }
+}
+
+#[test]
+fn the_next_providers_retry_hint_survives_a_switch_during_or_after_a_reply() {
+    let keyed = server(false);
+    for (args, busy) in [
+        (&[][..], false),
+        (&[][..], true),
+        (&["--fullscreen"][..], false),
+        (&["--fullscreen"][..], true),
+    ] {
+        let (started, request) = mpsc::channel();
+        let (release, wait) = mpsc::channel();
+        let url = format!("{}/v1", gated_server(true, Some((started, wait))));
+        let home = tempfile::tempdir().unwrap();
+        let env = [
+            ("OPENAI_BASE_URL", url.as_str()),
+            ("DEEPSEEK_BASE_URL", keyed.as_str()),
+        ];
+        let mut pty = start(home.path(), &env, args);
+        shows(&mut pty, "running, 1 model");
+        pty.send(key::ENTER);
+        shows(&mut pty, "Ctrl-P: model");
+        pty.type_text("hi");
+        pty.send(key::ENTER);
+        request.recv_timeout(WAIT).unwrap();
+        if !busy {
+            release.send(()).unwrap();
+            shows(&mut pty, "Hello from local deepseek-flash.");
+            pty.settle();
+        }
+        pty.type_text(":setup");
+        pty.send(key::ENTER);
+        shows(&mut pty, "Coding subscription");
+        choose_deepseek(&mut pty);
+        pty.send(&key::paste(BAD));
+        pty.send(key::ENTER);
+        shows(&mut pty, "Ctrl-S save anyway");
+        pty.send(b"\x13");
+        if busy {
+            shows(&mut pty, "provider switch queued");
+            release.send(()).unwrap();
+            shows(&mut pty, "Hello from local deepseek-flash.");
+        }
+        shows(&mut pty, "key in ~/.bruh/credentials.json");
+        ask(&mut pty, "Use :setup to check or change your provider.");
         finish(&mut pty);
     }
 }

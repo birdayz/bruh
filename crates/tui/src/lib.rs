@@ -1511,6 +1511,7 @@ impl Ui {
             turn_failed: None,
             conversation: view::Conversation::default(),
             picker: None,
+            pending_setup: None,
             message: opts.greeting.clone(),
             progress: None,
             switch_ui: None,
@@ -2402,13 +2403,11 @@ impl Ui {
         } else {
             "done"
         };
-        // The successful selection itself can finish a zero-step turn.
-        let after_setup = (failed || self.turn_cost.steps > 0) && self.opts.greeting.take().is_some();
         self.finish_turn_work(label)?;
         self.cost = ended.cost.as_option().cloned().unwrap_or_default();
         self.status.set_cost(&self.cost);
         if failed && !interrupted {
-            if after_setup {
+            if self.opts.greeting.take().is_some() {
                 self.emit_bruh(vec![view::error(setup::RETRY_HINT)]);
             }
             self.sign_in_due = true;
@@ -2980,6 +2979,8 @@ struct Ui {
     /// Open while choosing a provider or model. Pure UI state: the agent knows
     /// nothing about it until something is picked.
     picker: Option<picker::Picker>,
+    /// An earlier provider can still be answering until this selection completes.
+    pending_setup: Option<(u64, String)>,
     /// Vim-like command feedback below the status bar. Cleared by the next key.
     message: Option<String>,
     /// The prefix and current candidate while repeated Tab presses cycle command
@@ -3650,8 +3651,12 @@ impl Ui {
                             setup.not_copied();
                         }
                     }
+                    Step::Setup { action, greeting } => {
+                        self.pending_setup = Some((action, greeting));
+                        self.message = Some("provider switch queued".into());
+                        break;
+                    }
                     Step::Said(line) => {
-                        self.opts.greeting = Some(line.clone());
                         self.message = Some(line);
                         break;
                     }
@@ -4800,6 +4805,7 @@ impl Ui {
                     ))]);
                 }
             } else {
+                self.opts.greeting = None;
                 // Whatever is still live belongs above this line, not below it.
                 self.flush_streaming()?;
                 // This ends the round trip and the item batch is already
@@ -4901,6 +4907,10 @@ impl Ui {
         ) else {
             return Ok(());
         };
+        let greeting = self
+            .pending_setup
+            .take_if(|(id, _)| finished.action.as_option().is_some_and(|a| a.id == *id))
+            .map(|(_, line)| line);
         self.progress = None;
         match result {
             Finished::Effort(effort) => {
@@ -4924,8 +4934,10 @@ impl Ui {
             }
             Finished::Selection(selection) => {
                 self.selected(selection);
-                // :setup already says what was selected and where the key went.
-                if self.message.is_none() || self.message != self.opts.greeting {
+                self.opts.greeting = greeting;
+                if let Some(line) = &self.opts.greeting {
+                    self.message = Some(line.clone());
+                } else {
                     self.message = Some(format!(
                         "switched to {}/{} · effort {} — cache is cold",
                         self.status.provider.label(),
@@ -6381,6 +6393,7 @@ mod tests {
             turn_failed: None,
             conversation: view::Conversation::default(),
             picker: None,
+            pending_setup: None,
             tasks: Arc::new(link::NoTasks::default()),
             task_rx: tokio::sync::mpsc::unbounded_channel().1,
             tools: (0, 0),

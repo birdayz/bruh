@@ -321,12 +321,6 @@ impl Setup {
                     _ => String::new(),
                 };
 
-                if let Some((inbox, generation)) = &self.conversation {
-                    let action = select_action(&provider, saved.model.clone(), None);
-                    if inbox.push_action_for(*generation, action).is_none() {
-                        return Step::Said(CHANGED.into());
-                    }
-                }
                 let done = Done {
                     provider,
                     model: saved.model,
@@ -335,8 +329,20 @@ impl Setup {
                     stored,
                 };
                 let line = done.greeting(&done.model);
+                let step = if let Some((inbox, generation)) = &self.conversation {
+                    let select = select_action(&done.provider, done.model.clone(), None);
+                    let Some(action) = inbox.push_action_for(*generation, select) else {
+                        return Step::Said(CHANGED.into());
+                    };
+                    Step::Setup {
+                        action,
+                        greeting: line,
+                    }
+                } else {
+                    Step::Said(line)
+                };
                 self.done = Some(done);
-                return Step::Said(line);
+                return step;
             }
             Ok(Some(Saved::ChooseModel(models))) => {
                 let form = match std::mem::replace(&mut self.view, View::List) {

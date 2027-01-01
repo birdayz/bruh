@@ -37,6 +37,11 @@ pub enum Step {
     Close,
     /// Close, and say this where the human looks.
     Said(String),
+    /// Say this once the queued setup selection succeeds.
+    Setup {
+        action: u64,
+        greeting: String,
+    },
     /// Stay open, and put this on the clipboard.
     Copy(String),
     /// Show this agent's conversation.

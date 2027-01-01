@@ -217,7 +217,13 @@ async fn one_screen_groups_providers_and_one_enter_takes_what_was_found() {
     let mut setup = setup.selecting(inbox.clone());
     press(&mut setup, KeyCode::Enter);
     let line = "Gemini API · gemini-flash · Ctrl-P: model";
-    assert_eq!(advance(&mut setup).await, Step::Said(line.into()));
+    assert_eq!(
+        advance(&mut setup).await,
+        Step::Setup {
+            action: 1,
+            greeting: line.into(),
+        }
+    );
     assert_eq!(
         inbox.inbox.lock().unwrap().actions[0].action.as_option(),
         Some(&select_action(

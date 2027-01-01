@@ -305,6 +305,8 @@ pub struct App {
     pub quit: Quit,
     /// A turn failed: whether its provider wants a login is still to ask.
     pub sign_in_due: bool,
+    /// An earlier provider can still be answering until this selection completes.
+    pending_setup: Option<(u64, String)>,
     pub setup_greeting: Option<String>,
     /// Human turns this terminal sent, for the exit summary.
     pub sent: usize,
@@ -497,6 +499,7 @@ impl App {
             live: false,
             quit: Quit::default(),
             sign_in_due: false,
+            pending_setup: None,
             setup_greeting: None,
             sent: 0,
             overlay: None,
@@ -951,6 +954,7 @@ impl App {
                 .as_option()
                 .is_some_and(|usage| !usage.auxiliary)
         {
+            self.setup_greeting = None;
             self.close_stream();
         }
         if live && let Some(finished) = status.action_finished.as_option() {
@@ -965,6 +969,10 @@ impl App {
         let Some(result) = finished.result.as_ref() else {
             return;
         };
+        let greeting = self
+            .pending_setup
+            .take_if(|(id, _)| finished.action.as_option().is_some_and(|a| a.id == *id))
+            .map(|(_, line)| line);
         self.progress = None;
         self.message = Some(match result {
             Finished::Error(error) => {
@@ -991,14 +999,14 @@ impl App {
                 if let Some(window) = selection.context_window {
                     self.status.window = Some(window);
                 }
-                if self.message.is_some() && self.message == self.setup_greeting {
-                    return;
-                }
-                format!(
-                    "switched to {}/{}",
-                    self.status.provider.label(),
-                    self.status.model
-                )
+                self.setup_greeting = greeting;
+                self.setup_greeting.clone().unwrap_or_else(|| {
+                    format!(
+                        "switched to {}/{}",
+                        self.status.provider.label(),
+                        self.status.model
+                    )
+                })
             }
             Finished::Name(name) if name.is_empty() => "session name cleared".into(),
             Finished::Name(name) => format!("session named: {name}"),
@@ -1451,9 +1459,7 @@ impl App {
         let stopped = ended.reason.as_known() == Some(pb::turn_ended::Reason::REASON_STOPPED);
         let failed = !ended.error.is_empty()
             || ended.reason.as_known() == Some(pb::turn_ended::Reason::REASON_FAILED);
-        // The successful selection itself can finish a zero-step turn.
         let cost = kit::turn_cost(&self.status.cost, &self.turn_base);
-        let after_setup = (failed || cost.steps > 0) && self.setup_greeting.take().is_some();
         if !ended.error.is_empty() {
             self.sign_in_due = !stopped;
             self.root_error(ended.error);
@@ -1463,7 +1469,7 @@ impl App {
                 format!("✘ {error}"),
                 Style::default().fg(theme::ERR),
             )];
-            if after_setup {
+            if self.setup_greeting.take().is_some() {
                 rows.push(Line::raw(bruh_tui::setup::RETRY_HINT));
             }
             self.push(Kind::Note { rows, gap: true });
@@ -2109,14 +2115,12 @@ impl App {
             Step::Stay => {}
             Step::Close => self.close_overlay(),
             Step::Copy(text) => return Action::Copy(text),
+            Step::Setup { action, greeting } => {
+                self.pending_setup = Some((action, greeting));
+                self.close_overlay();
+                self.message = Some("provider switch queued".into());
+            }
             Step::Said(said) => {
-                if self
-                    .overlay
-                    .as_ref()
-                    .is_some_and(|overlay| overlay.panel.name() == "setup")
-                {
-                    self.setup_greeting = Some(said.clone());
-                }
                 self.close_overlay();
                 self.message = Some(said);
             }
