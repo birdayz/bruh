@@ -319,6 +319,9 @@ fn variable_set(variable: &str) -> Option<String> {
         .filter(|value| !value.trim().is_empty())
 }
 
+pub use bruh_proto::pb::SetupRequirement;
+type RequirementsFuture = Pin<Box<dyn Future<Output = Result<Vec<SetupRequirement>>> + Send>>;
+type RequirementsHandler<S> = Box<dyn Fn(S, bool) -> RequirementsFuture + Send + Sync>;
 type AuthFuture = Pin<Box<dyn Future<Output = Result<()>> + Send>>;
 type Factory<S> = Box<dyn Fn(&ProviderId, S) -> Result<Arc<dyn Provider>> + Send + Sync>;
 type AuthHandler<S> = Box<dyn Fn(ProviderId, S) -> AuthFuture + Send + Sync>;
@@ -421,6 +424,7 @@ pub struct ProviderKind<S> {
     login: Option<AuthHandler<S>>,
     logout: Option<AuthHandler<S>>,
     interactive: Option<InteractiveHandler<S>>,
+    requirements: Option<RequirementsHandler<S>>,
     login_notice: Option<String>,
     setup: ProviderSetup,
     actions: Vec<Action<S>>,
@@ -441,6 +445,7 @@ impl<S: DeserializeOwned + 'static> ProviderKind<S> {
             login: None,
             logout: None,
             interactive: None,
+            requirements: None,
             login_notice: None,
             setup: ProviderSetup::default(),
             actions: Vec::new(),
@@ -503,6 +508,22 @@ impl<S: DeserializeOwned + 'static> ProviderKind<S> {
     /// Declare what first-run setup shows and asks for.
     pub fn with_setup(mut self, setup: ProviderSetup) -> Self {
         self.setup = setup;
+        self
+    }
+
+    /// Check local requirements when this kind is chosen. Only `install = true`
+    /// authorizes installing the first missing one. Report the checklist including
+    /// any failure, never print, and stop any subprocess when the future is dropped.
+    pub fn with_requirements<F>(
+        mut self,
+        prepare: impl Fn(S, bool) -> F + Send + Sync + 'static,
+    ) -> Self
+    where
+        F: Future<Output = Result<Vec<SetupRequirement>>> + Send + 'static,
+    {
+        self.requirements = Some(Box::new(move |settings, install| {
+            Box::pin(prepare(settings, install))
+        }));
         self
     }
 
@@ -574,6 +595,8 @@ trait Registration: Send + Sync {
     fn has_interactive(&self) -> bool;
     fn login_notice(&self) -> Option<&str>;
     fn setup(&self) -> &ProviderSetup;
+    fn has_requirements(&self) -> bool;
+    fn prepare(&self, settings: Value, install: bool) -> Result<RequirementsFuture>;
     fn has_logout(&self) -> bool;
     fn interactive(&self, id: &ProviderId, settings: Value, flow: LoginFlow) -> Result<AuthFuture>;
 }
@@ -636,6 +659,18 @@ impl<S: DeserializeOwned + 'static> Registration for ProviderKind<S> {
 
     fn setup(&self) -> &ProviderSetup {
         &self.setup
+    }
+
+    fn has_requirements(&self) -> bool {
+        self.requirements.is_some()
+    }
+
+    fn prepare(&self, settings: Value, install: bool) -> Result<RequirementsFuture> {
+        let prepare = self
+            .requirements
+            .as_ref()
+            .context("this provider has no requirements")?;
+        Ok(prepare(decode_settings(settings)?, install))
     }
 
     fn has_logout(&self) -> bool {

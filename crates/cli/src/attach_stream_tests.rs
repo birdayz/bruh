@@ -109,6 +109,14 @@ impl BruhService for Controlled {
         Err(ConnectError::unimplemented("watch_conversations"))
     }
 
+    async fn prepare_provider_setup(
+        &self,
+        _: RequestContext,
+        _: ServiceRequest<'_, pb::PrepareProviderSetupRequest>,
+    ) -> ServiceResult<ServiceStream<pb::PrepareProviderSetupResponse>> {
+        Err(ConnectError::unimplemented("prepare_provider_setup"))
+    }
+
     async fn start_provider_login(
         &self,
         _: RequestContext,

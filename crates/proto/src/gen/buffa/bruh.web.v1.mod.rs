@@ -97,6 +97,9 @@ pub mod __buffa {
         reg.register_json_any(super::__GET_PROVIDER_SETUP_REQUEST_JSON_ANY);
         reg.register_json_any(super::__GET_PROVIDER_SETUP_RESPONSE_JSON_ANY);
         reg.register_json_any(super::__SETUP_PROVIDER_JSON_ANY);
+        reg.register_json_any(super::__PREPARE_PROVIDER_SETUP_REQUEST_JSON_ANY);
+        reg.register_json_any(super::__PREPARE_PROVIDER_SETUP_RESPONSE_JSON_ANY);
+        reg.register_json_any(super::__SETUP_REQUIREMENT_JSON_ANY);
         reg.register_json_any(super::__SAVE_PROVIDER_SETUP_REQUEST_JSON_ANY);
         reg.register_json_any(super::__SAVE_PROVIDER_SETUP_RESPONSE_JSON_ANY);
         reg.register_json_any(super::__SETUP_SAVED_JSON_ANY);
@@ -503,6 +506,18 @@ pub use self::__buffa::view::GetProviderSetupResponseOwnedView;
 pub use self::__buffa::view::SetupProviderView;
 #[doc(inline)]
 pub use self::__buffa::view::SetupProviderOwnedView;
+#[doc(inline)]
+pub use self::__buffa::view::PrepareProviderSetupRequestView;
+#[doc(inline)]
+pub use self::__buffa::view::PrepareProviderSetupRequestOwnedView;
+#[doc(inline)]
+pub use self::__buffa::view::PrepareProviderSetupResponseView;
+#[doc(inline)]
+pub use self::__buffa::view::PrepareProviderSetupResponseOwnedView;
+#[doc(inline)]
+pub use self::__buffa::view::SetupRequirementView;
+#[doc(inline)]
+pub use self::__buffa::view::SetupRequirementOwnedView;
 #[doc(inline)]
 pub use self::__buffa::view::SaveProviderSetupRequestView;
 #[doc(inline)]

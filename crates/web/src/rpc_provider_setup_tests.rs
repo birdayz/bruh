@@ -2,7 +2,11 @@ use super::*;
 
 /// Records what it is asked to save.
 #[derive(Default)]
-struct Setup(Mutex<Vec<crate::SetupRequest>>);
+struct Setup(
+    Mutex<Vec<crate::SetupRequest>>,
+    tokio::sync::Notify,
+    tokio::sync::Notify,
+);
 
 #[async_trait::async_trait]
 impl crate::ProviderSetup for Setup {
@@ -11,6 +15,32 @@ impl crate::ProviderSetup for Setup {
             credentials_path: "/home/you/.bruh/credentials.json".into(),
             ..Default::default()
         }
+    }
+    async fn prepare(
+        &self,
+        provider: ProviderId,
+        install: bool,
+    ) -> anyhow::Result<Vec<pb::SetupRequirement>> {
+        if provider.kind == "slow" && install {
+            struct Pending<'a>(&'a tokio::sync::Notify);
+            impl Drop for Pending<'_> {
+                fn drop(&mut self) {
+                    self.0.notify_one();
+                }
+            }
+            let _guard = Pending(&self.2);
+            self.1.notify_one();
+            return std::future::pending().await;
+        }
+        anyhow::ensure!(
+            provider == ProviderId::default_instance("shop"),
+            "unknown provider"
+        );
+        Ok(vec![pb::SetupRequirement {
+            text: "Local tool".into(),
+            met: install,
+            ..Default::default()
+        }])
     }
     async fn save(&self, request: crate::SetupRequest) -> anyhow::Result<crate::SetupResult> {
         let model = request.model.clone().unwrap_or_else(|| "default".into());
@@ -57,6 +87,71 @@ async fn a_signed_in_browser_can_list_and_save_a_provider() {
         assert_eq!(error, "invalid_argument");
     }
     assert_eq!(setup.0.lock().unwrap().len(), 2);
+}
+
+#[tokio::test]
+async fn preparing_reports_progress_and_drops_an_install_with_its_stream_or_host() {
+    let (dir, server, factory) = fixture();
+    let setup = Arc::new(Setup::default());
+    *factory.setup.lock().unwrap() = Some(setup.clone());
+    let hosted = Hosted::start(&server, &dir.path().join("run/prepare.sock"));
+    let prepare = |kind, install| pb::PrepareProviderSetupRequest {
+        provider: crate::provider_identity::to_proto(&ProviderId::default_instance(kind)).into(),
+        install,
+        ..Default::default()
+    };
+    tokio::time::timeout(Duration::from_secs(8), async {
+        let client = &hosted.client;
+        for install in [false, true] {
+            let mut stream = client
+                .prepare_provider_setup(prepare("shop", install))
+                .await
+                .unwrap();
+            assert!(
+                !stream
+                    .message()
+                    .await
+                    .unwrap()
+                    .unwrap()
+                    .to_owned_message()
+                    .progress
+                    .is_empty()
+            );
+            let done = stream.message().await.unwrap().unwrap().to_owned_message();
+            assert_eq!(done.requirements[0].met, install);
+            assert!(stream.message().await.unwrap().is_none());
+        }
+        let mut failed = client
+            .prepare_provider_setup(prepare("missing", false))
+            .await
+            .unwrap();
+        assert!(failed.message().await.unwrap().is_some());
+        assert_eq!(
+            failed.message().await.err().unwrap().code,
+            connectrpc::ErrorCode::FailedPrecondition
+        );
+        for shutdown in [false, true] {
+            let mut stream = client
+                .prepare_provider_setup(prepare("slow", true))
+                .await
+                .unwrap();
+            assert!(stream.message().await.unwrap().is_some());
+            setup.1.notified().await;
+            if shutdown {
+                server.shutdown.cancel();
+                assert_eq!(
+                    stream.message().await.err().unwrap().code,
+                    connectrpc::ErrorCode::Canceled
+                );
+            } else {
+                drop(stream);
+            }
+            setup.2.notified().await;
+        }
+    })
+    .await
+    .unwrap();
+    hosted.finish(&server).await;
 }
 
 #[tokio::test]
@@ -114,5 +209,40 @@ async fn a_provider_that_is_not_ready_is_a_typed_refusal() {
     assert!(!created);
     assert_eq!(error["details"][0]["type"], name);
     assert_eq!(error["details"][0]["value"], json!(expected.value));
+    assert!(!dir.path().join("copy.jsonl").exists());
+    factory.not_ready.store(false, Ordering::SeqCst);
+    hosted
+        .client
+        .create_conversation(pb::CreateConversationRequest {
+            path: path("saved.jsonl"),
+            journal: path("copy.jsonl"),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    assert!(dir.path().join("copy.jsonl").exists());
+    for existing in [
+        json!({"provider": ProviderId::default_instance("unready"), "model": "old"}),
+        json!({"not": "a bruh settings file"}),
+    ] {
+        let settings = dir.path().join("local.settings.json");
+        std::fs::write(&settings, existing.to_string()).unwrap();
+        let error = hosted
+            .client
+            .create_conversation(pb::CreateConversationRequest {
+                path: path("saved.jsonl"),
+                journal: path("local.jsonl"),
+                ..Default::default()
+            })
+            .await
+            .err()
+            .unwrap();
+        assert!(error.message.unwrap().contains("already exists"));
+        assert!(!dir.path().join("local.jsonl").exists());
+        assert_eq!(
+            std::fs::read_to_string(settings).unwrap(),
+            existing.to_string()
+        );
+    }
     hosted.finish(&server).await;
 }

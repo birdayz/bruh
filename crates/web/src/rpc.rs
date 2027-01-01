@@ -492,6 +492,7 @@ impl Api {
             });
         };
         let store = self.0.store.clone();
+        let factory = self.0.factory.clone();
         let (source, journal) = (source.to_path_buf(), journal.to_path_buf());
         tokio::task::spawn_blocking(move || -> anyhow::Result<()> {
             let mut loaded = store.load(&source).map_err(|error| {
@@ -504,6 +505,37 @@ impl Api {
                     error
                 }
             })?;
+            // Opening the copy also reads and writes its settings sidecar.
+            // Neither adopt another conversation's provider nor replace its file.
+            let settings = journal.with_extension("settings.json");
+            anyhow::ensure!(
+                !bruh_core::switching::same_file(
+                    &settings,
+                    &source.with_extension("settings.json")
+                ),
+                "the copy and its source must have separate settings paths"
+            );
+            match std::fs::symlink_metadata(&settings) {
+                Ok(_) => anyhow::bail!("{} already exists", settings.display()),
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                Err(error) => return Err(error.into()),
+            }
+            // A setup retry sends the same source and destination. Refuse an
+            // unready saved provider before creating anything at that path.
+            let id = &loaded.meta.provider;
+            if !factory
+                .provider_login()
+                .is_some_and(|login| login.supports(id))
+            {
+                factory
+                    .provider(Some(id))?
+                    .ready()
+                    .map_err(|error| crate::ProviderNotReady {
+                        provider: id.clone(),
+                        reason: format!("{error:#}"),
+                        chosen: true,
+                    })?;
+            }
             let meta = bruh_core::session::Meta {
                 cwd: cwd.display().to_string(),
                 ..loaded.meta
@@ -519,7 +551,7 @@ impl Api {
         })
         .await
         .map_err(failed)?
-        .map_err(failed)?;
+        .map_err(not_opened)?;
         self.0.mark_copy(&id);
         self.0
             .hub
@@ -614,6 +646,42 @@ impl crate::connect::bruh::web::v1::BruhService for Api {
         _: ServiceRequest<'_, pb::GetProviderSetupRequest>,
     ) -> ServiceResult<pb::GetProviderSetupResponse> {
         Response::ok(self.setup()?.list().await)
+    }
+
+    async fn prepare_provider_setup(
+        &self,
+        _: RequestContext,
+        request: ServiceRequest<'_, pb::PrepareProviderSetupRequest>,
+    ) -> ServiceResult<ServiceStream<pb::PrepareProviderSetupResponse>> {
+        let provider = provider_id(request.provider.as_option())?
+            .ok_or_else(|| invalid("A provider instance is required"))?;
+        let setup = self.setup()?;
+        let install = request.install;
+        let progress = if install {
+            "Installing…"
+        } else {
+            "Checking requirements…"
+        };
+        let started = futures_util::stream::once(async move {
+            Ok(pb::PrepareProviderSetupResponse {
+                progress: progress.into(),
+                ..Default::default()
+            })
+        });
+        // The stream owns the future, so disconnecting cancels the work too.
+        let shutdown = self.0.shutdown.clone();
+        let finished = futures_util::stream::once(async move {
+            let requirements = tokio::select! {
+                biased;
+                _ = shutdown.cancelled() => return Err(ConnectError::canceled("The daemon is shutting down")),
+                result = setup.prepare(provider, install) => result.map_err(failed)?,
+            };
+            Ok(pb::PrepareProviderSetupResponse {
+                requirements,
+                ..Default::default()
+            })
+        });
+        Response::stream_ok(started.chain(finished).boxed())
     }
 
     async fn save_provider_setup(

@@ -85,6 +85,7 @@ struct MetadataGate {
 }
 
 struct WireProvider {
+    not_ready: bool,
     inner: Arc<dyn Provider>,
     metadata: Arc<MetadataGate>,
     events: Arc<Mutex<Option<Vec<bruh_core::Event>>>>,
@@ -99,6 +100,7 @@ impl Provider for WireProvider {
         self.inner.default_model()
     }
     fn ready(&self) -> anyhow::Result<()> {
+        anyhow::ensure!(!self.not_ready, "mock: no key");
         self.inner.ready()
     }
     async fn models(&self) -> Vec<String> {
@@ -358,6 +360,7 @@ impl crate::Factory for Fixture {
             .unwrap_or_else(|| ProviderId::default_instance("mock"));
         match (id.kind.as_str(), id.name.as_str()) {
             ("mock", "default") => Ok(Arc::new(WireProvider {
+                not_ready: self.not_ready.load(Ordering::SeqCst),
                 inner: Arc::new(Mock::new(serde_json::from_value(
                     self.script.lock().unwrap().clone(),
                 )?)),

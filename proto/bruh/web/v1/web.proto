@@ -35,6 +35,8 @@ service BruhService {
   // What first-run setup can set up, in the order to offer it. Looks for local
   // servers (docs/specs/setup.md).
   rpc GetProviderSetup(GetProviderSetupRequest) returns (GetProviderSetupResponse);
+  // Check requirements, or install the first missing one. Closing cancels it.
+  rpc PrepareProviderSetup(PrepareProviderSetupRequest) returns (stream PrepareProviderSetupResponse);
   // Check one provider, then save it and make new conversations use it.
   // Cancelling before the save writes nothing.
   rpc SaveProviderSetup(SaveProviderSetupRequest) returns (SaveProviderSetupResponse);
@@ -261,6 +263,23 @@ message SetupProvider {
   optional string address = 11;
   bool interactive_login = 12;
   optional string login_notice = 13;
+  bool requirements = 14;
+}
+
+message PrepareProviderSetupRequest {
+  ProviderIdentity provider = 1;
+  bool install = 2;
+}
+message PrepareProviderSetupResponse {
+  repeated SetupRequirement requirements = 1; // all so far, in order
+  string progress = 2;
+}
+message SetupRequirement {
+  string text = 1;
+  bool met = 2;
+  string action = 3; // what to do, one line
+  bool installable = 4; // Enter installs it
+  string error = 5; // why the last attempt failed
 }
 
 message SaveProviderSetupRequest {

@@ -218,6 +218,7 @@ impl Setup {
                 .map(|(address, _)| address),
             interactive_login: !pending && row.kind.has_interactive(),
             login_notice: row.kind.login_notice().map(String::from),
+            requirements: !pending && row.kind.has_requirements(),
             ..Default::default()
         };
         (rank, provider)
@@ -494,6 +495,54 @@ impl bruh_web::ProviderSetup for Setup {
             config_path: bruh_tui::display_path(&self.paths.config),
             ..Default::default()
         }
+    }
+
+    async fn prepare(&self, id: ProviderId, install: bool) -> Result<Vec<pb::SetupRequirement>> {
+        let _guard = self
+            .saving
+            .try_lock()
+            .ok()
+            .context("another provider setup is in progress")?;
+        let kinds = self.live.kinds();
+        let kind = kinds
+            .kind(&id.kind)
+            .with_context(|| format!("unknown provider `{id}`"))?;
+        if kind.setup().server.is_some()
+            && self
+                .live
+                .effective(&self.config.current().value)
+                .1
+                .contains(&id)
+        {
+            bail!(RESTART);
+        }
+        let settings = kinds.settings(&self.live.applied().current(), &id)?;
+        // The hook can see the same effective key as its provider. Never send it
+        // back, even if a diagnostic includes the offending value.
+        let keys = kind.setup().key.map(|key| {
+            [
+                settings[key.setting].as_str().map(String::from),
+                variable_set(key.variable),
+            ]
+        });
+        let redact = |text: String| {
+            keys.iter()
+                .flatten()
+                .flatten()
+                .filter(|key| !key.is_empty())
+                .fold(text, |text, key| text.replace(key, "•••"))
+        };
+        let check = async { kind.prepare(settings, install)?.await };
+        let mut lines = tokio::time::timeout(Duration::from_secs(300), check)
+            .await
+            .context("provider setup timed out after five minutes")?
+            .map_err(|error| anyhow::anyhow!(redact(format!("{error:#}"))))?;
+        for line in &mut lines {
+            for field in [&mut line.text, &mut line.action, &mut line.error] {
+                *field = redact(std::mem::take(field));
+            }
+        }
+        Ok(lines)
     }
 
     async fn save(&self, request: SetupRequest) -> Result<SetupResult> {
