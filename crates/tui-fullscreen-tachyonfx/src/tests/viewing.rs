@@ -172,12 +172,24 @@ fn switching_sessions_disarms_a_pending_child_dictation() {
     recovery.switched_to = Some("target".into());
     app.recover(&recovery, None);
     assert!(app.viewed().is_none());
+    let interim = bruh_speech::Event::Text(bruh_speech::Text {
+        committed: String::new(),
+        tentative: String::new(),
+    });
+    app.dictation_news(Some(bruh_tui::dictation::News::Speech(interim)));
+    app.event(key(KeyCode::Enter));
     let done = bruh_speech::Event::Done("only for worker".into());
     assert_eq!(
         app.dictation_news(Some(bruh_tui::dictation::News::Speech(done))),
         Action::None
     );
     assert_eq!(app.composer.text(), "only for worker");
+    assert_eq!(app.event(key(KeyCode::Enter)), Action::None);
+    assert!(app.message.as_ref().unwrap().contains("Enter again"));
+    assert_eq!(
+        app.event(key(KeyCode::Enter)),
+        Action::Submit("only for worker".into())
+    );
 }
 
 #[test]

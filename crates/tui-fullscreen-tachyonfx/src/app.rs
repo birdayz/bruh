@@ -686,7 +686,9 @@ impl App {
                 .and_then(|path| self.session_drafts.remove(path))
                 .unwrap_or_default();
             let left = std::mem::replace(&mut self.composer, next);
-            if recovery.switched_to.is_some() && !left.is_empty() {
+            // An active splice belongs to the same editor even before the
+            // first words arrive, including its recipient warning.
+            if self.dictation.is_some() || (recovery.switched_to.is_some() && !left.is_empty()) {
                 // A host-run switch carries the editor along. A draft already
                 // kept for the target waits until the next time it is opened.
                 let kept = std::mem::replace(&mut self.composer, left);
@@ -2290,7 +2292,7 @@ impl App {
             KeyCode::Char(' ') if ctrl => dictating.stop(),
             KeyCode::Esc => dictating.stop(),
             KeyCode::Enter => {
-                dictating.send = true;
+                dictating.send = !self.composer.confirm_root_send;
                 dictating.stop();
             }
             _ => {}
@@ -2307,9 +2309,12 @@ impl App {
         self.dirty = true;
         match news {
             Some(News::Speech(bruh_speech::Event::Text(text))) => {
+                // An empty interim update doesn't discard the draft.
+                let confirm = self.composer.confirm_root_send;
                 dictating
                     .splice
                     .show(&mut self.composer, &text.committed, &text.tentative);
+                self.composer.confirm_root_send = confirm;
                 Action::None
             }
             Some(News::Speech(bruh_speech::Event::Done(text))) => {
@@ -2328,12 +2333,14 @@ impl App {
                 }
             }
             Some(News::Speech(bruh_speech::Event::Failed(error)) | News::Recorder(error)) => {
-                self.dictation = None;
                 self.message = Some(format!("dictation: {error}"));
+                self.dictation = None;
+                self.composer.confirm_root_send &= !self.composer.is_empty();
                 Action::None
             }
             None => {
                 self.dictation = None;
+                self.composer.confirm_root_send &= !self.composer.is_empty();
                 Action::None
             }
         }
