@@ -166,12 +166,14 @@ fn write_frames(path: &Path, frames: &[Value]) {
     std::fs::write(path, output).unwrap();
 }
 
+const SYSTEM: &str = "exact system\n";
+
 fn request<'a>(key: Option<&'a str>, items: &'a [Item], tools: &'a [ToolSpec]) -> Request<'a> {
     Request {
         conversation_id: key,
         model: "alias",
         effort: Some("high"),
-        system: "exact system\n",
+        system: SYSTEM,
         items,
         tools,
         output: OutputOptions::default(),
@@ -647,7 +649,7 @@ async fn reusable_final_continues_user_suffix_through_tools_and_another_final() 
     items.extend(response.items);
     fixture.directories(1).await;
     assert!(
-        provider.shared.state.lock().unwrap().parked["a"]
+        provider.shared.state.lock().unwrap().parked[&history_key("a", SYSTEM)]
             .pending
             .is_empty()
     );
@@ -679,7 +681,7 @@ async fn reusable_final_continues_user_suffix_through_tools_and_another_final() 
         .unwrap();
     items.extend(response.items);
     assert!(
-        provider.shared.state.lock().unwrap().parked["a"]
+        provider.shared.state.lock().unwrap().parked[&history_key("a", SYSTEM)]
             .pending
             .is_empty()
     );
@@ -714,7 +716,7 @@ async fn final_continuation_encodes_only_new_users_even_when_history_merges() {
     let history = vec![Item::user("already answered")];
     let req = request(Some("a"), &history, &[]);
     provider.park(
-        "a".into(),
+        history_key("a", SYSTEM),
         Parked {
             session: None,
             actor: provider.spawn(None).await.unwrap(),
@@ -778,7 +780,7 @@ async fn final_mismatch_reconstructs_instead_of_reusing() {
                 .lock()
                 .unwrap()
                 .parked
-                .get_mut("a")
+                .get_mut(&history_key("a", SYSTEM))
                 .unwrap()
                 .at = Instant::now() - IDLE;
         }
@@ -1171,7 +1173,7 @@ async fn changed_system_reconstructs_while_other_conversation_stays_parked() {
             .lock()
             .unwrap()
             .parked
-            .contains_key("b")
+            .contains_key(&history_key("b", SYSTEM))
     );
     let mut b_items = items.to_vec();
     b_items.extend(b.items);
@@ -1626,7 +1628,7 @@ async fn cache_evicts_oldest_and_begin_sweeps_expired_actors() {
         let mut state = provider.shared.state.lock().unwrap();
         state.parked.get_mut("1").unwrap().at = Instant::now() - IDLE - Duration::from_secs(1);
     }
-    let (_busy, taken, _id) = provider.begin(Some("new")).unwrap();
+    let (_busy, taken, _id) = provider.begin(Some("new"), Some("new")).unwrap();
     assert!(taken.is_none());
     assert!(
         !provider
@@ -1696,7 +1698,7 @@ async fn stale_query_error_queued_in_a_live_bridge_is_a_safe_cache_miss() {
     items.extend(response.items);
     items.push(result("call_a"));
     assert!(
-        provider.shared.state.lock().unwrap().parked["a"]
+        provider.shared.state.lock().unwrap().parked[&history_key("a", SYSTEM)]
             .actor
             .is_alive()
     );
@@ -1903,7 +1905,7 @@ async fn empty_argument_delta_is_a_valid_no_argument_call_and_retains_continuati
             .lock()
             .unwrap()
             .parked
-            .contains_key("a")
+            .contains_key(&history_key("a", SYSTEM))
     );
     items.extend(response.items);
     items.push(result("call_a"));
@@ -1984,7 +1986,7 @@ async fn full_history_byte_bound_applies_before_spawn_and_to_retained_continuati
             // history over the bound. The next wire command would contain only
             // a tiny result batch, but its authoritative full history is huge.
             provider.park(
-                "a".into(),
+                history_key("a", SYSTEM),
                 Parked {
                     session: None,
                     actor: provider.spawn(None).await.unwrap(),
@@ -2066,7 +2068,7 @@ async fn individually_bounded_frames_cannot_exceed_total_response_budget() {
 async fn request_id_exhaustion_cannot_leave_conversation_busy() {
     let provider = ClaudeCodeSdk::new();
     provider.shared.state.lock().unwrap().serial = u64::MAX;
-    assert!(provider.begin(Some("a")).is_err());
+    assert!(provider.begin(Some("a"), Some("a")).is_err());
     assert!(!provider.shared.state.lock().unwrap().busy.contains("a"));
 }
 
@@ -2354,6 +2356,26 @@ async fn catalog_context_windows_round_trip_and_refresh_without_stale_discovery(
 }
 
 #[tokio::test]
+async fn catalog_failure_is_reported_until_the_next_successful_load() {
+    let fixture = Fixture::new(vec![], vec![]);
+    let provider = fixture.provider();
+    *provider.catalog.lock().await = None;
+    assert_eq!(provider.catalog_error(), None);
+    fixture.write_catalog_frames(&[
+        json!({"v":1,"id":FRAME_ID,"type":"error","message":"catalog unavailable"}),
+    ]);
+    assert_eq!(provider.models().await, ["default"]);
+    assert_eq!(
+        provider.catalog_error().as_deref(),
+        Some("claude-code-sdk: catalog unavailable")
+    );
+    fixture.write_catalog(json!([{"value":"alias"}]));
+    assert_eq!(provider.models().await, ["alias"]);
+    assert_eq!(provider.catalog_error(), None);
+    assert_eq!(fixture.ops(), ["catalog", "catalog"]);
+}
+
+#[tokio::test]
 async fn observed_context_window_survives_failed_or_stalled_catalog_refresh() {
     for outcome in ["error", "stall"] {
         let mut output = text_frames("done");
@@ -2594,7 +2616,7 @@ fn expire(provider: &ClaudeCodeSdk, key: &str, age: Duration) {
         .lock()
         .unwrap()
         .parked
-        .get_mut(key)
+        .get_mut(&history_key(key, SYSTEM))
         .unwrap()
         .at = Instant::now() - age;
 }
@@ -2761,6 +2783,48 @@ async fn oversized_results_stop_the_live_runtime_and_resume_natively() {
 }
 
 #[tokio::test]
+async fn naming_leaves_the_main_actor_and_its_persisted_checkpoint_intact() {
+    let fixture = Fixture::new(native(reusable_text_frames("first"), 1), vec![]);
+    fixture.write_start(2, &native(text_frames("title"), 2));
+    fixture.write_start(3, &text_frames("main"));
+    let provider = fixture.provider();
+    let definitions = tools();
+    let mut items = vec![Item::user("hello")];
+    items.extend(
+        stream(&provider, request(Some("a"), &items, &definitions))
+            .await
+            .unwrap()
+            .items,
+    );
+    let excerpt = [Item::user("Name this conversation: hello")];
+    let mut naming = request(Some("a"), &excerpt, &[]);
+    naming.system = "You title saved conversations for a list of sessions.";
+    stream(&provider, naming).await.unwrap();
+    assert!(
+        provider
+            .shared
+            .state
+            .lock()
+            .unwrap()
+            .parked
+            .contains_key(&history_key("a", SYSTEM))
+    );
+    drop(provider);
+    let restarted = fixture.provider();
+    items.push(Item::user("next"));
+    stream(&restarted, request(Some("a"), &items, &definitions))
+        .await
+        .unwrap();
+    let commands = fixture.requests();
+    assert_eq!(fixture.ops(), ["start", "start", "start"]);
+    assert_eq!(
+        commands[2]["native"]["session"],
+        commands[0]["native"]["session"]
+    );
+    assert_eq!(commands[2]["native"]["at"], native_at(1));
+}
+
+#[tokio::test]
 async fn an_auxiliary_branch_does_not_cost_the_main_history_its_checkpoint() {
     let fixture = Fixture::new(
         native(reusable_text_frames("first"), 1),
@@ -2918,7 +2982,14 @@ async fn checkpoints_must_name_the_runtime_session_and_replayable_calls() {
                 .unwrap()
                 .items,
         );
-        if let Some(parked) = provider.shared.state.lock().unwrap().parked.get_mut("a") {
+        if let Some(parked) = provider
+            .shared
+            .state
+            .lock()
+            .unwrap()
+            .parked
+            .get_mut(&history_key("a", SYSTEM))
+        {
             parked.at = Instant::now() - TOOL_IDLE;
         }
         items.push(if case == "session" {
@@ -2966,7 +3037,7 @@ async fn superseded_native_transcripts_are_deleted() {
     std::fs::write(&transcript, "{}\n").unwrap();
     items.push(Item::user("next"));
     let mut req = request(Some("a"), &items, &[]);
-    req.system = "changed system";
+    req.effort = Some("low");
     stream(&provider, req).await.unwrap();
     assert_eq!(
         fixture.requests()[1]["native"].as_object().unwrap().len(),
@@ -2980,7 +3051,7 @@ async fn superseded_native_transcripts_are_deleted() {
     .await
     .expect("superseded transcript was kept");
     let state = provider.shared.state.lock().unwrap();
-    let record = &state.native["a"];
+    let record = &state.native[&history_key("a", SYSTEM)];
     assert_eq!(record.checkpoints.len(), 1);
     assert_ne!(record.checkpoints[0].session, first);
 }

@@ -685,6 +685,9 @@ export class Bridge {
 
   async assistantFallback(run, message) {
     if (message.error) {
+      // An API error is not evidence that the checkpoint was unusable.
+      // Rebuilding here would submit the same request a second time.
+      run.resuming = false;
       const category = ASSISTANT_ERRORS.has(message.error) ? message.error : 'unknown';
       const hint = category === 'authentication_failed'
         ? '. The Claude Code login is missing, invalid or expired. Run `claude auth login`'

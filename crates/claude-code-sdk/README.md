@@ -170,8 +170,9 @@ bruh's credential handling. Instances do not modify process-wide environment.
   matches, the latest checkpoint the request extends is resumed
   (`resume`+`resumeSessionAt`) with only the new input. That replays exactly what
   the CLI sent before, so the prompt cache prefix survives runtime expiry,
-  eviction, a bruh restart and auxiliary branches such as automatic session
-  naming, which continue the live runtime past the main history. At a tool
+  eviction, a bruh restart and auxiliary branches. Automatic session naming
+  uses a separate system prompt and therefore a separate runtime and
+  checkpoint record, even with the same conversation ID. At a tool
   boundary the result batch is appended to the transcript as the CLI's own result
   entries (a killed CLI's dangling calls would otherwise resume as
   "interrupted" errors) and the prompt is the user steering after it, or
@@ -179,6 +180,7 @@ bruh's credential handling. Instances do not modify process-wide environment.
   MCP clipping, so oversized results resume natively instead of rebuilding.
   A checkpoint that cannot be resumed before any model output (missing entry,
   mismatched batch, CLI resume error) rebuilds into a new native session.
+  An assistant API error during resume is terminal, not a reason to rebuild.
   Checkpoints match by chained SHA-256 digests of the Items, image payloads
   included, and of the request controls.
 - Concurrent requests with the same conversation ID fail explicitly rather than
@@ -193,10 +195,11 @@ transcript: the originally tested CLI writes every 100 ms, and a tool call's ent
 measured about 45 ms after its boundary (a final answer's before it).
 
 Checkpoint records (digests and native IDs only, no conversation content) are
-kept in memory for up to 64 conversations and in
-`~/.bruh/claude-code-sdk/native/`, keyed by configuration directory and
-conversation. Records and the transcripts they reference expire after 24 hours
-unused; a transcript no checkpoint references any more is deleted immediately.
+kept in memory for up to 64 histories and in
+`~/.bruh/claude-code-sdk/native/`, keyed by configuration directory,
+conversation and system prompt. Records and the transcripts they reference
+expire after 24 hours unused; a transcript no checkpoint references any more
+is deleted immediately.
 Each instance sweeps expired records, and transcripts in the shared workspace's
 native project directory untouched for 24 hours, once on first use.
 **Transcripts hold the conversation, including tool output**, in the CLI's
@@ -275,7 +278,7 @@ Other deliberate projections leave authoritative bruh Items unchanged:
   The bridge forwards the CLI's own copy of each thinking block and its
   signature is used when the text matches. Otherwise the text is kept as
   reasoning with no replayable native block, a warning with the last stream
-  events goes to stderr, and an empty such block is dropped.
+  events goes to the frontend as a notice, and an empty such block is dropped.
 - Malformed/non-object argument strings reach core verbatim for tool failure.
   Such a response is not parked. On reconstruction, the required native object
   is `{}` plus an explicit assistant explanation preserving the original argument
@@ -310,8 +313,9 @@ the native CLI can fetch its server-managed model catalog automatically. Ambient
 traffic/privacy settings are preserved; setting that variable, `DISABLE_TELEMETRY`
 or `DO_NOT_TRACK` yourself can prevent native catalog refreshes. Bruh neither
 maintains a model allowlist nor reads or refreshes native credentials. The
-catalog initializes without inference. In the same prompt-free actor, each
-advertised selector is passed to `setModel()` and
+catalog initializes without inference. If that fails, `models()` returns
+`default` and `catalog_error()` reports why until the next successful load.
+In the same prompt-free actor, each advertised selector is passed to `setModel()` and
 `getContextUsage({ detail: 'summary' })`. Only a finite, positive, safe-integer
 `rawMaxTokens` becomes its context capacity; `maxTokens` can describe the native
 compaction window and is not used. Discovery has a five-second shared budget

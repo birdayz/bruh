@@ -388,7 +388,7 @@ impl Counts {
             ("cache_creation_input_tokens", &mut next.written),
             ("output_tokens", &mut next.output),
         ] {
-            if let Some(value) = raw.get(key) {
+            if let Some(value) = raw.get(key).filter(|v| !v.is_null()) {
                 *target = value
                     .as_u64()
                     .with_context(|| format!("invalid usage.{key}"))?;
@@ -396,12 +396,12 @@ impl Counts {
                 bail!("missing usage.{key}");
             }
         }
-        if let Some(details) = raw.get("output_tokens_details") {
+        if let Some(details) = raw.get("output_tokens_details").filter(|v| !v.is_null()) {
             ensure!(
                 details.is_object(),
                 "output_tokens_details must be an object"
             );
-            if let Some(value) = details.get("thinking_tokens") {
+            if let Some(value) = details.get("thinking_tokens").filter(|v| !v.is_null()) {
                 next.thinking = value.as_u64().context("invalid thinking_tokens")?;
             }
         }
@@ -561,7 +561,7 @@ impl Accumulator {
         )
     }
 
-    fn warn_unsigned(&self, ordinal: usize) {
+    fn warn_unsigned(&self, ordinal: usize, events: &EventTx) {
         let trail = self
             .trail
             .iter()
@@ -574,13 +574,17 @@ impl Accumulator {
             })
             .collect::<Vec<_>>()
             .join("; ");
-        eprintln!(
-            "{PROVIDER}: warning: thinking block {ordinal} of message {} (model {}) closed without a \
+        let message = format!(
+            "Thinking block {ordinal} of message {} (model {}) closed without a \
              signature; keeping its text as reasoning that is never replayed as thinking. Last stream \
              events: {trail}",
             self.message_id.as_deref().unwrap_or("unknown"),
             self.model,
         );
+        let _ = events.send(Event::Notice {
+            source: PROVIDER.into(),
+            message,
+        });
     }
 
     /// Include queueing, catalog lookup and bridge setup in time to first token.
@@ -851,7 +855,7 @@ impl Accumulator {
                         if signature.is_empty() {
                             // Nothing unsigned may ever be replayed as thinking, but one
                             // such block is not worth the whole response.
-                            self.warn_unsigned(ordinal);
+                            self.warn_unsigned(ordinal, events);
                             self.unsigned.push((ordinal, self.items.len()));
                             Item::Reasoning { text, opaque: None }
                         } else {
@@ -943,7 +947,7 @@ impl Accumulator {
                 }
                 let usage = event.get("usage").context("missing message_delta usage")?;
                 ensure!(
-                    usage.get("output_tokens").is_some(),
+                    !usage["output_tokens"].is_null(),
                     "missing final output token count"
                 );
                 self.counts.update(usage, false)?;

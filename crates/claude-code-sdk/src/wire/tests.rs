@@ -644,6 +644,34 @@ fn decodes_text_and_per_step_usage_without_double_counting_thinking() {
 }
 
 #[test]
+fn null_optional_delta_counts_keep_the_initial_usage() {
+    let [mut delta, stop] = terminal("end_turn");
+    delta["usage"] = json!({
+        "input_tokens": null, "cache_read_input_tokens": null,
+        "cache_creation_input_tokens": null, "output_tokens": 9,
+        "output_tokens_details": null,
+    });
+    let events = [
+        start(),
+        block_start(0, json!({"type":"text", "text":"hello"})),
+        block_stop(0),
+        delta,
+        stop,
+    ];
+    let response = accumulated(&events, &HashMap::new()).unwrap();
+    assert_eq!(
+        response.usage,
+        Usage {
+            input: 20,
+            cached_input: 10,
+            cache_write: 3,
+            output: 9,
+            reasoning: 0
+        }
+    );
+}
+
+#[test]
 fn decodes_signed_reasoning_using_actual_response_model() {
     let events: Vec<_> = [
         start(),
@@ -785,6 +813,7 @@ fn malformed_streams_and_unadvertised_tools_fail_closed() {
         json!({"type":"message_stop"}),
         start(),
         json!({"type":"invented"}),
+        json!({"type":"message_delta", "delta":{"stop_reason":"end_turn"}, "usage":{"output_tokens":null}}),
         json!({"type":"message_delta", "delta":{"stop_reason":"end_turn"}, "usage":{"output_tokens":-1}}),
         json!({"type":"message_delta", "delta":{"stop_reason":"end_turn"}, "usage":{}}),
     ] {
@@ -868,6 +897,24 @@ fn signed(text: &str, signature: &str) -> Item {
             json!({"type":"thinking", "thinking":text, "signature":signature}),
         )),
     }
+}
+
+#[test]
+fn unsigned_thinking_emits_a_notice_instead_of_printing() {
+    let (tx, mut rx) = event::channel();
+    let mut acc = Accumulator::new("alias", &HashMap::new());
+    for event in [
+        start(),
+        block_start(0, json!({"type":"thinking", "thinking":"private"})),
+        block_stop(0),
+    ] {
+        acc.push(&event, &tx).unwrap();
+    }
+    assert!(matches!(rx.try_recv().unwrap(), Event::ReasoningDelta(_)));
+    assert!(
+        matches!(rx.try_recv().unwrap(), Event::Notice { source, message }
+        if source == PROVIDER && message.contains("without a signature") && !message.contains("private"))
+    );
 }
 
 #[test]

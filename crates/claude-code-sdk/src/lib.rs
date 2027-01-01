@@ -234,11 +234,18 @@ impl Parked {
     }
 }
 
+/// Naming and other auxiliary requests share the conversation ID but use
+/// their own system prompt. Keep their actors and checkpoints separate.
+fn history_key(conversation: &str, system: &str) -> String {
+    format!("{conversation}:{:x}", Sha256::digest(system))
+}
+
 #[derive(Default)]
 struct State {
     parked: HashMap<String, Parked>,
     native: HashMap<String, Record>,
     busy: HashSet<String>,
+    catalog_error: Option<String>,
     windows: HashMap<String, u64>,
     serial: u64,
 }
@@ -354,7 +361,11 @@ impl ClaudeCodeSdk {
         })
     }
 
-    fn begin(&self, key: Option<&str>) -> Result<(Busy, Option<Parked>, String)> {
+    fn begin(
+        &self,
+        key: Option<&str>,
+        history: Option<&str>,
+    ) -> Result<(Busy, Option<Parked>, String)> {
         let mut state = self.shared.state.lock().unwrap();
         let serial = state
             .serial
@@ -368,7 +379,7 @@ impl ClaudeCodeSdk {
             state.busy.insert(key.into());
         }
         state.parked.retain(|_, parked| !parked.expired());
-        let parked = key.and_then(|key| state.parked.remove(key));
+        let parked = history.and_then(|key| state.parked.remove(key));
         state.serial = serial;
         let id = state.serial.to_string();
         let (expired, mut stale) = sweep_native(&mut state);
@@ -590,13 +601,15 @@ impl ClaudeCodeSdk {
             Ok::<_, anyhow::Error>(models)
         })
         .await;
-        let models = match (outcome, preliminary) {
-            (Ok(Ok(models)), _) | (_, Some(models)) => models,
-            (Ok(Err(error)), None) => return Err(error),
-            (Err(error), None) => {
-                return Err(error).context("claude-code-sdk: model catalog timed out");
-            }
+        let result = match (outcome, preliminary) {
+            (Ok(Ok(models)), _) | (_, Some(models)) => Ok(models),
+            (Ok(Err(error)), None) => Err(error),
+            (Err(error), None) => Err(error).context("claude-code-sdk: model catalog timed out"),
         };
+        // Update the synchronous diagnostic while still holding the catalog lock.
+        self.shared.state.lock().unwrap().catalog_error =
+            result.as_ref().err().map(ToString::to_string);
+        let models = result?;
         *cache = Some(Catalog {
             at: Instant::now(),
             models: models.clone(),
@@ -830,6 +843,10 @@ impl Provider for ClaudeCodeSdk {
             .unwrap_or_else(|_| vec![self.default_model().into()])
     }
 
+    fn catalog_error(&self) -> Option<String> {
+        self.shared.state.lock().unwrap().catalog_error.clone()
+    }
+
     async fn model_display_name(&self, model: &str) -> Option<String> {
         self.catalog()
             .await
@@ -896,7 +913,8 @@ impl Provider for ClaudeCodeSdk {
         self.sweep_disk();
         // Take the old actor before any await: cancellation of this new request
         // must also kill the parked query it would have continued.
-        let (_busy, mut parked, id) = self.begin(req.conversation_id)?;
+        let history = req.conversation_id.map(|id| history_key(id, req.system));
+        let (_busy, mut parked, id) = self.begin(req.conversation_id, history.as_deref())?;
         let _permit = match self.active.try_acquire() {
             Ok(permit) => permit,
             Err(_) => {
@@ -934,7 +952,7 @@ impl Provider for ClaudeCodeSdk {
                 stale = parked.take();
             }
         }
-        let checkpoint = match (&parked, req.conversation_id) {
+        let checkpoint = match (&parked, history.as_deref()) {
             (None, Some(key)) => {
                 self.load(key);
                 self.shared
@@ -1066,7 +1084,7 @@ impl Provider for ClaudeCodeSdk {
                             _ => None,
                         })
                         .collect();
-                    if let Some(key) = req.conversation_id {
+                    if let Some(key) = history.as_deref() {
                         native::extend(&mut prints, &response.items)?;
                         let next = replayable_calls
                             .then(|| {
@@ -1083,12 +1101,12 @@ impl Provider for ClaudeCodeSdk {
                     }
                     if ((tools && frame["reusable"] != false) || frame["reusable"] == true)
                         && replayable_calls
-                        && let Some(key) = req.conversation_id
+                        && let Some(key) = history
                     {
                         let mut history = req.items.to_vec();
                         history.extend(response.items.iter().cloned());
                         self.park(
-                            key.into(),
+                            key,
                             Parked {
                                 actor,
                                 session,

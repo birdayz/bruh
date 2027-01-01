@@ -1555,6 +1555,17 @@ test('unresumable checkpoints are recoverable before inference, never after it',
   assert.equal(later.frames.at(-1).recoverable, undefined);
 });
 
+test('an assistant error during resume never triggers a full replay', async t => {
+  const { config: dir } = await nativeConfig(t, transcript);
+  const h = await harness(t, { env: { HOME: '/native-home', CLAUDE_CONFIG_DIR: dir } });
+  await h.bridge.handle({ v: 1, id: 'start', op: 'start', config, messages: prompt,
+    native: { session: SESSION, at: uuid(4), message: 'msg_final' } });
+  h.queries[0].push({ type: 'assistant', error: 'rate_limit' });
+  await waitFor(() => h.frames.at(-1)?.type === 'error');
+  assert.deepEqual(h.frames.at(-1), { v: 1, id: 'start', type: 'error',
+    message: 'Claude Code reported an assistant error (error=rate_limit)' });
+});
+
 test('malformed native requests are protocol errors', async t => {
   const h = await harness(t);
   const bad = [
