@@ -7,23 +7,27 @@ Specs live in `docs/specs/`; this is the queue, not the design of record.
 
 ### First five minutes
 
-- [ ] Follow the README on a clean install with no configuration. In both the
+- [x] Follow the README on a clean install with no configuration. In both the
   terminal and the web UI, check that the first screen makes the next step
   clear. Connect a real provider and get a small coding task to pass its tests.
-- [ ] Try a bad key and a missing provider dependency. Verify that the user can
+- [x] Try a bad key and a missing provider dependency. Verify that the user can
   recover through setup without editing YAML. Restart and check that setup
   stays closed unless requested.
-- [ ] Improve contrast for the selected provider description. Check the setup
+- [x] Improve contrast for the selected provider description. Check the setup
   hints at 80×24 and 60×16, including the full Esc action after resizing.
+
+Verified with staged binaries and bundled skills in fresh homes. A local Qwen
+model fixed a failing Node test through each client. Test the downloadable
+installer separately against the release draft.
 
 ### Fullscreen terminal
 
-- [ ] Check scrollback, search and navigation while output streams and after a
+- [x] Check scrollback, search and navigation while output streams and after a
   resize. Check colours and narrow layouts in a real terminal.
-- [ ] Make the active model and reasoning setting easy to find at startup.
-- [ ] Check that tool calls, results and failures are easy to follow, especially
+- [x] Make the active model and reasoning setting easy to find at startup.
+- [x] Check that tool calls, results and failures are easy to follow, especially
   when one script runs several tools.
-- [ ] Exercise the secret approval prompt with a disposable Vaultwarden account.
+- [x] Exercise the secret approval prompt with a disposable Vaultwarden account.
   Test approval and denial and check that the value stays out of the transcript.
 
 ### Release readiness
