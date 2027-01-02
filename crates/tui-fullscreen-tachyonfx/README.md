@@ -166,7 +166,9 @@ hints: F1 has them; the empty session points at it.
 
 After signal handlers are in place, `early_frame` paints the shell before
 opening the conversation. The first transcript frame reuses that screen.
-Dropping it restores the terminal even if startup fails.
+Dropping it restores the terminal even if startup fails. An empty root
+conversation shows the model and reasoning effort (`default` if the level
+is unknown). Ctrl-P opens the picker. Queued settings say `(pending)`.
 
 ## Interaction
 

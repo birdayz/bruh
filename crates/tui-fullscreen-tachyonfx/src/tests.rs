@@ -1363,6 +1363,178 @@ fn an_empty_session_says_where_the_keys_are() {
 }
 
 #[test]
+fn empty_conversation_names_the_live_model_and_effort_even_after_setup() {
+    let mut app = app();
+    app.load(&[], 0);
+    let mut terminal = Terminal::new(TestBackend::new(60, 16)).unwrap();
+    app.opening = true;
+    let opening = draw(&mut app, &mut terminal);
+    assert!(opening.contains("opening the session…"));
+    assert!(!opening.contains("Reasoning"));
+    app.opening = false;
+    let shown = draw(&mut app, &mut terminal);
+    assert!(shown.contains("Model  mock-1"), "{shown}");
+    assert!(shown.contains("Reasoning  default"), "{shown}");
+    assert!(shown.contains("Ctrl-P model"), "{shown}");
+
+    let mut status = app.root_status();
+    status.model = "example-large-instruct-v1".into();
+    status.effort = "high".into();
+    app.status_update(&status, true);
+    app.message = Some("First session".into());
+    app.setup_greeting = app.message.clone();
+    let shown = draw(&mut app, &mut terminal);
+    assert!(shown.contains("First session"), "{shown}");
+    assert!(
+        shown.contains("Model  example-large-instruct-v1"),
+        "{shown}"
+    );
+    assert!(shown.contains("Reasoning  high"), "{shown}");
+
+    let mut narrow = Terminal::new(TestBackend::new(30, 16)).unwrap();
+    let shown = draw(&mut app, &mut narrow);
+    assert!(
+        shown.contains("Ctrl-P model") && shown.contains("F1 keys"),
+        "{shown}"
+    );
+
+    for height in [7, 9] {
+        let mut short = Terminal::new(TestBackend::new(40, height)).unwrap();
+        let shown = draw(&mut app, &mut short);
+        assert!(
+            shown.contains("Model  example-large-instruct-v1"),
+            "{shown}"
+        );
+        assert!(shown.contains("Reasoning  high"), "{shown}");
+        if height == 9 {
+            assert!(
+                shown.contains("Ctrl-P model") && shown.contains("F1 keys"),
+                "{shown}"
+            );
+        }
+    }
+    let mut small = Terminal::new(TestBackend::new(20, 12)).unwrap();
+    let shown = draw(&mut app, &mut small);
+    assert!(shown.contains("Model  example-larg…"), "{shown}");
+    assert!(shown.contains("Reasoning  high"), "{shown}");
+    assert!(shown.contains("F1 keys"), "{shown}");
+}
+
+#[test]
+fn narrow_status_keeps_the_phase_and_prioritizes_model_over_provider() {
+    let mut app = app();
+    app.load(&[user("hello")], 1);
+    app.status.provider = ProviderId::new("example-provider", "local");
+    app.status.model = "example-large-instruct-v1".into();
+    app.status.effort = "high".into();
+    app.status.window = Some(200_000);
+    app.status.phase = pb::Phase::PHASE_AWAITING_PROVIDER;
+    let mut terminal = Terminal::new(TestBackend::new(60, 16)).unwrap();
+    let shown = draw(&mut app, &mut terminal);
+    let bar = shown.lines().last().unwrap();
+    assert!(
+        bar.contains(" thinking  example-large-instruct-v1 · high"),
+        "{bar}"
+    );
+    assert!(bar.contains("0/200k 0%"), "{bar}");
+    for (width, model, totals) in [
+        (64, "example-large-instruct-v1", true),
+        (48, "…-large-instruct-v1", false),
+    ] {
+        let mut resized = Terminal::new(TestBackend::new(width, 16)).unwrap();
+        let shown = draw(&mut app, &mut resized);
+        let bar = shown.lines().last().unwrap();
+        assert!(bar.contains(&format!("{model} · high")), "{bar}");
+        assert_eq!(bar.contains("0↑ 0↓"), totals, "{bar}");
+        assert!(!bar.contains("example-provider"), "{bar}");
+    }
+    app.message = Some("n/N next/previous · Esc close".into());
+    let shown = draw(&mut app, &mut terminal);
+    let bar = shown.lines().last().unwrap();
+    assert!(
+        bar.contains(" thinking ") && bar.contains("n/N next/previous · Esc close"),
+        "{bar}"
+    );
+    let mut tiny = Terminal::new(TestBackend::new(40, 16)).unwrap();
+    let shown = draw(&mut app, &mut tiny);
+    let bar = shown.lines().last().unwrap();
+    assert!(
+        bar.contains(" thinking ") && bar.contains("n/N next"),
+        "{bar}"
+    );
+}
+
+#[test]
+fn a_queued_selection_reaches_the_welcome_and_shares_one_marker_on_a_narrow_bar() {
+    let mut app = app();
+    app.load(&[], 0);
+    app.status.phase = pb::Phase::PHASE_AWAITING_PROVIDER;
+    app.beside.inbox.desired = pb::DesiredSettings {
+        settings: pb::SettingsInfo {
+            provider: app.root_status().provider,
+            model: "mock-2".into(),
+            ..Default::default()
+        }
+        .into(),
+        effort_label: Some("high".into()),
+        model_pending: true,
+        effort_pending: true,
+        ..Default::default()
+    }
+    .into();
+    let mut terminal = Terminal::new(TestBackend::new(40, 16)).unwrap();
+    let shown = draw(&mut app, &mut terminal);
+    assert!(shown.contains("Model  mock-2 (pending)"), "{shown}");
+    assert!(shown.contains("Reasoning  high (pending)"), "{shown}");
+    let bar = shown.lines().last().unwrap();
+    assert!(bar.contains("mock-2 · high (pending)"), "{bar}");
+    let mut desired = app.beside.inbox.desired.as_option().unwrap().clone();
+    desired.effort_label = Some("default".into());
+    app.load(&[user("hello")], 1);
+    app.status.context = Some(100);
+    app.status.phase = pb::Phase::PHASE_AWAITING_PROVIDER;
+    app.beside.inbox.desired = desired.into();
+    let mut short = Terminal::new(TestBackend::new(40, 10)).unwrap();
+    let shown = draw(&mut app, &mut short);
+    let bar = shown.lines().last().unwrap();
+    assert!(bar.contains("mock-2 default (pending)"), "{bar}");
+
+    app.beside.plugins.push(pb::PluginStatusInfo {
+        label: "goal".into(),
+        state: pb::PluginStateKind::Working.into(),
+        ..Default::default()
+    });
+    let mut goal = Terminal::new(TestBackend::new(48, 10)).unwrap();
+    let shown = draw(&mut app, &mut goal);
+    let bar = shown.lines().last().unwrap();
+    assert!(
+        bar.contains("…ck-2 (pending)") && bar.contains("goal working"),
+        "{bar}"
+    );
+
+    app.beside.plugins.clear();
+    app.status.window = Some(200_000);
+    app.beside.inbox.desired = pb::DesiredSettings {
+        settings: pb::SettingsInfo {
+            provider: app.root_status().provider,
+            model: "mock-1".into(),
+            ..Default::default()
+        }
+        .into(),
+        effort_label: Some("high".into()),
+        effort_pending: true,
+        ..Default::default()
+    }
+    .into();
+    let shown = draw(&mut app, &mut short);
+    let bar = shown.lines().last().unwrap();
+    assert!(
+        bar.contains("high (pending)") && !bar.contains("mock-1 (pending)"),
+        "{bar}"
+    );
+}
+
+#[test]
 fn resizing_clears_a_selection_on_a_reflowed_table_row() {
     use crate::app::{Pos, Selection};
 

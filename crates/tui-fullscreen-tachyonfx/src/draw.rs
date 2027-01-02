@@ -346,6 +346,22 @@ impl App {
         }
     }
 
+    /// Use the same queued settings for the welcome and the status bar.
+    fn desired_settings(&self) -> (String, String, String, Option<u64>) {
+        let mut provider = self.status.provider.clone();
+        let mut model = self.status.model.clone();
+        let mut effort = self.status.effort.clone();
+        let mut window = self.status.window;
+        bruh_tui::kit::desired(
+            &self.beside.inbox,
+            &mut provider,
+            &mut model,
+            &mut effort,
+            &mut window,
+        );
+        (provider.label(), model, effort, window)
+    }
+
     /// A session with nothing in it yet: what it is, and where the keys are.
     fn draw_empty(&mut self, buf: &mut Buffer, area: Rect) {
         self.height = area.height as usize;
@@ -356,36 +372,60 @@ impl App {
         self.map.rows = vec![None; area.height as usize];
         let key = |k: &'static str| Span::styled(k, Style::default().fg(theme::ACCENT));
         let what = |w: &'static str| Span::styled(w, Style::default().fg(theme::DIM));
-        let lines = [
-            Line::from(Span::styled(
-                "bruh",
-                Style::default()
-                    .fg(theme::TEXT)
-                    .add_modifier(Modifier::BOLD),
-            )),
-            Line::default(),
-            Line::from(vec![
-                key(":"),
-                what(" commands     "),
-                key("Ctrl-S"),
-                what(" sessions     "),
-                key("F1"),
-                what(" keys"),
-            ]),
-        ];
-        let opening = [
-            Line::from(Span::styled(
-                "bruh",
-                Style::default()
-                    .fg(theme::TEXT)
-                    .add_modifier(Modifier::BOLD),
-            )),
-            Line::from(Span::styled(
-                "opening the session…",
-                Style::default().fg(theme::DIM),
-            )),
-        ];
-        let lines: &[Line] = if self.opening { &opening } else { &lines };
+        let mut lines = vec![Line::from(Span::styled(
+            "bruh",
+            Style::default()
+                .fg(theme::TEXT)
+                .add_modifier(Modifier::BOLD),
+        ))];
+        if self.opening {
+            lines.push(Line::from(what("opening the session…")));
+        } else {
+            if area.height >= 6 {
+                lines.push(Line::default());
+            }
+            if self.viewed().is_none() {
+                if area.height <= 2 {
+                    lines.clear(); // The selection comes before the heading.
+                }
+                let (_, model, effort, _) = self.desired_settings();
+                for (label, value) in [("Model  ", &model), ("Reasoning  ", &effort)] {
+                    let room = usize::from(area.width).saturating_sub(label.len());
+                    lines.push(Line::from(vec![
+                        what(label),
+                        Span::styled(
+                            if value.ends_with(" (pending)") && room > " (pending)".len() {
+                                clip_start(value, room)
+                            } else {
+                                bruh_tui::clip_columns(value, room)
+                            },
+                            Style::default().fg(theme::TEXT),
+                        ),
+                    ]));
+                }
+                if area.height >= 6 {
+                    lines.push(Line::default());
+                }
+            }
+            let mut hints = Line::from(vec![key("F1"), what(" keys")]);
+            // Reserve the picker before offering sessions on narrow screens.
+            let picker = [key("Ctrl-P"), what(" model   ")];
+            let sessions = [key("Ctrl-S"), what(" sessions   ")];
+            let commands = [key(":"), what(" commands   ")];
+            let width = |hint: &[Span]| hint.iter().map(Span::width).sum::<usize>();
+            let room = usize::from(area.width).saturating_sub(hints.width());
+            if width(&picker) <= room {
+                let room = room - width(&picker);
+                if width(&sessions) <= room {
+                    hints.spans.splice(0..0, sessions);
+                }
+                hints.spans.splice(0..0, picker);
+                if hints.width() + width(&commands) <= usize::from(area.width) {
+                    hints.spans.splice(0..0, commands);
+                }
+            }
+            lines.push(hints);
+        }
         let top = area.y + area.height.saturating_sub(lines.len() as u16) / 2;
         for (i, line) in lines.iter().take(area.height as usize).enumerate() {
             let w = (line.width() as u16).min(area.width);
@@ -695,6 +735,7 @@ impl App {
             right.push(Span::styled("  ·  ", Style::default().fg(theme::DIM)));
         }
         // On a narrow bar a goal's state goes before the totals.
+        let totals_start = right.len();
         if plugins_width == 0 || area.width >= 72 {
             right.push(Span::styled(
                 format!("{}↑ {}↓", abbrev(input), abbrev(self.status.cost.output)),
@@ -702,18 +743,9 @@ impl App {
             ));
             right.push(Span::styled("  ·  ", Style::default().fg(theme::DIM)));
         }
+        let totals = totals_start..right.len();
         let context = self.status.context.unwrap_or(self.status.cost.context);
-        let mut provider = self.status.provider.clone();
-        let mut model = self.status.model.clone();
-        let mut effort = self.status.effort.clone();
-        let mut window = self.status.window;
-        bruh_tui::kit::desired(
-            &self.beside.inbox,
-            &mut provider,
-            &mut model,
-            &mut effort,
-            &mut window,
-        );
+        let (provider, model, effort, window) = self.desired_settings();
         let (ctx_text, ctx_colour) = match window.filter(|w| *w > 0) {
             Some(window) => {
                 let pct = context * 100 / window;
@@ -744,27 +776,67 @@ impl App {
             right.clear();
         }
         let sep = || Span::styled(" ❯ ", Style::default().fg(theme::DIM));
-        let mut left = vec![
-            Span::styled(
-                pill,
-                Style::default()
-                    .fg(theme::INK)
-                    .bg(colour)
-                    .add_modifier(Modifier::BOLD),
-            ),
-            Span::raw(" "),
-            Span::styled(provider.label(), Style::default().fg(theme::MUTED)),
-            Span::styled("/", Style::default().fg(theme::DIM)),
-            Span::styled(model, Style::default().fg(theme::TEXT)),
-        ];
-        if effort != "default" {
-            left.push(Span::styled(
-                format!(" · {effort}"),
-                Style::default().fg(theme::MUTED),
-            ));
-        }
-        if self.opening {
-            left.truncate(1);
+        let mut left = vec![Span::styled(
+            pill,
+            Style::default()
+                .fg(theme::INK)
+                .bg(colour)
+                .add_modifier(Modifier::BOLD),
+        )];
+        if !self.opening {
+            let available = usize::from(area.width.saturating_sub(pill_width + 2));
+            let room =
+                |right: &[Span]| available.saturating_sub(right.iter().map(Span::width).sum());
+            let pending = self.beside.inbox.desired.as_option();
+            let model_pending = pending.is_some_and(|d| d.model_pending);
+            let effort_pending = pending.is_some_and(|d| d.effort_pending);
+            let mut name = model.as_str();
+            let mut level = if effort == "default" {
+                ""
+            } else {
+                effort.as_str()
+            };
+            let mut sep = if level.is_empty() { "" } else { " · " };
+            let width =
+                |name: &str, sep: &str| wrap::width(name) + wrap::width(sep) + wrap::width(level);
+            // The projected effort already has the marker. Share it on narrow bars.
+            if model_pending && effort_pending && width(name, sep) > room(&right) {
+                name = model.strip_suffix(" (pending)").unwrap_or(&model);
+            }
+            if width(name, sep) > room(&right) {
+                right.drain(totals);
+            }
+            let space = room(&right);
+            let pair_fits = width(name, sep) <= space;
+            if !pair_fits && (model_pending || effort_pending) {
+                // Prefer a complete pair. If only one value fits, show the
+                // requested field with its own marker, never the other field's.
+                if width(name, " ") <= space {
+                    sep = " ";
+                } else {
+                    name = if model_pending { &model } else { &effort };
+                    level = "";
+                    sep = "";
+                }
+            }
+            let mut suffix = format!("{sep}{level}");
+            let needed = wrap::width(name) + wrap::width(&suffix);
+            left.push(Span::raw(" "));
+            if pair_fits && space > needed + wrap::width(&provider) {
+                left.push(Span::styled(provider, Style::default().fg(theme::MUTED)));
+                left.push(Span::styled("/", Style::default().fg(theme::DIM)));
+            }
+            let name_room = space.saturating_sub(wrap::width(&suffix));
+            let shown = if name_room < 2
+                || (name.ends_with(" (pending)") && name_room <= " (pending)".len() + 1)
+            {
+                suffix.clear();
+                bruh_tui::clip_columns(name, space)
+            } else {
+                clip_start(name, name_room)
+            };
+            left.push(Span::styled(shown, Style::default().fg(theme::TEXT)));
+            left.push(Span::styled(suffix, Style::default().fg(theme::MUTED)));
         }
         // Agents and tasks get the room the state, the model and the counts
         // leave; a message takes it from them, and goes at the next key.
@@ -774,7 +846,10 @@ impl App {
             right.splice(0..0, self.beside_spans(area.width as usize, room));
         }
         let right_line = Line::from(right);
-        let right_width = right_line.width() as u16;
+        let right_width = right_line
+            .width()
+            .min(usize::from(area.width.saturating_sub(pill_width + 1)))
+            as u16;
         // What is left goes to the directory, cut from its start, and the title.
         let used = Line::from(left.clone()).width() as u16 + 3;
         let room = area.width.saturating_sub(used + right_width + 2) as usize;
