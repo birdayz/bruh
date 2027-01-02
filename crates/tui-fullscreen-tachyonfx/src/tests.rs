@@ -1391,6 +1391,21 @@ fn empty_conversation_names_the_live_model_and_effort_even_after_setup() {
     );
     assert!(shown.contains("Reasoning  high"), "{shown}");
 
+    for height in [7, 9] {
+        let mut short = Terminal::new(TestBackend::new(40, height)).unwrap();
+        let shown = draw(&mut app, &mut short);
+        assert!(
+            shown.contains("Model  example-large-instruct-v1"),
+            "{shown}"
+        );
+        assert!(shown.contains("Reasoning  high"), "{shown}");
+        if height == 9 {
+            assert!(
+                shown.contains("Ctrl-P model") && shown.contains("F1 keys"),
+                "{shown}"
+            );
+        }
+    }
     let mut small = Terminal::new(TestBackend::new(20, 12)).unwrap();
     let shown = draw(&mut app, &mut small);
     assert!(shown.contains("Model  example-larg…"), "{shown}");
@@ -1415,6 +1430,17 @@ fn narrow_status_keeps_the_phase_and_prioritizes_model_over_provider() {
         "{bar}"
     );
     assert!(bar.contains("0/200k 0%"), "{bar}");
+    for (width, model, totals) in [
+        (64, "example-large-instruct-v1", true),
+        (48, "…-large-instruct-v1", false),
+    ] {
+        let mut resized = Terminal::new(TestBackend::new(width, 16)).unwrap();
+        let shown = draw(&mut app, &mut resized);
+        let bar = shown.lines().last().unwrap();
+        assert!(bar.contains(&format!("{model} · high")), "{bar}");
+        assert_eq!(bar.contains("0↑ 0↓"), totals, "{bar}");
+        assert!(!bar.contains("example-provider"), "{bar}");
+    }
     app.message = Some("n/N next/previous · Esc close".into());
     let shown = draw(&mut app, &mut terminal);
     let bar = shown.lines().last().unwrap();
@@ -1422,6 +1448,39 @@ fn narrow_status_keeps_the_phase_and_prioritizes_model_over_provider() {
         bar.contains(" thinking ") && bar.contains("n/N next/previous · Esc close"),
         "{bar}"
     );
+    let mut tiny = Terminal::new(TestBackend::new(40, 16)).unwrap();
+    let shown = draw(&mut app, &mut tiny);
+    let bar = shown.lines().last().unwrap();
+    assert!(
+        bar.contains(" thinking ") && bar.contains("n/N next"),
+        "{bar}"
+    );
+}
+
+#[test]
+fn a_queued_selection_reaches_the_welcome_and_shares_one_marker_on_a_narrow_bar() {
+    let mut app = app();
+    app.load(&[], 0);
+    app.status.phase = pb::Phase::PHASE_AWAITING_PROVIDER;
+    app.beside.inbox.desired = pb::DesiredSettings {
+        settings: pb::SettingsInfo {
+            provider: app.root_status().provider,
+            model: "mock-2".into(),
+            ..Default::default()
+        }
+        .into(),
+        effort_label: Some("high".into()),
+        model_pending: true,
+        effort_pending: true,
+        ..Default::default()
+    }
+    .into();
+    let mut terminal = Terminal::new(TestBackend::new(40, 16)).unwrap();
+    let shown = draw(&mut app, &mut terminal);
+    assert!(shown.contains("Model  mock-2 (pending)"), "{shown}");
+    assert!(shown.contains("Reasoning  high (pending)"), "{shown}");
+    let bar = shown.lines().last().unwrap();
+    assert!(bar.contains("mock-2 · high (pending)"), "{bar}");
 }
 
 #[test]

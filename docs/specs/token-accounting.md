@@ -259,6 +259,8 @@ rather than inventing measurements for calls that never recorded them.
   `167k/272k 61%`, without `ctx` or parentheses. If the window is unknown or zero,
   show only the level, without a denominator or percentage. These compact labels
   apply only to the TUI status bar; transcript usage summaries keep their words.
+  On narrow full-screen bars the provider prefix and then the cumulative counters
+  give way to the model and effort. The context readout is separate.
 
 The frontend does no accounting arithmetic beyond asking `Cost` for its
 cumulative whole-prompt input (a terminal reading the protocol's `pb::Cost`

@@ -346,6 +346,22 @@ impl App {
         }
     }
 
+    /// Use the same queued settings for the welcome and the status bar.
+    fn desired_settings(&self) -> (String, String, String, Option<u64>) {
+        let mut provider = self.status.provider.clone();
+        let mut model = self.status.model.clone();
+        let mut effort = self.status.effort.clone();
+        let mut window = self.status.window;
+        bruh_tui::kit::desired(
+            &self.beside.inbox,
+            &mut provider,
+            &mut model,
+            &mut effort,
+            &mut window,
+        );
+        (provider.label(), model, effort, window)
+    }
+
     /// A session with nothing in it yet: what it is, and where the keys are.
     fn draw_empty(&mut self, buf: &mut Buffer, area: Rect) {
         self.height = area.height as usize;
@@ -369,15 +385,20 @@ impl App {
                 lines.push(Line::default());
             }
             if self.viewed().is_none() {
-                for (label, value) in [
-                    ("Model  ", &self.status.model),
-                    ("Reasoning  ", &self.status.effort),
-                ] {
+                if area.height <= 2 {
+                    lines.clear(); // The selection comes before the heading.
+                }
+                let (_, model, effort, _) = self.desired_settings();
+                for (label, value) in [("Model  ", &model), ("Reasoning  ", &effort)] {
                     let room = usize::from(area.width).saturating_sub(label.len());
                     lines.push(Line::from(vec![
                         what(label),
                         Span::styled(
-                            bruh_tui::clip_columns(value, room),
+                            if value.ends_with(" (pending)") && room > " (pending)".len() {
+                                clip_start(value, room)
+                            } else {
+                                bruh_tui::clip_columns(value, room)
+                            },
                             Style::default().fg(theme::TEXT),
                         ),
                     ]));
@@ -717,17 +738,7 @@ impl App {
         }
         let totals = totals_start..right.len();
         let context = self.status.context.unwrap_or(self.status.cost.context);
-        let mut provider = self.status.provider.clone();
-        let mut model = self.status.model.clone();
-        let mut effort = self.status.effort.clone();
-        let mut window = self.status.window;
-        bruh_tui::kit::desired(
-            &self.beside.inbox,
-            &mut provider,
-            &mut model,
-            &mut effort,
-            &mut window,
-        );
+        let (provider, model, effort, window) = self.desired_settings();
         let (ctx_text, ctx_colour) = match window.filter(|w| *w > 0) {
             Some(window) => {
                 let pct = context * 100 / window;
@@ -766,7 +777,6 @@ impl App {
                 .add_modifier(Modifier::BOLD),
         )];
         if !self.opening {
-            let provider = provider.label();
             let effort = if effort == "default" {
                 String::new()
             } else {
@@ -776,7 +786,21 @@ impl App {
             let room =
                 |right: &[Span]| available.saturating_sub(right.iter().map(Span::width).sum());
             let effort_width = wrap::width(&effort);
-            let needed = wrap::width(&model) + effort_width;
+            // A queued selection marks both fields. Share one marker rather
+            // than letting two markers crowd out the model identifier.
+            let mut model = model.as_str();
+            if wrap::width(model) + effort_width > room(&right)
+                && self
+                    .beside
+                    .inbox
+                    .desired
+                    .as_option()
+                    .is_some_and(|d| d.model_pending && d.effort_pending)
+                && let Some(name) = model.strip_suffix(" (pending)")
+            {
+                model = name;
+            }
+            let needed = wrap::width(model) + effort_width;
             // Give up the provider prefix, then token totals, before cutting
             // the model. Search feedback must never cut into the phase pill.
             if needed > room(&right) {
@@ -791,7 +815,7 @@ impl App {
                     left.push(Span::styled("/", Style::default().fg(theme::DIM)));
                 }
                 left.push(Span::styled(
-                    clip_start(&model, space - effort_width),
+                    clip_start(model, space - effort_width),
                     Style::default().fg(theme::TEXT),
                 ));
                 left.push(Span::styled(effort, Style::default().fg(theme::MUTED)));
