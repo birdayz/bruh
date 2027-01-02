@@ -7,6 +7,13 @@ terminal shows them separately from the agents view. Agents publish
 data in a closed block vocabulary, never markup. Each frontend decides how to
 draw it.
 
+The web agents tree labels the elapsed time of the whole turn separately from
+that of the current tool call. In one-line mode, show the tool time when known
+and keep the turn time in the row tooltip. In two-line mode, show both. Use the
+same start as the transcript, matching the activity by call ID or, when the ID
+is absent, by an unambiguous tool name and arguments among pending calls.
+Without a match show only the labeled turn time.
+
 ## Script operations
 
 Every agent with a script coordinator, the root included, has its own nested

@@ -1065,6 +1065,37 @@ it("shows a link to a missing conversation as failed in place and creates none",
   expect(rpc.created).toBe(0);
 });
 
+it("labels turn time separately from the active tool's time in both panel densities", async () => {
+  window.history.replaceState(null, "", "/c/saved");
+  await act(async () => root.render(<App />));
+  await settle();
+  const activity = { tool: "bash", args: '{"command":"cargo test"}' };
+  const call = (id: string, age: number) => create(EntrySchema, { kind: { case: "toolCall", value: {
+    id, name: activity.tool, args: activity.args, startedAtMs: BigInt(Date.now() - age),
+  } } });
+  const show = (id?: string, parallel = false) => snapshot([{
+    status: status("root", { state: AgentState.RUNNING, turnElapsedMs: 61_220_000n, activity: { ...activity, id } }),
+    transcript: [call("current", 423_000), ...(parallel ? [call("other", 8_000)] : [])],
+  }] as never);
+  vi.useFakeTimers({ toFake: ["Date", "performance"] });
+  try {
+    await show("current", true);
+    const row = () => container.querySelector<HTMLButtonElement>(".sp-agent-main")!;
+    expect(row().querySelector(".sp-right")?.textContent).toBe("tool 7m 03s");
+    expect(row().title).toContain("turn 17h 00m");
+    await act(async () => container.querySelector<HTMLButtonElement>('[title="2 lines per agent"]')!.click());
+    await show();
+    expect(row().querySelector(".sp-right")?.textContent).toBe("turn 17h 00m");
+    expect(row().querySelector(".sp-agent-second")?.textContent).toContain("tool 7m 03s");
+    await show(undefined, true);
+    expect(row().textContent).not.toContain("tool ");
+    await show("missing");
+    expect(row().textContent).not.toContain("tool ");
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
 it("lists agents, switches the transcript to one, and sends to it while it runs", async () => {
   window.history.replaceState(null, "", "/c/saved");
   await act(async () => root.render(<App />));
