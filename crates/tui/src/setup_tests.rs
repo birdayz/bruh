@@ -342,6 +342,22 @@ async fn focused_server_key_survives_a_long_error_in_a_60_by_16_terminal() {
 }
 
 #[tokio::test]
+async fn a_key_only_form_leaves_five_rows_for_a_refusal_at_60_by_16() {
+    let host = host(vec![problem(
+        "401\nInvalid key\nAccount disabled\nContact support\nRequest a replacement",
+    )]);
+    let mut setup = open(&host, Some("deepseek")).await;
+    setup.paste(KEY);
+    press(&mut setup, KeyCode::Enter);
+    assert_eq!(advance(&mut setup).await, Step::Stay);
+    let shown = card(&mut setup, 60, 16);
+    assert!(
+        shown.contains("•▏") && shown.contains("Request a replacement"),
+        "{shown}"
+    );
+}
+
+#[tokio::test]
 async fn a_key_is_masked_kept_after_a_refusal_and_can_be_saved_anyway() {
     let host = host(vec![problem("401: this key\nwas revoked"), saved("m")]);
     // --setup --provider starts on this one directly.

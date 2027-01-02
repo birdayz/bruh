@@ -750,9 +750,12 @@ impl Overlay for Setup {
         let wrapped = |line: &Line| line.width().div_ceil(width).max(1);
         let rows = status.iter().map(wrapped).sum::<usize>() as u16;
         let mut below = rows.saturating_add(u16::from(rows > 0)).min(area.height);
-        if matches!(self.view, View::Connect(_)) && self.editable() {
-            // A long error must not consume the fields it asks the user to correct.
-            below = below.min(area.height.saturating_sub(2));
+        if matches!(self.view, View::Connect(_))
+            && let Some(row) = self.row()
+        {
+            // Leave a row per field, without displacing the last line of a key-only error.
+            let fields = u16::from(row.takes_key) + u16::from(row.address.is_some());
+            below = below.min(area.height.saturating_sub(fields).max(1));
         }
         let top = Rect::new(area.x, area.y, area.width, area.height - below);
         match &self.view {
