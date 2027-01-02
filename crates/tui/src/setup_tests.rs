@@ -161,6 +161,11 @@ fn drawn(setup: &mut Setup, width: u16, height: u16) -> String {
     (0..height).map(line).collect::<Vec<_>>().join("\n")
 }
 
+// Live fullscreen cards leave two columns on each side and occupy 85% of the height.
+fn card(setup: &mut Setup, width: u16, height: u16) -> String {
+    panel::compact(|| drawn(setup, width - 4, height * 85 / 100))
+}
+
 fn press(setup: &mut Setup, code: KeyCode) -> Step {
     setup.key(KeyEvent::new(code, KeyModifiers::NONE))
 }
@@ -275,8 +280,7 @@ async fn server_hints_survive_a_refusal_and_resize_in_both_shells() {
         }
         for (width, height) in [(80, 24), (60, 16), (80, 24)] {
             let full = drawn(&mut setup, width, height);
-            // Live fullscreen cards leave two columns on each side and occupy 85% of the height.
-            let card = panel::compact(|| drawn(&mut setup, width - 4, height * 85 / 100));
+            let card = card(&mut setup, width, height);
             for shown in [full, card] {
                 let footer = shown.lines().find(|line| line.contains("Enter")).unwrap();
                 let enter = if failed {
@@ -305,7 +309,7 @@ async fn focused_server_key_survives_a_long_error_in_a_60_by_16_terminal() {
     press(&mut setup, KeyCode::Enter);
     assert_eq!(advance(&mut setup).await, Step::Stay);
     // The live fullscreen card has six body rows at 60×16.
-    let card = |setup: &mut Setup| panel::compact(|| drawn(setup, 56, 13));
+    let card = |setup: &mut Setup| card(setup, 60, 16);
     let shown = card(&mut setup);
     assert!(shown.contains("✗ 401 Unauthorized"), "{shown}");
     assert!(
@@ -315,6 +319,9 @@ async fn focused_server_key_survives_a_long_error_in_a_60_by_16_terminal() {
     assert!(!shown.contains(KEY), "{shown}");
     press(&mut setup, KeyCode::Tab);
     assert!(card(&mut setup).contains("Address  >"));
+    control(&mut setup, 'u');
+    setup.paste("https://gateway.example.com/company/proxy gateway/v1");
+    assert!(card(&mut setup).contains("gateway/v1▏"));
     press(&mut setup, KeyCode::Tab);
     setup.paste(&KEY.repeat(10));
     press(&mut setup, KeyCode::Enter);
@@ -325,7 +332,13 @@ async fn focused_server_key_survives_a_long_error_in_a_60_by_16_terminal() {
         shown.contains("API key  >") && shown.contains("…▏"),
         "{shown}"
     );
+    assert!(
+        shown.contains("Address    https://gateway.example.com"),
+        "{shown}"
+    );
     assert!(!shown.contains(KEY), "{shown}");
+    press(&mut setup, KeyCode::Left);
+    assert!(card(&mut setup).contains("…▏•"));
 }
 
 #[tokio::test]

@@ -599,14 +599,18 @@ impl Setup {
         if row.address.is_some() {
             let address = field("Address", &form.address, form.on_address, false);
             let saved = note(format!("Saved in {}", self.offer.config_path));
-            lines.extend(view::wrap_line(address.clone(), width));
-            lines.extend(view::wrap_line(saved, width));
-            lines.push(Line::raw(""));
-            // Keep the destination above the focused key, dropping its note before the key.
-            if !form.on_address && row.takes_key && lines.len() >= usize::from(area.height) {
-                lines.clear();
-                if area.height > 1 {
-                    lines.push(view::clip_line(address, width));
+            if form.on_address || !row.takes_key {
+                lines.extend([address, saved, Line::raw("")]);
+            } else {
+                // Only count wrapped rows when the focused key must fit below them.
+                lines.extend(view::wrap_line(address.clone(), width));
+                lines.extend(view::wrap_line(saved, width));
+                lines.push(Line::raw(""));
+                if lines.len() >= usize::from(area.height) {
+                    lines.clear();
+                    if area.height > 1 {
+                        lines.push(view::clip_line(address, width));
+                    }
                 }
             }
         }
