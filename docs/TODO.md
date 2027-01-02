@@ -3,6 +3,48 @@
 Scratchpad. Work we know we need to do, with enough context to start.
 Specs live in `docs/specs/`; this is the queue, not the design of record.
 
+## Next: onboarding and v0.1.0
+
+### First five minutes
+
+- [ ] Follow the README on a clean install with no configuration. In both the
+  terminal and the web UI, check that the first screen makes the next step
+  clear. Connect a real provider and get a small coding task to pass its tests.
+- [ ] Try a bad key and a missing provider dependency. Verify that the user can
+  recover through setup without editing YAML. Restart and check that setup
+  stays closed unless requested.
+- [ ] Improve contrast for the selected provider description. Check the setup
+  hints at 80×24 and 60×16, including the full Esc action after resizing.
+
+### Fullscreen terminal
+
+- [ ] Check scrollback, search and navigation while output streams and after a
+  resize. Check colours and narrow layouts in a real terminal.
+- [ ] Make the active model and reasoning setting easy to find at startup.
+- [ ] Check that tool calls, results and failures are easy to follow, especially
+  when one script runs several tools.
+- [ ] Exercise the secret approval prompt with a disposable Vaultwarden account.
+  Test approval and denial and check that the value stays out of the transcript.
+
+### Release readiness
+
+- [ ] Diagnose the failing `check (macos-15)` on `main` and get CI green.
+- [ ] Update the local integration build and lockfile, run the locked build,
+  Clippy and tests, then install from `main` and smoke-test the new binary.
+- [ ] Prepare the version and changelog in a release PR. Run the release
+  workflow in dry-run mode and inspect the packages before tagging.
+- [ ] Follow [Cutting a release](releasing.md#cutting-a-release): tag the
+  reviewed commit, verify the signed draft assets and test the installer
+  against the draft in a clean environment.
+- [ ] Publish only after explicit approval. Merge the release PR preserving
+  the tag, and remove the pre-release labels from the site and footer.
+- [ ] Verify the public README installer and AUR instructions on clean systems.
+
+### After launch
+
+- [ ] Publish a blog post on the independent benchmark results, whether or not
+  Hugging Face lists bruh. Distinguish independent results from official scores.
+
 ## Shared status for long-running frontend work
 
 - [ ] One status concept that the TUI and the web UI both render (a status bar
