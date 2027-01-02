@@ -2118,7 +2118,7 @@ async fn the_agent_resamples_a_recorded_websocket_output_limit_stop_with_a_notic
         }
     }
     assert_eq!(creates.len(), 2, "exactly one resample");
-    let notice = "cut off at the output limit";
+    let notice = crate::upstream::tests::CUTOFF_NOTICE;
     assert!(!creates[0]["input"].to_string().contains(notice));
     assert!(creates[1]["input"].to_string().contains(notice));
     assert_eq!(agent.cost().steps, 2);

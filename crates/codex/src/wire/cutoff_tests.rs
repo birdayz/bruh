@@ -143,9 +143,15 @@ fn a_cut_off_item_never_becomes_output() {
     last["type"] = json!("response.completed");
     last["response"]["status"] = json!("completed");
     last["response"]["incomplete_details"] = Value::Null;
+    // Recorded completions often carry no terminal output to re-check.
+    last["response"]["output"] = json!([]);
     let error = replay(&completed).err().expect("must fail");
     assert!(
         failure(&error).is_none_or(|failure| !failure.is_truncated() && !failure.is_silent()),
+        "{error:#}"
+    );
+    assert!(
+        error.to_string().contains("incomplete output item"),
         "{error:#}"
     );
 }

@@ -487,7 +487,6 @@ impl Accumulator {
                     .unwrap_or_else(|| "the provider gave no reason".into());
                 // A confirmed output-limit stop with measured usage: core
                 // resamples the step with a notice (`docs/specs/provider.md`).
-                let terminal = envelope::validate_terminal(v);
                 if let Some(measured) = output_limit_stop(v) {
                     return Err(bruh_core::provider::ResponseFailure::truncated(
                         format!("codex: response {id} was incomplete: max_output_tokens"),
@@ -496,7 +495,7 @@ impl Accumulator {
                     )
                     .into());
                 }
-                let validation = terminal
+                let validation = envelope::validate_terminal(v)
                     .err()
                     .map(|error| format!("; malformed terminal response: {error:#}"))
                     .unwrap_or_default();

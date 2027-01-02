@@ -256,6 +256,9 @@ struct Observed {
     /// When the first function-call argument delta arrived. The SDK drops
     /// these events, but they are output, as in the native client.
     first_output: Option<Instant>,
+    /// Completed items the service marked `incomplete`; a completed response
+    /// after one is a failure, as in the native client.
+    incomplete_items: usize,
     silence: silence::Certificate,
 }
 impl Observation {
@@ -291,6 +294,9 @@ impl Observation {
         state.silence.record(value);
         match value["type"].as_str() {
             Some("response.output_item.done") => {
+                if value.pointer("/item/status").and_then(Value::as_str) == Some("incomplete") {
+                    state.incomplete_items += 1;
+                }
                 if let Some(item) = value.get("item")
                     && let Some(key) = snapshot_key(item)
                 {
@@ -603,7 +609,18 @@ async fn consume(
                         })
                     })
                     .transpose()?;
-                observation.state.lock().unwrap().terminal_usage = usage;
+                let incomplete = {
+                    let mut state = observation.state.lock().unwrap();
+                    state.terminal_usage = usage;
+                    state.incomplete_items
+                };
+                let mapping_error = mapping_error.or_else(|| {
+                    (incomplete > 0).then(|| {
+                        anyhow::anyhow!(
+                            "codex: upstream response completed with {incomplete} incomplete output item(s)"
+                        )
+                    })
+                });
                 if let Some(error) = mapping_error {
                     return Err(observation.failure(error, observation.ttft(started, ttft)));
                 }

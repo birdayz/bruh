@@ -668,14 +668,8 @@ async fn recorded_text_tool_and_reasoning_use_the_public_upstream_provider() {
             deltas(&mut native_rx),
             "typed deltas must appear exactly once"
         );
-        if source == TOOL {
-            assert!(
-                response.ttft.is_none(),
-                "the SDK ignores ordinary function argument deltas"
-            );
-        } else {
-            assert!(response.ttft.is_some());
-        }
+        // The SDK drops function argument deltas; the raw frames still count.
+        assert!(response.ttft.is_some());
         assert_eq!(fixture.request().await.body["model"], MODEL);
     }
 }
@@ -1982,7 +1976,7 @@ async fn history_only_escaped_tool_names_reverse_map_across_both_backends() {
 
 /// What the agent should see after a recorded output-limit stop: the notice core
 /// adds to the next attempt of that step (`docs/specs/provider.md`).
-const CUTOFF_NOTICE: &str = "cut off at the output limit";
+pub(super) const CUTOFF_NOTICE: &str = "cut off at the output limit";
 
 fn carries_cutoff_notice(body: &Value) -> bool {
     body["input"].to_string().contains(CUTOFF_NOTICE)
@@ -2054,11 +2048,7 @@ fn cutoff_agent(codex: crate::Codex, dir: &Path) -> bruh_core::agent::Agent {
         ToolCtx { cwd: dir.into() },
     )
     .with_model(MODEL)
-    .with_retry_policy(bruh_core::retry::RetryPolicy {
-        max_retries: 5,
-        initial_backoff_ms: 1,
-        max_backoff_ms: 4,
-    })
+    .with_retry_policy(retry_policy(5))
     .unwrap()
 }
 
@@ -2152,5 +2142,33 @@ async fn repeated_output_limit_stops_end_the_turn_at_rest_after_the_step_bound()
         assert_eq!(agent.items().len(), 1, "{backend:?}: only the prompt");
         assert_nothing_of_a_cut_off_reply(&agent, &mut rx);
         agent.ensure_ready_for_input().unwrap();
+    }
+}
+
+#[tokio::test]
+async fn a_completed_response_after_a_cut_off_item_fails_on_both_http_clients() {
+    let mut events = events(CUTOFF);
+    let last = events.last_mut().unwrap();
+    last["type"] = json!("response.completed");
+    last["response"]["status"] = json!("completed");
+    last["response"]["incomplete_details"] = Value::Null;
+    last["response"]["output"] = json!([]);
+    for backend in [crate::ClientBackend::Native, crate::ClientBackend::Upstream] {
+        let dir = tempfile::TempDir::new().unwrap();
+        let mut fixture = Fixture::new(200, vec![sse(&events)], false).await;
+        let codex = client(&fixture, &dir.path().join("auth.json"), backend).await;
+        let (tx, _rx) = event::channel();
+        let error = send(&codex, &[], &[], &tx).await.err().expect("must fail");
+        fixture.request().await;
+        assert!(
+            format!("{error:#}").contains("incomplete"),
+            "{backend:?}: {error:#}"
+        );
+        assert!(
+            error
+                .downcast_ref::<ResponseFailure>()
+                .is_none_or(|failure| !failure.is_truncated() && !failure.is_silent()),
+            "{backend:?}: {error:#}"
+        );
     }
 }
