@@ -263,6 +263,61 @@ fn find_selects_wrapped_text_and_esc_keeps_the_draft_and_turn() {
 }
 
 #[test]
+fn a_failed_nested_call_does_not_decide_the_script_heading() {
+    for failed in [false, true] {
+        let mut app = app();
+        let call = pb::ToolCall {
+            id: "one".into(),
+            name: "script".into(),
+            ..Default::default()
+        };
+        let report = serde_json::json!({
+            "kind": "code_execution", "language": "typescript",
+            "source": "await read('missing')", "logs": [],
+            "error": failed.then_some("not found"),
+            "calls": [{"name": "read", "arguments": "missing", "result": "not found",
+                       "is_error": true, "images": 0}]
+        });
+        let result = pb::ToolResult {
+            id: "one".into(),
+            is_error: failed,
+            presentation_json: Some(report.to_string()),
+            elapsed_ms: Some(50),
+            ..Default::default()
+        };
+        app.load(
+            &[
+                pb::Entry {
+                    kind: Some(call.into()),
+                    ..Default::default()
+                },
+                pb::Entry {
+                    kind: Some(result.into()),
+                    ..Default::default()
+                },
+            ],
+            0,
+        );
+        app.resize(60);
+        for chevron in ["▸", "▾"] {
+            let layout = app.layout(0);
+            let row = &layout.rows[layout.heading.unwrap()];
+            let mark = if failed { "✘ " } else { "" };
+            assert_eq!(
+                crate::wrap::text(&row.line),
+                format!("{chevron} {mark}script · 1 call")
+            );
+            let mut out = Vec::new();
+            crate::term::write_row(&mut out, row.bar, &row.line).unwrap();
+            let text = String::from_utf8(out).unwrap();
+            assert!(!text.contains(chevron));
+            assert_eq!(text.contains('✘'), failed);
+            app.toggle(0);
+        }
+    }
+}
+
+#[test]
 fn find_only_searches_visible_tool_output() {
     use crossterm::event::KeyCode;
     let mut app = app();

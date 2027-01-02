@@ -237,8 +237,10 @@ for what it draws (`markdown`, `syntax`, `agents`) are drawn as written
 instead, so highlights chosen for a light terminal stay as chosen; fewer
 colours only approximate them. A configured colour equal to one of the
 built-in colours (the chrome's or the colour scheme's) turns with them. The `ansi`
-scheme's colours are the terminal's own and pass through unchanged. The
-inline terminal does not read `theme` or `colors`.
+scheme's colours are the terminal's own and pass through unchanged. With
+other schemes, tool cards use the full-screen theme for action labels and
+errors so they stay legible on both light and dark surfaces. The inline
+terminal does not read `theme` or `colors`.
 
 ## MCP
 

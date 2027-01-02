@@ -29,6 +29,7 @@ pub const DEFAULT_COLORSCHEME: &str = "tokyonight";
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SyntaxPalette {
     groups: BTreeMap<String, Style>,
+    ansi: bool,
 }
 
 impl Default for SyntaxPalette {
@@ -178,6 +179,11 @@ impl SyntaxPalette {
         self.groups.insert(group.into(), style);
     }
 
+    /// Whether this palette uses the terminal’s own named colours.
+    pub fn uses_ansi(&self) -> bool {
+        self.ansi
+    }
+
     /// Every 24-bit colour a group of this palette uses.
     pub fn colours(&self) -> Vec<[u8; 3]> {
         let mut colours = Vec::new();
@@ -247,7 +253,7 @@ impl SyntaxPalette {
         ] {
             groups.insert(group.to_string(), style);
         }
-        Self { groups }
+        Self { groups, ansi: true }
     }
 }
 
@@ -342,7 +348,10 @@ impl Scheme {
         ] {
             groups.insert(group.to_string(), style);
         }
-        SyntaxPalette { groups }
+        SyntaxPalette {
+            groups,
+            ansi: false,
+        }
     }
 }
 
