@@ -585,6 +585,20 @@ mod tests {
         assert!(human.contains("NATIVE_CAPTURE_SENTINEL"));
         assert!(human.contains("NATIVE_CAUSE_SENTINEL"));
         assert_eq!(human.matches("HTTP response dump").count(), 1);
+
+        let truncated = ResponseDump::from_parts(None, reqwest::StatusCode::OK, &HeaderMap::new())
+            .attach(
+                bruh_core::provider::ResponseFailure::truncated(
+                    "NATIVE_CAUSE_SENTINEL",
+                    usage,
+                    ttft,
+                )
+                .into(),
+            );
+        assert_eq!(
+            bruh_core::diagnostics::model_error(&truncated),
+            "codex: response cut off at the output limit (max_output_tokens)"
+        );
     }
 
     #[test]
