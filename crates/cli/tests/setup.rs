@@ -264,7 +264,13 @@ fn the_next_providers_retry_hint_survives_a_switch_during_or_after_a_reply() {
         shows(&mut pty, "Ctrl-P: model");
         pty.type_text("hi");
         pty.send(key::ENTER);
-        request.recv_timeout(WAIT).unwrap();
+        // Keep draining the terminal until the server gets the request. On
+        // macOS a redraw can fill the PTY and block submission of the prompt.
+        pty.until_mid_frame_within(WAIT, |_| match request.try_recv() {
+            Ok(()) => true,
+            Err(mpsc::TryRecvError::Empty) => false,
+            Err(mpsc::TryRecvError::Disconnected) => panic!("chat server stopped"),
+        });
         if !busy {
             release.send(()).unwrap();
             shows(&mut pty, "Hello from local deepseek-flash.");
