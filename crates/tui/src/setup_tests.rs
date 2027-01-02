@@ -294,6 +294,41 @@ async fn server_hints_survive_a_refusal_and_resize_in_both_shells() {
 }
 
 #[tokio::test]
+async fn focused_server_key_survives_a_long_error_in_a_60_by_16_terminal() {
+    let host = host(vec![
+        problem("401 Unauthorized\nCheck the API key.\nTry again."),
+        problem(&"Unauthorized\n".repeat(10)),
+    ]);
+    let mut setup = open(&host, Some("server")).await;
+    press(&mut setup, KeyCode::Tab);
+    setup.paste(KEY);
+    press(&mut setup, KeyCode::Enter);
+    assert_eq!(advance(&mut setup).await, Step::Stay);
+    // The live fullscreen card has six body rows at 60×16.
+    let card = |setup: &mut Setup| panel::compact(|| drawn(setup, 56, 13));
+    let shown = card(&mut setup);
+    assert!(shown.contains("✗ 401 Unauthorized"), "{shown}");
+    assert!(
+        shown.contains(&format!("API key  > {}▏", "•".repeat(KEY.len()))),
+        "{shown}"
+    );
+    assert!(!shown.contains(KEY), "{shown}");
+    press(&mut setup, KeyCode::Tab);
+    assert!(card(&mut setup).contains("Address  >"));
+    press(&mut setup, KeyCode::Tab);
+    setup.paste(&KEY.repeat(10));
+    press(&mut setup, KeyCode::Enter);
+    assert_eq!(advance(&mut setup).await, Step::Stay);
+    let shown = card(&mut setup);
+    assert!(shown.contains("✗ Unauthorized"), "{shown}");
+    assert!(
+        shown.contains("API key  >") && shown.contains("…▏"),
+        "{shown}"
+    );
+    assert!(!shown.contains(KEY), "{shown}");
+}
+
+#[tokio::test]
 async fn a_key_is_masked_kept_after_a_refusal_and_can_be_saved_anyway() {
     let host = host(vec![problem("401: this key\nwas revoked"), saved("m")]);
     // --setup --provider starts on this one directly.
