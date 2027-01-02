@@ -566,11 +566,12 @@ impl Setup {
         (lines, at)
     }
 
-    fn connect(&self, form: &Form) -> Vec<Line<'static>> {
+    fn connect(&self, form: &Form, area: Rect) -> Vec<Line<'static>> {
         let Some(row) = self.row() else {
             return Vec::new();
         };
         let mut lines = Vec::new();
+        let width = usize::from(area.width).max(1);
         let field = |name: &str, input: &Input, here: bool, masked: bool| {
             let mark = if here { "> " } else { "  " };
             let style = if here { panel::title() } else { panel::muted() };
@@ -582,17 +583,36 @@ impl Setup {
                     view::display_input(s)
                 }
             };
+            let label = Span::styled(format!("{name:<9}{mark}"), style);
+            let (mut left, right) = (show(left), show(right));
+            if here && masked {
+                // Leave room for the caret and an indication of any following text.
+                let room = width.saturating_sub(label.width() + 1 + usize::from(!right.is_empty()));
+                left = view::clip_columns(&left, room);
+                let line = Line::from(vec![label, Span::raw(format!("{left}▏{right}"))]);
+                return view::clip_line(line, width);
+            }
             let cursor = if here { "▏" } else { "" };
-            Line::from(vec![
-                Span::styled(format!("{name:<9}{mark}"), style),
-                Span::raw(format!("{}{cursor}{}", show(left), show(right))),
-            ])
+            Line::from(vec![label, Span::raw(format!("{left}{cursor}{right}"))])
         };
         let note = |text: String| Line::styled(format!("{:11}{text}", ""), panel::muted());
         if row.address.is_some() {
-            lines.push(field("Address", &form.address, form.on_address, false));
-            lines.push(note(format!("Saved in {}", self.offer.config_path)));
-            lines.push(Line::raw(""));
+            let address = field("Address", &form.address, form.on_address, false);
+            let saved = note(format!("Saved in {}", self.offer.config_path));
+            if form.on_address || !row.takes_key {
+                lines.extend([address, saved, Line::raw("")]);
+            } else {
+                // Only count wrapped rows when the focused key must fit below them.
+                lines.extend(view::wrap_line(address.clone(), width));
+                lines.extend(view::wrap_line(saved, width));
+                lines.push(Line::raw(""));
+                if lines.len() >= usize::from(area.height) {
+                    lines.clear();
+                    if area.height > 1 {
+                        lines.push(view::clip_line(address, width));
+                    }
+                }
+            }
         }
         if row.takes_key {
             lines.push(field("API key", &form.key, !form.on_address, true));
@@ -729,7 +749,14 @@ impl Overlay for Setup {
         let width = area.width.max(1) as usize;
         let wrapped = |line: &Line| line.width().div_ceil(width).max(1);
         let rows = status.iter().map(wrapped).sum::<usize>() as u16;
-        let below = (rows + u16::from(rows > 0)).min(area.height);
+        let mut below = rows.saturating_add(u16::from(rows > 0)).min(area.height);
+        if matches!(self.view, View::Connect(_))
+            && let Some(row) = self.row()
+        {
+            // Leave a row per field, without displacing the last line of a key-only error.
+            let fields = u16::from(row.takes_key) + u16::from(row.address.is_some());
+            below = below.min(area.height.saturating_sub(fields).max(1));
+        }
         let top = Rect::new(area.x, area.y, area.width, area.height - below);
         match &self.view {
             View::List => {
@@ -799,7 +826,7 @@ impl Overlay for Setup {
                 scrolled(frame, top, lines, end);
             }
             View::Connect(form) => {
-                let lines = self.connect(form);
+                let lines = self.connect(form, top);
                 frame.render_widget(Paragraph::new(lines).wrap(Wrap { trim: false }), top);
             }
             View::Models(models) => {
