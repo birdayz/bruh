@@ -32,17 +32,21 @@ installer separately against the release draft.
 
 ### Release readiness
 
-- [ ] Diagnose the failing `check (macos-15)` on `main` and get CI green.
+- [x] Diagnose the failing `check (macos-15)` on `main` and get CI green.
 - [ ] Update the local integration build and lockfile, run the locked build,
   Clippy and tests, then install from `main` and smoke-test the new binary.
-- [ ] Prepare the version and changelog in a release PR. Run the release
+- [x] Prepare the version and changelog in a release PR. Run the release
   workflow in dry-run mode and inspect the packages before tagging.
-- [ ] Follow [Cutting a release](releasing.md#cutting-a-release): tag the
+  Verified all three archives, a clean Linux install and the Arch binary
+  package in [the dry run](https://github.com/birdayz/bruh/actions/runs/53328137982).
+- [x] Follow [Cutting a release](releasing.md#cutting-a-release): tag the
   reviewed commit, verify the signed draft assets and test the installer
-  against the draft in a clean environment.
-- [ ] Publish only after explicit approval. Merge the release PR preserving
+  against the draft in a clean environment. Verified the [signed build](https://github.com/birdayz/bruh/actions/runs/53342986801)
+  with signature enforcement on Linux x86_64 and provenance for all three archives.
+- [x] Publish only after explicit approval. Merge the release PR preserving
   the tag, and remove the pre-release labels from the site and footer.
-- [ ] Verify the public README installer and AUR instructions on clean systems.
+- [x] Verify the public README installer and AUR instructions on clean systems.
+  Both the shell installer and `yay -S bruh-bin` reported `0.1.0 (a3497da5dad3)`.
 
 ### After launch
 
@@ -386,6 +390,15 @@ terminal on an embedded host through the same service, and renders its messages
 - [ ] **Merges** in the activity: commands do not report merges yet.
 - [ ] **Direct calls**: classify a direct `bash` call the same way, so the web shows
       `Explored` for an exploring command.
+
+## Intermittent macOS test failures
+
+Both failed on `b4801cf5` and passed on `11ccaedf`. Keep the assertions.
+
+- [ ] In `render.rs`, check whether the empty-session test reads the status
+  before asynchronous model metadata replaces `0` with `0/200k`.
+- [ ] In `durable_frontends.rs`, trace the journal around the mid-call kill
+  and recovery. The turn resumed but the expected lost-call message was absent.
 
 ## Test flakes under extreme load
 
