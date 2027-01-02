@@ -58,6 +58,17 @@ function arrival(status: AgentStatus): number {
   return at;
 }
 
+function toolTime({ status, blocks }: AgentView): string | null {
+  const call = status.activity;
+  if (!call) return null;
+  // Status refreshes can omit the live event's ID. Never guess between
+  // identical parallel calls, or borrow a different call's clock for a known ID.
+  const pending = blocks.filter(b => b.kind === "tool" && b.output === undefined &&
+    (call.id !== undefined ? b.toolId === call.id : b.name === call.tool && b.args === call.args));
+  const start = pending.length === 1 ? pending[0].startedAt : undefined;
+  return start === undefined ? null : `tool ${clock(performance.now() - start)}`;
+}
+
 export function SidePanel({
   agents,
   viewing,
@@ -329,7 +340,9 @@ function AgentTree({
             const held = s.heldTask
               ? `waiting on task ${s.heldTask} for ${s.heldRequests.length === 1 ? "request" : "requests"} ${s.heldRequests.map((id) => `#${id}`).join(", ")}`
               : "";
-            const elapsed = run && s.turnElapsedMs !== undefined ? clock(Number(s.turnElapsedMs) + now - arrival(s)) : null;
+            const turn = run && s.turnElapsedMs !== undefined ? `turn ${clock(Number(s.turnElapsedMs) + now - arrival(s))}` : null;
+            const tool = run ? toolTime(agent) : null;
+            const elapsed = density === "1" ? tool ?? turn : turn;
             const line = activity
               ? { text: activity, cls: streaming(s) ? "live streaming" : run ? "live" : "" }
               : s.state === AgentState.PAUSED
@@ -348,6 +361,7 @@ function AgentTree({
               `${agent.name}: ${s.model}${s.effort ? `, ${s.effort} effort` : ""}`,
               ctx !== null ? `context ${compact.format(Number(s.contextTokens))} of ${compact.format(Number(s.contextWindow))} (${Math.round(ctx * 100)}%)` : "",
               spend.long,
+              turn,
               s.turnCalls ? `${s.turnCalls} calls this turn` : "",
               s.answering.length ? `${s.answering.join(", ")} waiting for its answer` : "",
               held,
@@ -423,6 +437,7 @@ function AgentTree({
                       <span key={line.text.split(" (")[0]} className={`sp-activity ${line.cls}`}>
                         {line.text}
                       </span>
+                      {tool && <span className="sp-right">{tool}</span>}
                       {ctxBar}
                       {totalTokens(s) > 0 && <Tween value={totalTokens(s)} format={tok} />}
                     </span>
