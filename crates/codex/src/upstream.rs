@@ -250,6 +250,15 @@ struct Observed {
     source: Option<SourceOwner>,
     raw_done: BTreeMap<String, VecDeque<Value>>,
     terminal_usage: Option<Usage>,
+    /// Usage of a confirmed output-limit stop seen on the raw terminal frame
+    /// (`wire::output_limit_stop`). The SDK reports only the reason.
+    cut_off: Option<Usage>,
+    /// When the first function-call argument delta arrived. The SDK drops
+    /// these events, but they are output, as in the native client.
+    first_output: Option<Instant>,
+    /// Completed items the service marked `incomplete`; a completed response
+    /// after one is a failure, as in the native client.
+    incomplete_items: usize,
     silence: silence::Certificate,
 }
 impl Observation {
@@ -285,6 +294,9 @@ impl Observation {
         state.silence.record(value);
         match value["type"].as_str() {
             Some("response.output_item.done") => {
+                if value.pointer("/item/status").and_then(Value::as_str) == Some("incomplete") {
+                    state.incomplete_items += 1;
+                }
                 if let Some(item) = value.get("item")
                     && let Some(key) = snapshot_key(item)
                 {
@@ -300,13 +312,49 @@ impl Observation {
                 state.terminal_usage = value
                     .pointer("/response/usage")
                     .and_then(|usage| measured_usage(usage).ok());
+                state.cut_off = wire::output_limit_stop(value);
+            }
+            Some("response.function_call_arguments.delta")
+                if value["delta"]
+                    .as_str()
+                    .is_some_and(|delta| !delta.is_empty()) =>
+            {
+                state.first_output.get_or_insert_with(Instant::now);
             }
             _ => {}
         }
     }
 
+    /// The earlier of the SDK's first delta and the first argument delta.
+    fn ttft(&self, started: Instant, ttft: Option<Duration>) -> Option<Duration> {
+        let arguments = self
+            .state
+            .lock()
+            .unwrap()
+            .first_output
+            .map(|at| at.saturating_duration_since(started));
+        match (ttft, arguments) {
+            (Some(left), Some(right)) => Some(left.min(right)),
+            (left, right) => left.or(right),
+        }
+    }
+
     fn failure(&self, error: anyhow::Error, ttft: Option<Duration>) -> anyhow::Error {
-        match self.state.lock().unwrap().terminal_usage {
+        let state = self.state.lock().unwrap();
+        // Both must agree: the SDK's typed reason and the raw terminal that
+        // carries the measurement. Core resamples the step with a notice.
+        let cut_off = error.chain().any(|cause| {
+            matches!(cause.downcast_ref::<ApiError>(),
+                Some(ApiError::ResponseIncomplete(reason)) if reason == "max_output_tokens")
+        });
+        if cut_off && let Some(usage) = state.cut_off {
+            return error.context(ResponseFailure::truncated(
+                "codex: upstream response was cut off at the output limit (max_output_tokens)",
+                usage,
+                ttft,
+            ));
+        }
+        match state.terminal_usage {
             Some(usage) => error.context(ResponseFailure::new(
                 "codex: upstream terminal response could not be used",
                 usage,
@@ -561,9 +609,20 @@ async fn consume(
                         })
                     })
                     .transpose()?;
-                observation.state.lock().unwrap().terminal_usage = usage;
+                let incomplete = {
+                    let mut state = observation.state.lock().unwrap();
+                    state.terminal_usage = usage;
+                    state.incomplete_items
+                };
+                let mapping_error = mapping_error.or_else(|| {
+                    (incomplete > 0).then(|| {
+                        anyhow::anyhow!(
+                            "codex: upstream response completed with {incomplete} incomplete output item(s)"
+                        )
+                    })
+                });
                 if let Some(error) = mapping_error {
-                    return Err(observation.failure(error, ttft));
+                    return Err(observation.failure(error, observation.ttft(started, ttft)));
                 }
                 if !snapshots.iter().any(|(_, item)| {
                     matches!(item,
@@ -575,7 +634,7 @@ async fn consume(
                             anyhow::anyhow!(
                                 "codex: upstream response completed without usable output",
                             ),
-                            ttft,
+                            observation.ttft(started, ttft),
                             end_turn,
                         ),
                     );
@@ -589,10 +648,12 @@ async fn consume(
                 return Ok(Response {
                     items,
                     usage: usage.unwrap_or_default(),
-                    ttft,
+                    ttft: observation.ttft(started, ttft),
                 });
             }
-            Err(error) => return Err(observation.failure(classify(error), ttft)),
+            Err(error) => {
+                return Err(observation.failure(classify(error), observation.ttft(started, ttft)));
+            }
             _ => {}
         }
     }
@@ -600,7 +661,7 @@ async fn consume(
         classify(ApiError::Stream(
             "stream closed before response.completed".into(),
         )),
-        ttft,
+        observation.ttft(started, ttft),
     ))
 }
 

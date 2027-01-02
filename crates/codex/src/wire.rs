@@ -265,6 +265,10 @@ pub struct Accumulator {
     reasoning_delta_events: usize,
     reasoning_delta_chars: usize,
     snapshots: snapshots::Snapshots,
+    /// Completed items the service marked `incomplete`: what it had produced
+    /// when it stopped early. Never decoded or committed; only an incomplete
+    /// terminal may follow them.
+    incomplete_items: usize,
 }
 
 impl Accumulator {
@@ -404,6 +408,13 @@ impl Accumulator {
                     .and_then(Value::as_str)
                     .unwrap_or("<missing>");
                 count_diagnostic_kind(&mut self.output_item_counts, wire_type);
+                // At an output-limit stop the service closes the item it was
+                // writing as `incomplete`, then ends the response incomplete. A
+                // cut-off tool call's arguments are not even valid JSON.
+                if v.pointer("/item/status").and_then(Value::as_str) == Some("incomplete") {
+                    self.incomplete_items += 1;
+                    return Ok(());
+                }
                 let item = v
                     .get("item")
                     .context("codex: malformed output_item.done: missing item")?;
@@ -413,6 +424,16 @@ impl Accumulator {
                 self.decode_snapshots(false)?;
             }
             "response.completed" => {
+                if self.incomplete_items > 0 {
+                    return Err(self.failure(
+                        v,
+                        format!(
+                            "codex: response {} completed with {} incomplete output item(s)",
+                            response_id(v).unwrap_or("unknown"),
+                            self.incomplete_items
+                        ),
+                    ));
+                }
                 let reconciled = (|| -> Result<()> {
                     let measured = envelope::validate_terminal(v)?;
                     self.observe_model(v)?;
@@ -464,6 +485,16 @@ impl Accumulator {
                             .map(Value::to_string)
                     })
                     .unwrap_or_else(|| "the provider gave no reason".into());
+                // A confirmed output-limit stop with measured usage: core
+                // resamples the step with a notice (`docs/specs/provider.md`).
+                if let Some(measured) = output_limit_stop(v) {
+                    return Err(bruh_core::provider::ResponseFailure::truncated(
+                        format!("codex: response {id} was incomplete: max_output_tokens"),
+                        measured,
+                        self.ttft,
+                    )
+                    .into());
+                }
                 let validation = envelope::validate_terminal(v)
                     .err()
                     .map(|error| format!("; malformed terminal response: {error:#}"))
@@ -479,20 +510,36 @@ impl Accumulator {
                     .or_else(|| v.pointer("/error/message"))
                     .and_then(Value::as_str)
                     .unwrap_or("provider reported a failure");
-                let message = if let Some(id) = response_id(v) {
-                    format!("codex: response {id} failed: {msg}")
-                } else {
-                    format!("codex: {msg}")
+                let code = v
+                    .pointer("/response/error/code")
+                    .or_else(|| v.pointer("/error/code"))
+                    .and_then(Value::as_str);
+                // A failure is reported as the service sent it: its code and
+                // message. The id and status a successful terminal must carry
+                // are not required here; the service omits or empties them.
+                let subject = match response_id(v).filter(|id| !id.is_empty()) {
+                    Some(id) => format!("response {id}"),
+                    None => "response".into(),
                 };
-                let validation = if kind == "response.failed" {
-                    envelope::validate_terminal(v)
-                        .err()
-                        .map(|error| format!("; malformed terminal response: {error:#}"))
-                        .unwrap_or_default()
-                } else {
-                    String::new()
+                let message = match code {
+                    Some(code) => format!("codex: {subject} failed ({code}): {msg}"),
+                    None => format!("codex: {subject} failed (no error code): {msg}"),
                 };
-                return Err(self.failure(v, format!("{message}{validation}")));
+                // Unmeasured and not a final code: the official client retries
+                // it, and so does core (`ApiError::Retryable`, README).
+                let measured = envelope::validate_usage(v.pointer("/response/usage"))
+                    .ok()
+                    .flatten()
+                    .is_some();
+                if !measured && !final_failure(code) {
+                    return Err(bruh_core::provider::Interrupted::new(
+                        "codex: stream interrupted",
+                        anyhow::anyhow!(message),
+                        true,
+                    )
+                    .into());
+                }
+                return Err(self.failure(v, message));
             }
             _ => {}
         }
@@ -595,6 +642,44 @@ fn response_id(v: &Value) -> Option<&str> {
     v.pointer("/response/id").and_then(Value::as_str)
 }
 
+/// Failure codes the official client does not retry: the request, account or
+/// content is at fault (`codex-api` `parse_failed_response` at the pinned
+/// revision). Every other failure, including one without a code, is transient.
+fn final_failure(code: Option<&str>) -> bool {
+    matches!(
+        code,
+        Some(
+            "context_length_exceeded"
+                | "insufficient_quota"
+                | "credit_balance_exhausted"
+                | "organization_spend_limit_exceeded"
+                | "project_spend_limit_exceeded"
+                | "usage_not_included"
+                | "cyber_policy"
+                | "bio_policy"
+                | "misalignment_policy_violation"
+                | "invalid_prompt"
+                | "flex_unavailable"
+        )
+    )
+}
+
+/// The measured usage of a well-formed `response.incomplete` terminal whose
+/// reason is `max_output_tokens`: a confirmed output-limit stop. Anything else
+/// (another or no reason, no or malformed usage, a malformed terminal) is not.
+/// Both clients classify with this, the upstream one from the raw frame.
+pub(crate) fn output_limit_stop(event: &Value) -> Option<Usage> {
+    if event.get("type").and_then(Value::as_str) != Some("response.incomplete")
+        || event
+            .pointer("/response/incomplete_details/reason")
+            .and_then(Value::as_str)
+            != Some("max_output_tokens")
+    {
+        return None;
+    }
+    envelope::validate_terminal(event).ok().flatten()
+}
+
 pub(crate) fn from_wire(
     item: &Value,
     model: &str,
@@ -695,6 +780,8 @@ pub(crate) fn from_wire(
 
 #[cfg(test)]
 mod agent_reply_tests;
+#[cfg(test)]
+mod cutoff_tests;
 #[cfg(test)]
 mod response_tests;
 
@@ -1012,8 +1099,8 @@ mod tests {
             )
             .unwrap_err();
 
-        assert!(err.to_string().contains("resp_failed"), "{err}");
-        assert!(err.to_string().contains("rate limit reached"), "{err}");
+        assert!(format!("{err:#}").contains("resp_failed"), "{err:#}");
+        assert!(format!("{err:#}").contains("rate limit reached"), "{err:#}");
     }
 
     #[test]

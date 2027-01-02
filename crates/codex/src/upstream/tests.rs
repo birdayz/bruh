@@ -15,6 +15,7 @@ const REASONING: &str = include_str!("../../tests/fixtures/reasoning.sse");
 // Privacy-scrubbed 2026-10-28 failure: keep event order, empty text, terminal
 // status and measured usage; omit request echoes, identities and attribution.
 const EMPTY_FOLLOWUP: &str = include_str!("../../tests/fixtures/empty_followup.sse");
+const CUTOFF: &str = include_str!("../../tests/fixtures/cutoff_tool.sse");
 const WAIT: Duration = Duration::from_secs(2);
 
 struct CapturedRequest {
@@ -667,14 +668,8 @@ async fn recorded_text_tool_and_reasoning_use_the_public_upstream_provider() {
             deltas(&mut native_rx),
             "typed deltas must appear exactly once"
         );
-        if source == TOOL {
-            assert!(
-                response.ttft.is_none(),
-                "the SDK ignores ordinary function argument deltas"
-            );
-        } else {
-            assert!(response.ttft.is_some());
-        }
+        // The SDK drops function argument deltas; the raw frames still count.
+        assert!(response.ttft.is_some());
         assert_eq!(fixture.request().await.body["model"], MODEL);
     }
 }
@@ -1645,7 +1640,8 @@ async fn malformed_incomplete_and_refused_codex_responses_still_fail_the_agent()
     let mut incomplete = completed(usage());
     incomplete["type"] = json!("response.incomplete");
     incomplete["response"]["status"] = json!("incomplete");
-    incomplete["response"]["incomplete_details"] = json!({"reason":"max_output_tokens"});
+    // An output-limit stop is resampled instead (the cutoff tests below).
+    incomplete["response"]["incomplete_details"] = json!({"reason":"content_filter"});
     for source in [
         sse(&[
             json!({"type":"response.output_item.done","item":{"type":"message","role":"assistant",
@@ -1975,5 +1971,263 @@ async fn history_only_escaped_tool_names_reverse_map_across_both_backends() {
         );
         let captured = fixture.request().await;
         assert_eq!(captured.body["input"][0]["name"], wire_name);
+    }
+}
+
+/// What the agent should see after a recorded output-limit stop: the notice core
+/// adds to the next attempt of that step (`docs/specs/provider.md`).
+pub(super) const CUTOFF_NOTICE: &str = "cut off at the output limit";
+
+fn carries_cutoff_notice(body: &Value) -> bool {
+    body["input"].to_string().contains(CUTOFF_NOTICE)
+}
+
+#[tokio::test]
+async fn a_recorded_output_limit_stop_is_a_measured_truncation_on_both_http_clients() {
+    for backend in [crate::ClientBackend::Native, crate::ClientBackend::Upstream] {
+        let dir = tempfile::TempDir::new().unwrap();
+        let mut fixture = Fixture::new(200, vec![CUTOFF.into()], false).await;
+        let codex = client(&fixture, &dir.path().join("auth.json"), backend).await;
+        let (tx, mut rx) = event::channel();
+        let error = send(&codex, &[], &[], &tx).await.err().expect("must fail");
+        fixture.request().await;
+        let failure = error
+            .downcast_ref::<ResponseFailure>()
+            .unwrap_or_else(|| panic!("{backend:?}: unmeasured: {error:#}"));
+        assert!(failure.is_truncated(), "{backend:?}: {error:#}");
+        assert_eq!(failure.usage().input, 164, "{backend:?}");
+        assert_eq!(failure.usage().output, 300, "{backend:?}");
+        assert!(
+            failure.ttft().is_some(),
+            "{backend:?}: argument deltas are the first output"
+        );
+        assert!(
+            model_error(&error).contains("max_output_tokens"),
+            "{backend:?}: {}",
+            model_error(&error)
+        );
+        while let Ok(event) = rx.try_recv() {
+            assert!(
+                !matches!(event, Event::ToolStart { .. } | Event::Item(_)),
+                "{backend:?}: a cut-off call is never announced"
+            );
+        }
+    }
+}
+
+#[tokio::test]
+async fn an_unmeasured_or_other_incomplete_stop_is_not_a_truncation_on_both_http_clients() {
+    let mut unmeasured = events(CUTOFF);
+    unmeasured.last_mut().unwrap()["response"]["usage"] = Value::Null;
+    let mut filtered = events(CUTOFF);
+    filtered.last_mut().unwrap()["response"]["incomplete_details"]["reason"] =
+        json!("content_filter");
+    for backend in [crate::ClientBackend::Native, crate::ClientBackend::Upstream] {
+        for (source, measured) in [(sse(&unmeasured), false), (sse(&filtered), true)] {
+            let dir = tempfile::TempDir::new().unwrap();
+            let mut fixture = Fixture::new(200, vec![source], false).await;
+            let codex = client(&fixture, &dir.path().join("auth.json"), backend).await;
+            let (tx, _rx) = event::channel();
+            let error = send(&codex, &[], &[], &tx).await.err().expect("must fail");
+            fixture.request().await;
+            let failure = error.downcast_ref::<ResponseFailure>();
+            assert_eq!(failure.is_some(), measured, "{backend:?}: {error:#}");
+            assert!(
+                failure.is_none_or(|failure| !failure.is_truncated()),
+                "{backend:?}: {error:#}"
+            );
+        }
+    }
+}
+
+fn cutoff_agent(codex: crate::Codex, dir: &Path) -> bruh_core::agent::Agent {
+    use bruh_core::tool::{Registry, ToolCtx};
+    bruh_core::agent::Agent::new(
+        Arc::new(codex),
+        Registry::new(),
+        ToolCtx { cwd: dir.into() },
+    )
+    .with_model(MODEL)
+    .with_retry_policy(retry_policy(5))
+    .unwrap()
+}
+
+fn assert_nothing_of_a_cut_off_reply(agent: &bruh_core::agent::Agent, rx: &mut EventRx) {
+    assert!(
+        !agent
+            .items()
+            .iter()
+            .any(|item| matches!(item, Item::ToolCall { .. } | Item::ToolResult { .. })),
+        "a cut-off call is never committed or run"
+    );
+    while let Ok(event) = rx.try_recv() {
+        assert!(!matches!(event, Event::ToolStart { .. }), "never announced");
+    }
+}
+
+#[tokio::test]
+async fn the_agent_resamples_a_recorded_output_limit_stop_with_a_notice_on_both_http_clients() {
+    for backend in [crate::ClientBackend::Native, crate::ClientBackend::Upstream] {
+        let dir = tempfile::TempDir::new().unwrap();
+        let mut fixture = Fixture::new(200, vec![CUTOFF.into(), TEXT.into()], false).await;
+        let codex = client(&fixture, &dir.path().join("auth.json"), backend).await;
+        let mut agent = cutoff_agent(codex, dir.path());
+        let (tx, mut rx) = event::channel();
+        tokio::time::timeout(WAIT, agent.run("write the numbers", &tx))
+            .await
+            .unwrap()
+            .unwrap_or_else(|error| panic!("{backend:?}: {error:#}"));
+        let first = fixture.request().await;
+        let second = fixture.request().await;
+        assert!(!carries_cutoff_notice(&first.body), "{backend:?}");
+        assert!(
+            carries_cutoff_notice(&second.body),
+            "{backend:?}: {}",
+            second.body["input"]
+        );
+        assert!(
+            fixture.requests.try_recv().is_err(),
+            "{backend:?}: exactly one resample"
+        );
+        assert_eq!(agent.cost().steps, 2, "{backend:?}");
+        assert_eq!(
+            agent.cost().output,
+            300 + 6,
+            "{backend:?}: the cut-off is paid for"
+        );
+        assert_eq!(
+            agent.items().len(),
+            2,
+            "{backend:?}: prompt and answer only"
+        );
+        assert!(
+            !format!("{:?}", agent.items()[1]).contains(CUTOFF_NOTICE),
+            "{backend:?}: the notice never enters history"
+        );
+        assert_nothing_of_a_cut_off_reply(&agent, &mut rx);
+        agent.ensure_ready_for_input().unwrap();
+    }
+}
+
+#[tokio::test]
+async fn repeated_output_limit_stops_end_the_turn_at_rest_after_the_step_bound() {
+    for backend in [crate::ClientBackend::Native, crate::ClientBackend::Upstream] {
+        let dir = tempfile::TempDir::new().unwrap();
+        let mut fixture = Fixture::new(200, vec![CUTOFF.into(); 4], false).await;
+        let codex = client(&fixture, &dir.path().join("auth.json"), backend).await;
+        let mut agent = cutoff_agent(codex, dir.path());
+        let (tx, mut rx) = event::channel();
+        let error = tokio::time::timeout(WAIT, agent.run("write the numbers", &tx))
+            .await
+            .unwrap()
+            .unwrap_err();
+        for attempt in 0..3 {
+            let request = fixture.request().await;
+            assert_eq!(
+                carries_cutoff_notice(&request.body),
+                attempt > 0,
+                "{backend:?} {attempt}"
+            );
+        }
+        assert!(
+            fixture.requests.try_recv().is_err(),
+            "{backend:?}: at most two resamples"
+        );
+        assert!(
+            format!("{error:#}").contains("hit the output limit 3 times"),
+            "{backend:?}: {error:#}"
+        );
+        assert_eq!(agent.cost().steps, 3, "{backend:?}");
+        assert_eq!(agent.cost().output, 900, "{backend:?}");
+        assert_eq!(agent.items().len(), 1, "{backend:?}: only the prompt");
+        assert_nothing_of_a_cut_off_reply(&agent, &mut rx);
+        agent.ensure_ready_for_input().unwrap();
+    }
+}
+
+#[tokio::test]
+async fn a_completed_response_after_a_cut_off_item_fails_on_both_http_clients() {
+    let mut events = events(CUTOFF);
+    let last = events.last_mut().unwrap();
+    last["type"] = json!("response.completed");
+    last["response"]["status"] = json!("completed");
+    last["response"]["incomplete_details"] = Value::Null;
+    last["response"]["output"] = json!([]);
+    for backend in [crate::ClientBackend::Native, crate::ClientBackend::Upstream] {
+        let dir = tempfile::TempDir::new().unwrap();
+        let mut fixture = Fixture::new(200, vec![sse(&events)], false).await;
+        let codex = client(&fixture, &dir.path().join("auth.json"), backend).await;
+        let (tx, _rx) = event::channel();
+        let error = send(&codex, &[], &[], &tx).await.err().expect("must fail");
+        fixture.request().await;
+        assert!(
+            format!("{error:#}").contains("incomplete"),
+            "{backend:?}: {error:#}"
+        );
+        assert!(
+            error
+                .downcast_ref::<ResponseFailure>()
+                .is_none_or(|failure| !failure.is_truncated() && !failure.is_silent()),
+            "{backend:?}: {error:#}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_completed_response_after_cut_off_reasoning_fails_on_both_http_clients() {
+    // The SDK's reasoning type has no `status`, so only the raw-frame count
+    // catches this on the upstream client.
+    let events = [
+        json!({"type": "response.output_item.done", "output_index": 0, "item": {"type": "reasoning",
+            "id": "rs_cut", "status": "incomplete", "summary": [], "encrypted_content": "opaque"}}),
+        message(),
+        completed(usage()),
+    ];
+    for backend in [crate::ClientBackend::Native, crate::ClientBackend::Upstream] {
+        let dir = tempfile::TempDir::new().unwrap();
+        let mut fixture = Fixture::new(200, vec![sse(&events)], false).await;
+        let codex = client(&fixture, &dir.path().join("auth.json"), backend).await;
+        let (tx, _rx) = event::channel();
+        let error = send(&codex, &[], &[], &tx).await.err().expect("must fail");
+        fixture.request().await;
+        assert!(
+            format!("{error:#}").contains("incomplete output item"),
+            "{backend:?}: {error:#}"
+        );
+        assert!(
+            error
+                .downcast_ref::<ResponseFailure>()
+                .is_none_or(|failure| !failure.is_truncated() && !failure.is_silent()),
+            "{backend:?}: {error:#}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn core_retries_an_unmeasured_upstream_stream_failure_on_both_http_clients() {
+    let failed = sse(&[
+        json!({"type": "response.failed", "response": {"id": "", "status": "failed",
+        "error": {"message": "the upstream ended the stream before it finished"}, "usage": null}}),
+    ]);
+    for backend in [crate::ClientBackend::Native, crate::ClientBackend::Upstream] {
+        let dir = tempfile::TempDir::new().unwrap();
+        let mut fixture = Fixture::new(200, vec![failed.clone(), TEXT.into()], false).await;
+        let codex = client(&fixture, &dir.path().join("auth.json"), backend).await;
+        let (tx, mut rx) = event::channel();
+        let response = tokio::time::timeout(
+            WAIT,
+            retry_policy(3).stream(&codex, request(&[], &[]), &tx, &tx),
+        )
+        .await
+        .unwrap()
+        .unwrap_or_else(|error| panic!("{backend:?}: {error:#}"));
+        assert!(!response.items.is_empty(), "{backend:?}");
+        fixture.request().await;
+        fixture.request().await;
+        let mut retries = 0;
+        while let Ok(event) = rx.try_recv() {
+            retries += usize::from(matches!(event, Event::Retry { .. }));
+        }
+        assert_eq!(retries, 1, "{backend:?}");
     }
 }

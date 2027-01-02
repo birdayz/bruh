@@ -1,0 +1,888 @@
+event: response.created
+data: {"type":"response.created","sequence_number":0,"safety_buffering":false,"response":{"input_transformations":[],"id":"resp_fixture_cutoff","object":"response","created_at":1787261278,"completed_at":null,"status":"in_progress","background":false,"frequency_penalty":0.0,"presence_penalty":0.0,"moderation":null,"model":"gpt-6.2-sol","access_programs":{"cyber":"standard"},"previous_response_id":null,"instructions":"You are a test harness. Use the tool.","output":[],"error":null,"incomplete_details":null,"tools":[{"type":"function","name":"write","description":"Write a file.","parameters":{"type":"object","properties":{"path":{"type":"string"},"content":{"type":"string"}},"required":["path","content"]},"output_schema":null,"strict":false}],"tool_choice":"auto","parallel_tool_calls":false,"prompt_cache_key":"00000000-0000-4000-8000-000000000009","prompt_cache_retention":"24h","text":{"format":{"type":"text"},"verbosity":"medium"},"top_p":1.0,"top_logprobs":0,"temperature":1.0,"reasoning":{"effort":"low","summary":"detailed","context":"all_turns","mode":"standard"},"user":null,"usage":null,"tool_usage":{"image_gen":{"input_tokens":0,"output_tokens":0,"total_tokens":0,"input_tokens_details":{"text_tokens":0,"image_tokens":0},"output_tokens_details":{"image_tokens":0,"text_tokens":0}},"web_search":{"num_requests":0}},"safety_identifier":"user-fixture","store":false,"metadata":{},"max_output_tokens":300,"max_tool_calls":null,"service_tier":"auto","truncation":"disabled","image":{"context_compression":"disabled"}}}
+
+event: response.in_progress
+data: {"type":"response.in_progress","sequence_number":1,"safety_buffering":false,"response":{"input_transformations":[],"id":"resp_fixture_cutoff","object":"response","created_at":1787261278,"completed_at":null,"status":"in_progress","background":false,"frequency_penalty":0.0,"presence_penalty":0.0,"moderation":null,"model":"gpt-6.2-sol","access_programs":{"cyber":"standard"},"previous_response_id":null,"instructions":"You are a test harness. Use the tool.","output":[],"error":null,"incomplete_details":null,"tools":[{"type":"function","name":"write","description":"Write a file.","parameters":{"type":"object","properties":{"path":{"type":"string"},"content":{"type":"string"}},"required":["path","content"]},"output_schema":null,"strict":false}],"tool_choice":"auto","parallel_tool_calls":false,"prompt_cache_key":"00000000-0000-4000-8000-000000000009","prompt_cache_retention":"24h","text":{"format":{"type":"text"},"verbosity":"medium"},"top_p":1.0,"top_logprobs":0,"temperature":1.0,"reasoning":{"effort":"low","summary":"detailed","context":"all_turns","mode":"standard"},"user":null,"usage":null,"tool_usage":{"image_gen":{"input_tokens":0,"output_tokens":0,"total_tokens":0,"input_tokens_details":{"text_tokens":0,"image_tokens":0},"output_tokens_details":{"image_tokens":0,"text_tokens":0}},"web_search":{"num_requests":0}},"safety_identifier":"user-fixture","store":false,"metadata":{},"max_output_tokens":300,"max_tool_calls":null,"service_tier":"auto","truncation":"disabled","image":{"context_compression":"disabled"}}}
+
+event: response.output_item.added
+data: {"type":"response.output_item.added","sequence_number":2,"output_index":0,"item":{"type":"function_call","id":"fc_fixture_cutoff","call_id":"call_fixture_cutoff","name":"write","arguments":"","status":"in_progress"}}
+
+event: response.function_call_arguments.delta
+data: {"type":"response.function_call_arguments.delta","sequence_number":3,"item_id":"fc_fixture_cutoff","output_index":0,"delta":"{\"","obfuscation":"ZOuUIEUxb0reNK"}
+
+event: response.function_call_arguments.delta
+data: {"type":"response.function_call_arguments.delta","sequence_number":4,"item_id":"fc_fixture_cutoff","output_index":0,"delta":"path","obfuscation":"Dn8w0YKFw9Iv"}
+
+event: response.function_call_arguments.delta
+data: {"type":"response.function_call_arguments.delta","sequence_number":5,"item_id":"fc_fixture_cutoff","output_index":0,"delta":"\":\"","obfuscation":"epkerbGra5D9J"}
+
+event: response.function_call_arguments.delta
+data: {"type":"response.function_call_arguments.delta","sequence_number":6,"item_id":"fc_fixture_cutoff","output_index":0,"delta":"notes","obfuscation":"6CXHEiaiOyb"}
+
+event: response.function_call_arguments.delta
+data: {"type":"response.function_call_arguments.delta","sequence_number":7,"item_id":"fc_fixture_cutoff","output_index":0,"delta":".txt","obfuscation":"FhWDQeKJ37Vl"}
+
+event: response.function_call_arguments.delta
+data: {"type":"response.function_call_arguments.delta","sequence_number":8,"item_id":"fc_fixture_cutoff","output_index":0,"delta":"\",\"","obfuscation":"hRbtVp0AgDR8n"}
+
+event: response.function_call_arguments.delta
+data: {"type":"response.function_call_arguments.delta","sequence_number":9,"item_id":"fc_fixture_cutoff","output_index":0,"delta":"content","obfuscation":"aWjq8QYuk"}
+
+event: response.function_call_arguments.delta
+data: {"type":"response.function_call_arguments.delta","sequence_number":10,"item_id":"fc_fixture_cutoff","output_index":0,"delta":"\":\"","obfuscation":"YvUT3HP3Kd8bq"}
+
+event: response.function_call_arguments.delta
+data: {"type":"response.function_call_arguments.delta","sequence_number":11,"item_id":"fc_fixture_cutoff","output_index":0,"delta":"1","obfuscation":"t5tn7b5ynWu1UQx"}
+
+event: response.function_call_arguments.delta
+data: {"type":"response.function_call_arguments.delta","sequence_number":12,"item_id":"fc_fixture_cutoff","output_index":0,"delta":"\\n","obfuscation":"KB5T4kMUdej2QK"}
+
+event: response.function_call_arguments.delta
+data: {"type":"response.function_call_arguments.delta","sequence_number":13,"item_id":"fc_fixture_cutoff","output_index":0,"delta":"2","obfuscation":"Kk3axkFtTsIFXnf"}
+
+event: response.function_call_arguments.delta
+data: {"type":"response.function_call_arguments.delta","sequence_number":14,"item_id":"fc_fixture_cutoff","output_index":0,"delta":"\\n","obfuscation":"oANs9WOee5DART"}
+
+event: response.function_call_arguments.delta
+data: {"type":"response.function_call_arguments.delta","sequence_number":15,"item_id":"fc_fixture_cutoff","output_index":0,"delta":"3","obfuscation":"1Fd3HPZugACC9b1"}
+
+event: response.function_call_arguments.delta
+data: {"type":"response.function_call_arguments.delta","sequence_number":16,"item_id":"fc_fixture_cutoff","output_index":0,"delta":"\\n","obfuscation":"6uT4vJmRtSdJOI"}
+
+event: response.function_call_arguments.delta
+data: {"type":"response.function_call_arguments.delta","sequence_number":17,"item_id":"fc_fixture_cutoff","output_index":0,"delta":"4","obfuscation":"CF3JoXE8GrqQ09C"}
+
+event: response.function_call_arguments.delta
+data: {"type":"response.function_call_arguments.delta","sequence_number":18,"item_id":"fc_fixture_cutoff","output_index":0,"delta":"\\n","obfuscation":"uQ9jPFvjyU6Q8D"}
+
+event: response.function_call_arguments.delta
+data: {"type":"response.function_call_arguments.delta","sequence_number":19,"item_id":"fc_fixture_cutoff","output_index":0,"delta":"5","obfuscation":"R7rR9amAaaukKL8"}
+
+event: response.function_call_arguments.delta
+data: {"type":"response.function_call_arguments.delta","sequence_number":20,"item_id":"fc_fixture_cutoff","output_index":0,"delta":"\\n","obfuscation":"qcvpXInyTyIZSj"}
+
+event: response.function_call_arguments.delta
+data: {"type":"response.function_call_arguments.delta","sequence_number":21,"item_id":"fc_fixture_cutoff","output_index":0,"delta":"6","obfuscation":"BZ083L4C36N6boK"}
+
+event: response.function_call_arguments.delta
+data: {"type":"response.function_call_arguments.delta","sequence_number":22,"item_id":"fc_fixture_cutoff","output_index":0,"delta":"\\n","obfuscation":"NuOwMh3gOYLeFK"}
+
+event: response.function_call_arguments.delta
+data: {"type":"response.function_call_arguments.delta","sequence_number":23,"item_id":"fc_fixture_cutoff","output_index":0,"delta":"7","obfuscation":"UJ6X8I4a8KqTOyQ"}
+
+event: response.function_call_arguments.delta
+data: {"type":"response.function_call_arguments.delta","sequence_number":24,"item_id":"fc_fixture_cutoff","output_index":0,"delta":"\\n","obfuscation":"cpVAWBuRubP15Q"}
+
+event: response.function_call_arguments.delta
+data: {"type":"response.function_call_arguments.delta","sequence_number":25,"item_id":"fc_fixture_cutoff","output_index":0,"delta":"8","obfuscation":"XCLrXzgvWbzx9tM"}
+
+event: response.function_call_arguments.delta
+data: {"type":"response.function_call_arguments.delta","sequence_number":26,"item_id":"fc_fixture_cutoff","output_index":0,"delta":"\\n","obfuscation":"QyHZiWF7mdXfQz"}
+
+event: response.function_call_arguments.delta
+data: {"type":"response.function_call_arguments.delta","sequence_number":27,"item_id":"fc_fixture_cutoff","output_index":0,"delta":"9","obfuscation":"ip9w2IKdaBDn8Vb"}
+
+event: response.function_call_arguments.delta
+data: {"type":"response.function_call_arguments.delta","sequence_number":28,"item_id":"fc_fixture_cutoff","output_index":0,"delta":"\\n","obfuscation":"BGVkKJ1N1TpWK0"}
+
+event: response.function_call_arguments.delta
+data: {"type":"response.function_call_arguments.delta","sequence_number":29,"item_id":"fc_fixture_cutoff","output_index":0,"delta":"10","obfuscation":"wUILRYRT7LYOYv"}
+
+event: response.function_call_arguments.delta
+data: {"type":"response.function_call_arguments.delta","sequence_number":30,"item_id":"fc_fixture_cutoff","output_index":0,"delta":"\\n","obfuscation":"UqqAMSXFrPPV0J"}
+
+event: response.function_call_arguments.delta
+data: {"type":"response.function_call_arguments.delta","sequence_number":31,"item_id":"fc_fixture_cutoff","output_index":0,"delta":"11","obfuscation":"1rZ1uZalyrCIrD"}
+
+event: response.function_call_arguments.delta
+data: {"type":"response.function_call_arguments.delta","sequence_number":32,"item_id":"fc_fixture_cutoff","output_index":0,"delta":"\\n","obfuscation":"06lKzClB8Bteoa"}
+
+event: response.function_call_arguments.delta
+data: {"type":"response.function_call_arguments.delta","sequence_number":33,"item_id":"fc_fixture_cutoff","output_index":0,"delta":"12","obfuscation":"oRmdQnUuZEHLSd"}
+
+event: response.function_call_arguments.delta
+data: {"type":"response.function_call_arguments.delta","sequence_number":34,"item_id":"fc_fixture_cutoff","output_index":0,"delta":"\\n","obfuscation":"0vjirkC8tY6qMF"}
+
+event: response.function_call_arguments.delta
+data: {"type":"response.function_call_arguments.delta","sequence_number":35,"item_id":"fc_fixture_cutoff","output_index":0,"delta":"13","obfuscation":"6zgTReG48JxI9c"}
+
+event: response.function_call_arguments.delta
+data: {"type":"response.function_call_arguments.delta","sequence_number":36,"item_id":"fc_fixture_cutoff","output_index":0,"delta":"\\n","obfuscation":"9SNWGpYbH8Vs2h"}
+
+event: response.function_call_arguments.delta
+data: {"type":"response.function_call_arguments.delta","sequence_number":37,"item_id":"fc_fixture_cutoff","output_index":0,"delta":"14","obfuscation":"Nj8uSfknNambeP"}
+
+event: response.function_call_arguments.delta
+data: {"type":"response.function_call_arguments.delta","sequence_number":38,"item_id":"fc_fixture_cutoff","output_index":0,"delta":"\\n","obfuscation":"ppT9FX8c8H3UWw"}
+
+event: response.function_call_arguments.delta
+data: {"type":"response.function_call_arguments.delta","sequence_number":39,"item_id":"fc_fixture_cutoff","output_index":0,"delta":"15","obfuscation":"KbCBbWy0zxRf1H"}
+
+event: response.function_call_arguments.delta
+data: {"type":"response.function_call_arguments.delta","sequence_number":40,"item_id":"fc_fixture_cutoff","output_index":0,"delta":"\\n","obfuscation":"uY2emtjDaRlKz3"}
+
+event: response.function_call_arguments.delta
+data: {"type":"response.function_call_arguments.delta","sequence_number":41,"item_id":"fc_fixture_cutoff","output_index":0,"delta":"16","obfuscation":"9gs4mqTKmqTYrG"}
+
+event: response.function_call_arguments.delta
+data: {"type":"response.function_call_arguments.delta","sequence_number":42,"item_id":"fc_fixture_cutoff","output_index":0,"delta":"\\n","obfuscation":"9kYBAmnBKdxrLl"}
+
+event: response.function_call_arguments.delta
+data: {"type":"response.function_call_arguments.delta","sequence_number":43,"item_id":"fc_fixture_cutoff","output_index":0,"delta":"17","obfuscation":"gCReWHb3H6R09V"}
+
+event: response.function_call_arguments.delta
+data: {"type":"response.function_call_arguments.delta","sequence_number":44,"item_id":"fc_fixture_cutoff","output_index":0,"delta":"\\n","obfuscation":"uumyadvKl36GLz"}
+
+event: response.function_call_arguments.delta
+data: {"type":"response.function_call_arguments.delta","sequence_number":45,"item_id":"fc_fixture_cutoff","output_index":0,"delta":"18","obfuscation":"0dpRVEqcpUQjfC"}
+
+event: response.function_call_arguments.delta
+data: {"type":"response.function_call_arguments.delta","sequence_number":46,"item_id":"fc_fixture_cutoff","output_index":0,"delta":"\\n","obfuscation":"mLpIMjoajFIcOr"}
+
+event: response.function_call_arguments.delta
+data: {"type":"response.function_call_arguments.delta","sequence_number":47,"item_id":"fc_fixture_cutoff","output_index":0,"delta":"19","obfuscation":"6ezD6PUDYgeUzF"}
+
+event: response.function_call_arguments.delta
+data: {"type":"response.function_call_arguments.delta","sequence_number":48,"item_id":"fc_fixture_cutoff","output_index":0,"delta":"\\n","obfuscation":"NWdZaIcXMsNdpa"}
+
+event: response.function_call_arguments.delta
+data: {"type":"response.function_call_arguments.delta","sequence_number":49,"item_id":"fc_fixture_cutoff","output_index":0,"delta":"20","obfuscation":"BYMbtkwM4FMRB1"}
+
+event: response.function_call_arguments.delta
+data: {"type":"response.function_call_arguments.delta","sequence_number":50,"item_id":"fc_fixture_cutoff","output_index":0,"delta":"\\n","obfuscation":"VorcyfevOsBUXq"}
+
+event: response.function_call_arguments.delta
+data: {"type":"response.function_call_arguments.delta","sequence_number":51,"item_id":"fc_fixture_cutoff","output_index":0,"delta":"21","obfuscation":"1W5MWAvUGFEH6l"}
+
+event: response.function_call_arguments.delta
+data: {"type":"response.function_call_arguments.delta","sequence_number":52,"item_id":"fc_fixture_cutoff","output_index":0,"delta":"\\n","obfuscation":"wQ09bU1ooPnMvW"}
+
+event: response.function_call_arguments.delta
+data: {"type":"response.function_call_arguments.delta","sequence_number":53,"item_id":"fc_fixture_cutoff","output_index":0,"delta":"22","obfuscation":"zdiWCvxCaXEYD9"}
+
+event: response.function_call_arguments.delta
+data: {"type":"response.function_call_arguments.delta","sequence_number":54,"item_id":"fc_fixture_cutoff","output_index":0,"delta":"\\n","obfuscation":"FsneYxcAzgyuTR"}
+
+event: response.function_call_arguments.delta
+data: {"type":"response.function_call_arguments.delta","sequence_number":55,"item_id":"fc_fixture_cutoff","output_index":0,"delta":"23","obfuscation":"CXwOxEPGPk5Ial"}
+
+event: response.function_call_arguments.delta
+data: {"type":"response.function_call_arguments.delta","sequence_number":56,"item_id":"fc_fixture_cutoff","output_index":0,"delta":"\\n","obfuscation":"OZlGreAXl1bUbx"}
+
+event: response.function_call_arguments.delta
+data: {"type":"response.function_call_arguments.delta","sequence_number":57,"item_id":"fc_fixture_cutoff","output_index":0,"delta":"24","obfuscation":"OPCAOS9fjjDZMJ"}
+
+event: response.function_call_arguments.delta
+data: {"type":"response.function_call_arguments.delta","sequence_number":58,"item_id":"fc_fixture_cutoff","output_index":0,"delta":"\\n","obfuscation":"NhAJ2prVMNK1lJ"}
+
+event: response.function_call_arguments.delta
+data: {"type":"response.function_call_arguments.delta","sequence_number":59,"item_id":"fc_fixture_cutoff","output_index":0,"delta":"25","obfuscation":"fupUMH566J5Qrp"}
+
+event: response.function_call_arguments.delta
+data: {"type":"response.function_call_arguments.delta","sequence_number":60,"item_id":"fc_fixture_cutoff","output_index":0,"delta":"\\n","obfuscation":"O3qqcXxgmUFux9"}
+
+event: response.function_call_arguments.delta
+data: {"type":"response.function_call_arguments.delta","sequence_number":61,"item_id":"fc_fixture_cutoff","output_index":0,"delta":"26","obfuscation":"wvI4Bn3NC7Z0Wx"}
+
+event: response.function_call_arguments.delta
+data: {"type":"response.function_call_arguments.delta","sequence_number":62,"item_id":"fc_fixture_cutoff","output_index":0,"delta":"\\n","obfuscation":"RPja7QUSrmIbna"}
+
+event: response.function_call_arguments.delta
+data: {"type":"response.function_call_arguments.delta","sequence_number":63,"item_id":"fc_fixture_cutoff","output_index":0,"delta":"27","obfuscation":"rzRpbnhJjHs0l9"}
+
+event: response.function_call_arguments.delta
+data: {"type":"response.function_call_arguments.delta","sequence_number":64,"item_id":"fc_fixture_cutoff","output_index":0,"delta":"\\n","obfuscation":"NgvnXQS5x9E6yc"}
+
+event: response.function_call_arguments.delta
+data: {"type":"response.function_call_arguments.delta","sequence_number":65,"item_id":"fc_fixture_cutoff","output_index":0,"delta":"28","obfuscation":"98KVKo618hCBWc"}
+
+event: response.function_call_arguments.delta
+data: {"type":"response.function_call_arguments.delta","sequence_number":66,"item_id":"fc_fixture_cutoff","output_index":0,"delta":"\\n","obfuscation":"Z7xnHLZKI2YCIW"}
+
+event: response.function_call_arguments.delta
+data: {"type":"response.function_call_arguments.delta","sequence_number":67,"item_id":"fc_fixture_cutoff","output_index":0,"delta":"29","obfuscation":"aN79vPj5ZiM5Tl"}
+
+event: response.function_call_arguments.delta
+data: {"type":"response.function_call_arguments.delta","sequence_number":68,"item_id":"fc_fixture_cutoff","output_index":0,"delta":"\\n","obfuscation":"jsRDwbTKlZuy0z"}
+
+event: response.function_call_arguments.delta
+data: {"type":"response.function_call_arguments.delta","sequence_number":69,"item_id":"fc_fixture_cutoff","output_index":0,"delta":"30","obfuscation":"sWYu6mn5dcOXMb"}
+
+event: response.function_call_arguments.delta
+data: {"type":"response.function_call_arguments.delta","sequence_number":70,"item_id":"fc_fixture_cutoff","output_index":0,"delta":"\\n","obfuscation":"cBC5A2T2JpeFJ4"}
+
+event: response.function_call_arguments.delta
+data: {"type":"response.function_call_arguments.delta","sequence_number":71,"item_id":"fc_fixture_cutoff","output_index":0,"delta":"31","obfuscation":"WeYyei0wMwo5LQ"}
+
+event: response.function_call_arguments.delta
+data: {"type":"response.function_call_arguments.delta","sequence_number":72,"item_id":"fc_fixture_cutoff","output_index":0,"delta":"\\n","obfuscation":"yCIfuQnQVvsyTH"}
+
+event: response.function_call_arguments.delta
+data: {"type":"response.function_call_arguments.delta","sequence_number":73,"item_id":"fc_fixture_cutoff","output_index":0,"delta":"32","obfuscation":"N5Qp4rP6wB1Rn9"}
+
+event: response.function_call_arguments.delta
+data: {"type":"response.function_call_arguments.delta","sequence_number":74,"item_id":"fc_fixture_cutoff","output_index":0,"delta":"\\n","obfuscation":"OfHlHHj4gVamYn"}
+
+event: response.function_call_arguments.delta
+data: {"type":"response.function_call_arguments.delta","sequence_number":75,"item_id":"fc_fixture_cutoff","output_index":0,"delta":"33","obfuscation":"NqMgTPs3k8gE3N"}
+
+event: response.function_call_arguments.delta
+data: {"type":"response.function_call_arguments.delta","sequence_number":76,"item_id":"fc_fixture_cutoff","output_index":0,"delta":"\\n","obfuscation":"tjHfXIjezoMBxp"}
+
+event: response.function_call_arguments.delta
+data: {"type":"response.function_call_arguments.delta","sequence_number":77,"item_id":"fc_fixture_cutoff","output_index":0,"delta":"34","obfuscation":"JnGnoE0N2jbdl9"}
+
+event: response.function_call_arguments.delta
+data: {"type":"response.function_call_arguments.delta","sequence_number":78,"item_id":"fc_fixture_cutoff","output_index":0,"delta":"\\n","obfuscation":"Pzp1NQURj8NYgU"}
+
+event: response.function_call_arguments.delta
+data: {"type":"response.function_call_arguments.delta","sequence_number":79,"item_id":"fc_fixture_cutoff","output_index":0,"delta":"35","obfuscation":"Y1ovFQ24cpXQDV"}
+
+event: response.function_call_arguments.delta
+data: {"type":"response.function_call_arguments.delta","sequence_number":80,"item_id":"fc_fixture_cutoff","output_index":0,"delta":"\\n","obfuscation":"bTKsXcoHmedXIs"}
+
+event: response.function_call_arguments.delta
+data: {"type":"response.function_call_arguments.delta","sequence_number":81,"item_id":"fc_fixture_cutoff","output_index":0,"delta":"36","obfuscation":"ABf6JbV7s08LfI"}
+
+event: response.function_call_arguments.delta
+data: {"type":"response.function_call_arguments.delta","sequence_number":82,"item_id":"fc_fixture_cutoff","output_index":0,"delta":"\\n","obfuscation":"y7CXsGgxR6TbqV"}
+
+event: response.function_call_arguments.delta
+data: {"type":"response.function_call_arguments.delta","sequence_number":83,"item_id":"fc_fixture_cutoff","output_index":0,"delta":"37","obfuscation":"gcRhMNGxzwX6dK"}
+
+event: response.function_call_arguments.delta
+data: {"type":"response.function_call_arguments.delta","sequence_number":84,"item_id":"fc_fixture_cutoff","output_index":0,"delta":"\\n","obfuscation":"zPHoHFCC1mU91k"}
+
+event: response.function_call_arguments.delta
+data: {"type":"response.function_call_arguments.delta","sequence_number":85,"item_id":"fc_fixture_cutoff","output_index":0,"delta":"38","obfuscation":"KNayuBH8Y0Z3Nx"}
+
+event: response.function_call_arguments.delta
+data: {"type":"response.function_call_arguments.delta","sequence_number":86,"item_id":"fc_fixture_cutoff","output_index":0,"delta":"\\n","obfuscation":"jeFMxICtNQTraT"}
+
+event: response.function_call_arguments.delta
+data: {"type":"response.function_call_arguments.delta","sequence_number":87,"item_id":"fc_fixture_cutoff","output_index":0,"delta":"39","obfuscation":"qdOC8RMhywREND"}
+
+event: response.function_call_arguments.delta
+data: {"type":"response.function_call_arguments.delta","sequence_number":88,"item_id":"fc_fixture_cutoff","output_index":0,"delta":"\\n","obfuscation":"G1FzJyoBgONjwd"}
+
+event: response.function_call_arguments.delta
+data: {"type":"response.function_call_arguments.delta","sequence_number":89,"item_id":"fc_fixture_cutoff","output_index":0,"delta":"40","obfuscation":"Pjfog3A9mLdkZz"}
+
+event: response.function_call_arguments.delta
+data: {"type":"response.function_call_arguments.delta","sequence_number":90,"item_id":"fc_fixture_cutoff","output_index":0,"delta":"\\n","obfuscation":"9dxhjvfTDXyoph"}
+
+event: response.function_call_arguments.delta
+data: {"type":"response.function_call_arguments.delta","sequence_number":91,"item_id":"fc_fixture_cutoff","output_index":0,"delta":"41","obfuscation":"vnnB3NUF387CjM"}
+
+event: response.function_call_arguments.delta
+data: {"type":"response.function_call_arguments.delta","sequence_number":92,"item_id":"fc_fixture_cutoff","output_index":0,"delta":"\\n","obfuscation":"HRCFwQBg0T3Mmq"}
+
+event: response.function_call_arguments.delta
+data: {"type":"response.function_call_arguments.delta","sequence_number":93,"item_id":"fc_fixture_cutoff","output_index":0,"delta":"42","obfuscation":"nUpq6hzkbyASer"}
+
+event: response.function_call_arguments.delta
+data: {"type":"response.function_call_arguments.delta","sequence_number":94,"item_id":"fc_fixture_cutoff","output_index":0,"delta":"\\n","obfuscation":"C62lXersD5ROny"}
+
+event: response.function_call_arguments.delta
+data: {"type":"response.function_call_arguments.delta","sequence_number":95,"item_id":"fc_fixture_cutoff","output_index":0,"delta":"43","obfuscation":"L5ZTR6s8DI3BUY"}
+
+event: response.function_call_arguments.delta
+data: {"type":"response.function_call_arguments.delta","sequence_number":96,"item_id":"fc_fixture_cutoff","output_index":0,"delta":"\\n","obfuscation":"0R4fPWfL6sFnXd"}
+
+event: response.function_call_arguments.delta
+data: {"type":"response.function_call_arguments.delta","sequence_number":97,"item_id":"fc_fixture_cutoff","output_index":0,"delta":"44","obfuscation":"6ETuUZObqn4BSD"}
+
+event: response.function_call_arguments.delta
+data: {"type":"response.function_call_arguments.delta","sequence_number":98,"item_id":"fc_fixture_cutoff","output_index":0,"delta":"\\n","obfuscation":"NUTtDI7FxwRFx8"}
+
+event: response.function_call_arguments.delta
+data: {"type":"response.function_call_arguments.delta","sequence_number":99,"item_id":"fc_fixture_cutoff","output_index":0,"delta":"45","obfuscation":"zERqFyyHc9L2yz"}
+
+event: response.function_call_arguments.delta
+data: {"type":"response.function_call_arguments.delta","sequence_number":100,"item_id":"fc_fixture_cutoff","output_index":0,"delta":"\\n","obfuscation":"PjlRJdUrfNjhcV"}
+
+event: response.function_call_arguments.delta
+data: {"type":"response.function_call_arguments.delta","sequence_number":101,"item_id":"fc_fixture_cutoff","output_index":0,"delta":"46","obfuscation":"TXLRP2P3bsLsjU"}
+
+event: response.function_call_arguments.delta
+data: {"type":"response.function_call_arguments.delta","sequence_number":102,"item_id":"fc_fixture_cutoff","output_index":0,"delta":"\\n","obfuscation":"doscR3jLGlLmB3"}
+
+event: response.function_call_arguments.delta
+data: {"type":"response.function_call_arguments.delta","sequence_number":103,"item_id":"fc_fixture_cutoff","output_index":0,"delta":"47","obfuscation":"VV4cfpWCHEJDhu"}
+
+event: response.function_call_arguments.delta
+data: {"type":"response.function_call_arguments.delta","sequence_number":104,"item_id":"fc_fixture_cutoff","output_index":0,"delta":"\\n","obfuscation":"uJngKKDfMpFhfW"}
+
+event: response.function_call_arguments.delta
+data: {"type":"response.function_call_arguments.delta","sequence_number":105,"item_id":"fc_fixture_cutoff","output_index":0,"delta":"48","obfuscation":"ltpu6HxDAmJ0k7"}
+
+event: response.function_call_arguments.delta
+data: {"type":"response.function_call_arguments.delta","sequence_number":106,"item_id":"fc_fixture_cutoff","output_index":0,"delta":"\\n","obfuscation":"nrRkfgr1BrUcYu"}
+
+event: response.function_call_arguments.delta
+data: {"type":"response.function_call_arguments.delta","sequence_number":107,"item_id":"fc_fixture_cutoff","output_index":0,"delta":"49","obfuscation":"dZQPqf8EnHHxNA"}
+
+event: response.function_call_arguments.delta
+data: {"type":"response.function_call_arguments.delta","sequence_number":108,"item_id":"fc_fixture_cutoff","output_index":0,"delta":"\\n","obfuscation":"ILDqo5DGKSmJt5"}
+
+event: response.function_call_arguments.delta
+data: {"type":"response.function_call_arguments.delta","sequence_number":109,"item_id":"fc_fixture_cutoff","output_index":0,"delta":"50","obfuscation":"11eMNSaz7qXf1J"}
+
+event: response.function_call_arguments.delta
+data: {"type":"response.function_call_arguments.delta","sequence_number":110,"item_id":"fc_fixture_cutoff","output_index":0,"delta":"\\n","obfuscation":"kE8eZic1kYYAH6"}
+
+event: response.function_call_arguments.delta
+data: {"type":"response.function_call_arguments.delta","sequence_number":111,"item_id":"fc_fixture_cutoff","output_index":0,"delta":"51","obfuscation":"wLRiiPZyQnWfDe"}
+
+event: response.function_call_arguments.delta
+data: {"type":"response.function_call_arguments.delta","sequence_number":112,"item_id":"fc_fixture_cutoff","output_index":0,"delta":"\\n","obfuscation":"HhsqFvVegdeJsc"}
+
+event: response.function_call_arguments.delta
+data: {"type":"response.function_call_arguments.delta","sequence_number":113,"item_id":"fc_fixture_cutoff","output_index":0,"delta":"52","obfuscation":"GdWTw8umghlnpu"}
+
+event: response.function_call_arguments.delta
+data: {"type":"response.function_call_arguments.delta","sequence_number":114,"item_id":"fc_fixture_cutoff","output_index":0,"delta":"\\n","obfuscation":"Xuloe3eJPg5up4"}
+
+event: response.function_call_arguments.delta
+data: {"type":"response.function_call_arguments.delta","sequence_number":115,"item_id":"fc_fixture_cutoff","output_index":0,"delta":"53","obfuscation":"v6pz537Ivjg9wR"}
+
+event: response.function_call_arguments.delta
+data: {"type":"response.function_call_arguments.delta","sequence_number":116,"item_id":"fc_fixture_cutoff","output_index":0,"delta":"\\n","obfuscation":"iscUoXXPGX4lO4"}
+
+event: response.function_call_arguments.delta
+data: {"type":"response.function_call_arguments.delta","sequence_number":117,"item_id":"fc_fixture_cutoff","output_index":0,"delta":"54","obfuscation":"qoo0K7F1MyVjV0"}
+
+event: response.function_call_arguments.delta
+data: {"type":"response.function_call_arguments.delta","sequence_number":118,"item_id":"fc_fixture_cutoff","output_index":0,"delta":"\\n","obfuscation":"LNN5rquv7XbusT"}
+
+event: response.function_call_arguments.delta
+data: {"type":"response.function_call_arguments.delta","sequence_number":119,"item_id":"fc_fixture_cutoff","output_index":0,"delta":"55","obfuscation":"DFTSZPwW1ZRZMA"}
+
+event: response.function_call_arguments.delta
+data: {"type":"response.function_call_arguments.delta","sequence_number":120,"item_id":"fc_fixture_cutoff","output_index":0,"delta":"\\n","obfuscation":"lHADvRIfl5J3ts"}
+
+event: response.function_call_arguments.delta
+data: {"type":"response.function_call_arguments.delta","sequence_number":121,"item_id":"fc_fixture_cutoff","output_index":0,"delta":"56","obfuscation":"vgxgNgkxHAIO5N"}
+
+event: response.function_call_arguments.delta
+data: {"type":"response.function_call_arguments.delta","sequence_number":122,"item_id":"fc_fixture_cutoff","output_index":0,"delta":"\\n","obfuscation":"cp4ZxoW5FWG09Z"}
+
+event: response.function_call_arguments.delta
+data: {"type":"response.function_call_arguments.delta","sequence_number":123,"item_id":"fc_fixture_cutoff","output_index":0,"delta":"57","obfuscation":"0egxDGsrRXB5mH"}
+
+event: response.function_call_arguments.delta
+data: {"type":"response.function_call_arguments.delta","sequence_number":124,"item_id":"fc_fixture_cutoff","output_index":0,"delta":"\\n","obfuscation":"XtGkc1d6PLLwah"}
+
+event: response.function_call_arguments.delta
+data: {"type":"response.function_call_arguments.delta","sequence_number":125,"item_id":"fc_fixture_cutoff","output_index":0,"delta":"58","obfuscation":"C6QsV8raYLAckH"}
+
+event: response.function_call_arguments.delta
+data: {"type":"response.function_call_arguments.delta","sequence_number":126,"item_id":"fc_fixture_cutoff","output_index":0,"delta":"\\n","obfuscation":"C4JqfwU55uKTz6"}
+
+event: response.function_call_arguments.delta
+data: {"type":"response.function_call_arguments.delta","sequence_number":127,"item_id":"fc_fixture_cutoff","output_index":0,"delta":"59","obfuscation":"GpyO01trUho4Nm"}
+
+event: response.function_call_arguments.delta
+data: {"type":"response.function_call_arguments.delta","sequence_number":128,"item_id":"fc_fixture_cutoff","output_index":0,"delta":"\\n","obfuscation":"bdNKeUXVpdqW95"}
+
+event: response.function_call_arguments.delta
+data: {"type":"response.function_call_arguments.delta","sequence_number":129,"item_id":"fc_fixture_cutoff","output_index":0,"delta":"60","obfuscation":"4ZFVf3ybZDncha"}
+
+event: response.function_call_arguments.delta
+data: {"type":"response.function_call_arguments.delta","sequence_number":130,"item_id":"fc_fixture_cutoff","output_index":0,"delta":"\\n","obfuscation":"LgTxOKrw6zHoz2"}
+
+event: response.function_call_arguments.delta
+data: {"type":"response.function_call_arguments.delta","sequence_number":131,"item_id":"fc_fixture_cutoff","output_index":0,"delta":"61","obfuscation":"ZttlauMe9pX1t0"}
+
+event: response.function_call_arguments.delta
+data: {"type":"response.function_call_arguments.delta","sequence_number":132,"item_id":"fc_fixture_cutoff","output_index":0,"delta":"\\n","obfuscation":"PYDeXeRpGxCwxe"}
+
+event: response.function_call_arguments.delta
+data: {"type":"response.function_call_arguments.delta","sequence_number":133,"item_id":"fc_fixture_cutoff","output_index":0,"delta":"62","obfuscation":"woV5DfaJKSsutr"}
+
+event: response.function_call_arguments.delta
+data: {"type":"response.function_call_arguments.delta","sequence_number":134,"item_id":"fc_fixture_cutoff","output_index":0,"delta":"\\n","obfuscation":"mAQRWpe025ChOh"}
+
+event: response.function_call_arguments.delta
+data: {"type":"response.function_call_arguments.delta","sequence_number":135,"item_id":"fc_fixture_cutoff","output_index":0,"delta":"63","obfuscation":"C7LsEyePug9p9T"}
+
+event: response.function_call_arguments.delta
+data: {"type":"response.function_call_arguments.delta","sequence_number":136,"item_id":"fc_fixture_cutoff","output_index":0,"delta":"\\n","obfuscation":"6smWqnvXKYR3Cp"}
+
+event: response.function_call_arguments.delta
+data: {"type":"response.function_call_arguments.delta","sequence_number":137,"item_id":"fc_fixture_cutoff","output_index":0,"delta":"64","obfuscation":"kQK57XoYJzGwSJ"}
+
+event: response.function_call_arguments.delta
+data: {"type":"response.function_call_arguments.delta","sequence_number":138,"item_id":"fc_fixture_cutoff","output_index":0,"delta":"\\n","obfuscation":"Qzxu3hJTpkQuBr"}
+
+event: response.function_call_arguments.delta
+data: {"type":"response.function_call_arguments.delta","sequence_number":139,"item_id":"fc_fixture_cutoff","output_index":0,"delta":"65","obfuscation":"WWVydQE07UtVrk"}
+
+event: response.function_call_arguments.delta
+data: {"type":"response.function_call_arguments.delta","sequence_number":140,"item_id":"fc_fixture_cutoff","output_index":0,"delta":"\\n","obfuscation":"uj9UfFFxB5hMDY"}
+
+event: response.function_call_arguments.delta
+data: {"type":"response.function_call_arguments.delta","sequence_number":141,"item_id":"fc_fixture_cutoff","output_index":0,"delta":"66","obfuscation":"7Rgqm4Ewa9h5wP"}
+
+event: response.function_call_arguments.delta
+data: {"type":"response.function_call_arguments.delta","sequence_number":142,"item_id":"fc_fixture_cutoff","output_index":0,"delta":"\\n","obfuscation":"KO9syNR2e32rpM"}
+
+event: response.function_call_arguments.delta
+data: {"type":"response.function_call_arguments.delta","sequence_number":143,"item_id":"fc_fixture_cutoff","output_index":0,"delta":"67","obfuscation":"kkHm6LGrVnbgkC"}
+
+event: response.function_call_arguments.delta
+data: {"type":"response.function_call_arguments.delta","sequence_number":144,"item_id":"fc_fixture_cutoff","output_index":0,"delta":"\\n","obfuscation":"6cbg874kfq8ezo"}
+
+event: response.function_call_arguments.delta
+data: {"type":"response.function_call_arguments.delta","sequence_number":145,"item_id":"fc_fixture_cutoff","output_index":0,"delta":"68","obfuscation":"D3q1Z2lxog50Lw"}
+
+event: response.function_call_arguments.delta
+data: {"type":"response.function_call_arguments.delta","sequence_number":146,"item_id":"fc_fixture_cutoff","output_index":0,"delta":"\\n","obfuscation":"H2fB1P4P2pfV4v"}
+
+event: response.function_call_arguments.delta
+data: {"type":"response.function_call_arguments.delta","sequence_number":147,"item_id":"fc_fixture_cutoff","output_index":0,"delta":"69","obfuscation":"u9XCXOjeYt4sPK"}
+
+event: response.function_call_arguments.delta
+data: {"type":"response.function_call_arguments.delta","sequence_number":148,"item_id":"fc_fixture_cutoff","output_index":0,"delta":"\\n","obfuscation":"oKTKvHSwjOTWbz"}
+
+event: response.function_call_arguments.delta
+data: {"type":"response.function_call_arguments.delta","sequence_number":149,"item_id":"fc_fixture_cutoff","output_index":0,"delta":"70","obfuscation":"ManbakN9l8G3JD"}
+
+event: response.function_call_arguments.delta
+data: {"type":"response.function_call_arguments.delta","sequence_number":150,"item_id":"fc_fixture_cutoff","output_index":0,"delta":"\\n","obfuscation":"PtnIO9XqsJfwzD"}
+
+event: response.function_call_arguments.delta
+data: {"type":"response.function_call_arguments.delta","sequence_number":151,"item_id":"fc_fixture_cutoff","output_index":0,"delta":"71","obfuscation":"zIIaxj5lrqx7DR"}
+
+event: response.function_call_arguments.delta
+data: {"type":"response.function_call_arguments.delta","sequence_number":152,"item_id":"fc_fixture_cutoff","output_index":0,"delta":"\\n","obfuscation":"blGVt5r1Shw1do"}
+
+event: response.function_call_arguments.delta
+data: {"type":"response.function_call_arguments.delta","sequence_number":153,"item_id":"fc_fixture_cutoff","output_index":0,"delta":"72","obfuscation":"CT89OLpZeajI3h"}
+
+event: response.function_call_arguments.delta
+data: {"type":"response.function_call_arguments.delta","sequence_number":154,"item_id":"fc_fixture_cutoff","output_index":0,"delta":"\\n","obfuscation":"LoPAQPKv0iQXz9"}
+
+event: response.function_call_arguments.delta
+data: {"type":"response.function_call_arguments.delta","sequence_number":155,"item_id":"fc_fixture_cutoff","output_index":0,"delta":"73","obfuscation":"N50NpzB8tmhWNH"}
+
+event: response.function_call_arguments.delta
+data: {"type":"response.function_call_arguments.delta","sequence_number":156,"item_id":"fc_fixture_cutoff","output_index":0,"delta":"\\n","obfuscation":"eq1tIDSCMNOzMz"}
+
+event: response.function_call_arguments.delta
+data: {"type":"response.function_call_arguments.delta","sequence_number":157,"item_id":"fc_fixture_cutoff","output_index":0,"delta":"74","obfuscation":"Dnso6ACfHmxFbu"}
+
+event: response.function_call_arguments.delta
+data: {"type":"response.function_call_arguments.delta","sequence_number":158,"item_id":"fc_fixture_cutoff","output_index":0,"delta":"\\n","obfuscation":"J8Tk0NxT87OCGT"}
+
+event: response.function_call_arguments.delta
+data: {"type":"response.function_call_arguments.delta","sequence_number":159,"item_id":"fc_fixture_cutoff","output_index":0,"delta":"75","obfuscation":"nR635c7oXakBO4"}
+
+event: response.function_call_arguments.delta
+data: {"type":"response.function_call_arguments.delta","sequence_number":160,"item_id":"fc_fixture_cutoff","output_index":0,"delta":"\\n","obfuscation":"rdCP4ciYB1vID2"}
+
+event: response.function_call_arguments.delta
+data: {"type":"response.function_call_arguments.delta","sequence_number":161,"item_id":"fc_fixture_cutoff","output_index":0,"delta":"76","obfuscation":"DBZpLwCesQzfyw"}
+
+event: response.function_call_arguments.delta
+data: {"type":"response.function_call_arguments.delta","sequence_number":162,"item_id":"fc_fixture_cutoff","output_index":0,"delta":"\\n","obfuscation":"cFCJJw0Xc6MfA1"}
+
+event: response.function_call_arguments.delta
+data: {"type":"response.function_call_arguments.delta","sequence_number":163,"item_id":"fc_fixture_cutoff","output_index":0,"delta":"77","obfuscation":"T9c8JwNVCh8KMb"}
+
+event: response.function_call_arguments.delta
+data: {"type":"response.function_call_arguments.delta","sequence_number":164,"item_id":"fc_fixture_cutoff","output_index":0,"delta":"\\n","obfuscation":"511AFLMwUACMUD"}
+
+event: response.function_call_arguments.delta
+data: {"type":"response.function_call_arguments.delta","sequence_number":165,"item_id":"fc_fixture_cutoff","output_index":0,"delta":"78","obfuscation":"qOrbXkVUzaPk7k"}
+
+event: response.function_call_arguments.delta
+data: {"type":"response.function_call_arguments.delta","sequence_number":166,"item_id":"fc_fixture_cutoff","output_index":0,"delta":"\\n","obfuscation":"aXZ4CXNcFmq1yr"}
+
+event: response.function_call_arguments.delta
+data: {"type":"response.function_call_arguments.delta","sequence_number":167,"item_id":"fc_fixture_cutoff","output_index":0,"delta":"79","obfuscation":"K0XbPvf9EXWgfa"}
+
+event: response.function_call_arguments.delta
+data: {"type":"response.function_call_arguments.delta","sequence_number":168,"item_id":"fc_fixture_cutoff","output_index":0,"delta":"\\n","obfuscation":"bSAlYIVkQ0p47o"}
+
+event: response.function_call_arguments.delta
+data: {"type":"response.function_call_arguments.delta","sequence_number":169,"item_id":"fc_fixture_cutoff","output_index":0,"delta":"80","obfuscation":"LQNnwNQBNKwzzO"}
+
+event: response.function_call_arguments.delta
+data: {"type":"response.function_call_arguments.delta","sequence_number":170,"item_id":"fc_fixture_cutoff","output_index":0,"delta":"\\n","obfuscation":"NyLfKVnvCZcjau"}
+
+event: response.function_call_arguments.delta
+data: {"type":"response.function_call_arguments.delta","sequence_number":171,"item_id":"fc_fixture_cutoff","output_index":0,"delta":"81","obfuscation":"0zaSAbTy7LwDZr"}
+
+event: response.function_call_arguments.delta
+data: {"type":"response.function_call_arguments.delta","sequence_number":172,"item_id":"fc_fixture_cutoff","output_index":0,"delta":"\\n","obfuscation":"zIXsZ29BkIcdk5"}
+
+event: response.function_call_arguments.delta
+data: {"type":"response.function_call_arguments.delta","sequence_number":173,"item_id":"fc_fixture_cutoff","output_index":0,"delta":"82","obfuscation":"Me8ylrjCMhSzjl"}
+
+event: response.function_call_arguments.delta
+data: {"type":"response.function_call_arguments.delta","sequence_number":174,"item_id":"fc_fixture_cutoff","output_index":0,"delta":"\\n","obfuscation":"EaXwpKSFUTx4LA"}
+
+event: response.function_call_arguments.delta
+data: {"type":"response.function_call_arguments.delta","sequence_number":175,"item_id":"fc_fixture_cutoff","output_index":0,"delta":"83","obfuscation":"iazZmfexv8fEtb"}
+
+event: response.function_call_arguments.delta
+data: {"type":"response.function_call_arguments.delta","sequence_number":176,"item_id":"fc_fixture_cutoff","output_index":0,"delta":"\\n","obfuscation":"PRrJBh8E5pC5nM"}
+
+event: response.function_call_arguments.delta
+data: {"type":"response.function_call_arguments.delta","sequence_number":177,"item_id":"fc_fixture_cutoff","output_index":0,"delta":"84","obfuscation":"fCnRCDg4MmT3kJ"}
+
+event: response.function_call_arguments.delta
+data: {"type":"response.function_call_arguments.delta","sequence_number":178,"item_id":"fc_fixture_cutoff","output_index":0,"delta":"\\n","obfuscation":"0OlG4n9TJ2nCoM"}
+
+event: response.function_call_arguments.delta
+data: {"type":"response.function_call_arguments.delta","sequence_number":179,"item_id":"fc_fixture_cutoff","output_index":0,"delta":"85","obfuscation":"dErzom7M1bBx9x"}
+
+event: response.function_call_arguments.delta
+data: {"type":"response.function_call_arguments.delta","sequence_number":180,"item_id":"fc_fixture_cutoff","output_index":0,"delta":"\\n","obfuscation":"o4TR0fx81STvOV"}
+
+event: response.function_call_arguments.delta
+data: {"type":"response.function_call_arguments.delta","sequence_number":181,"item_id":"fc_fixture_cutoff","output_index":0,"delta":"86","obfuscation":"P5Oy6cZv84PhCe"}
+
+event: response.function_call_arguments.delta
+data: {"type":"response.function_call_arguments.delta","sequence_number":182,"item_id":"fc_fixture_cutoff","output_index":0,"delta":"\\n","obfuscation":"GuPeqxjdRv1ev7"}
+
+event: response.function_call_arguments.delta
+data: {"type":"response.function_call_arguments.delta","sequence_number":183,"item_id":"fc_fixture_cutoff","output_index":0,"delta":"87","obfuscation":"rBtemH1T98q9dd"}
+
+event: response.function_call_arguments.delta
+data: {"type":"response.function_call_arguments.delta","sequence_number":184,"item_id":"fc_fixture_cutoff","output_index":0,"delta":"\\n","obfuscation":"PIC7B82arseUWQ"}
+
+event: response.function_call_arguments.delta
+data: {"type":"response.function_call_arguments.delta","sequence_number":185,"item_id":"fc_fixture_cutoff","output_index":0,"delta":"88","obfuscation":"EXCtlmwQhWHtQG"}
+
+event: response.function_call_arguments.delta
+data: {"type":"response.function_call_arguments.delta","sequence_number":186,"item_id":"fc_fixture_cutoff","output_index":0,"delta":"\\n","obfuscation":"OCvLT1KqiCGHjt"}
+
+event: response.function_call_arguments.delta
+data: {"type":"response.function_call_arguments.delta","sequence_number":187,"item_id":"fc_fixture_cutoff","output_index":0,"delta":"89","obfuscation":"Yhc15WIRrR4PDw"}
+
+event: response.function_call_arguments.delta
+data: {"type":"response.function_call_arguments.delta","sequence_number":188,"item_id":"fc_fixture_cutoff","output_index":0,"delta":"\\n","obfuscation":"axQ4RAAtsJGK9x"}
+
+event: response.function_call_arguments.delta
+data: {"type":"response.function_call_arguments.delta","sequence_number":189,"item_id":"fc_fixture_cutoff","output_index":0,"delta":"90","obfuscation":"vL5M5Kz8LjXrMM"}
+
+event: response.function_call_arguments.delta
+data: {"type":"response.function_call_arguments.delta","sequence_number":190,"item_id":"fc_fixture_cutoff","output_index":0,"delta":"\\n","obfuscation":"dnlZaT1bPqmYEe"}
+
+event: response.function_call_arguments.delta
+data: {"type":"response.function_call_arguments.delta","sequence_number":191,"item_id":"fc_fixture_cutoff","output_index":0,"delta":"91","obfuscation":"kRcBIl38fhwMsE"}
+
+event: response.function_call_arguments.delta
+data: {"type":"response.function_call_arguments.delta","sequence_number":192,"item_id":"fc_fixture_cutoff","output_index":0,"delta":"\\n","obfuscation":"QtnEwe3NNbiSim"}
+
+event: response.function_call_arguments.delta
+data: {"type":"response.function_call_arguments.delta","sequence_number":193,"item_id":"fc_fixture_cutoff","output_index":0,"delta":"92","obfuscation":"diAAsqQloniE8T"}
+
+event: response.function_call_arguments.delta
+data: {"type":"response.function_call_arguments.delta","sequence_number":194,"item_id":"fc_fixture_cutoff","output_index":0,"delta":"\\n","obfuscation":"cPh0qYzch3fecD"}
+
+event: response.function_call_arguments.delta
+data: {"type":"response.function_call_arguments.delta","sequence_number":195,"item_id":"fc_fixture_cutoff","output_index":0,"delta":"93","obfuscation":"8cQeCaR9ILIoTw"}
+
+event: response.function_call_arguments.delta
+data: {"type":"response.function_call_arguments.delta","sequence_number":196,"item_id":"fc_fixture_cutoff","output_index":0,"delta":"\\n","obfuscation":"vk3uX4qY4QFCoN"}
+
+event: response.function_call_arguments.delta
+data: {"type":"response.function_call_arguments.delta","sequence_number":197,"item_id":"fc_fixture_cutoff","output_index":0,"delta":"94","obfuscation":"ttS5sBDicdZsOw"}
+
+event: response.function_call_arguments.delta
+data: {"type":"response.function_call_arguments.delta","sequence_number":198,"item_id":"fc_fixture_cutoff","output_index":0,"delta":"\\n","obfuscation":"BRUE0vnJNcYdve"}
+
+event: response.function_call_arguments.delta
+data: {"type":"response.function_call_arguments.delta","sequence_number":199,"item_id":"fc_fixture_cutoff","output_index":0,"delta":"95","obfuscation":"oTRE2LPSZU8RGc"}
+
+event: response.function_call_arguments.delta
+data: {"type":"response.function_call_arguments.delta","sequence_number":200,"item_id":"fc_fixture_cutoff","output_index":0,"delta":"\\n","obfuscation":"2qZ0WUeF4Hzwlz"}
+
+event: response.function_call_arguments.delta
+data: {"type":"response.function_call_arguments.delta","sequence_number":201,"item_id":"fc_fixture_cutoff","output_index":0,"delta":"96","obfuscation":"DAcL09jFPyq0Xl"}
+
+event: response.function_call_arguments.delta
+data: {"type":"response.function_call_arguments.delta","sequence_number":202,"item_id":"fc_fixture_cutoff","output_index":0,"delta":"\\n","obfuscation":"nDRMI7ZomgMYHX"}
+
+event: response.function_call_arguments.delta
+data: {"type":"response.function_call_arguments.delta","sequence_number":203,"item_id":"fc_fixture_cutoff","output_index":0,"delta":"97","obfuscation":"vssxJq4svSnPyy"}
+
+event: response.function_call_arguments.delta
+data: {"type":"response.function_call_arguments.delta","sequence_number":204,"item_id":"fc_fixture_cutoff","output_index":0,"delta":"\\n","obfuscation":"5f6cuOSzVdOVGo"}
+
+event: response.function_call_arguments.delta
+data: {"type":"response.function_call_arguments.delta","sequence_number":205,"item_id":"fc_fixture_cutoff","output_index":0,"delta":"98","obfuscation":"5Ate9PCEXOFyIq"}
+
+event: response.function_call_arguments.delta
+data: {"type":"response.function_call_arguments.delta","sequence_number":206,"item_id":"fc_fixture_cutoff","output_index":0,"delta":"\\n","obfuscation":"WeG4k2W96MrOC4"}
+
+event: response.function_call_arguments.delta
+data: {"type":"response.function_call_arguments.delta","sequence_number":207,"item_id":"fc_fixture_cutoff","output_index":0,"delta":"99","obfuscation":"CAtb7fpDVUp10s"}
+
+event: response.function_call_arguments.delta
+data: {"type":"response.function_call_arguments.delta","sequence_number":208,"item_id":"fc_fixture_cutoff","output_index":0,"delta":"\\n","obfuscation":"klvUjkWGEMtIjR"}
+
+event: response.function_call_arguments.delta
+data: {"type":"response.function_call_arguments.delta","sequence_number":209,"item_id":"fc_fixture_cutoff","output_index":0,"delta":"100","obfuscation":"uL8W4UXWMENZ5"}
+
+event: response.function_call_arguments.delta
+data: {"type":"response.function_call_arguments.delta","sequence_number":210,"item_id":"fc_fixture_cutoff","output_index":0,"delta":"\\n","obfuscation":"bCnAW6WKUv0SY6"}
+
+event: response.function_call_arguments.delta
+data: {"type":"response.function_call_arguments.delta","sequence_number":211,"item_id":"fc_fixture_cutoff","output_index":0,"delta":"101","obfuscation":"NKBGhbdIyrbf1"}
+
+event: response.function_call_arguments.delta
+data: {"type":"response.function_call_arguments.delta","sequence_number":212,"item_id":"fc_fixture_cutoff","output_index":0,"delta":"\\n","obfuscation":"oltB6DxJEgtLuM"}
+
+event: response.function_call_arguments.delta
+data: {"type":"response.function_call_arguments.delta","sequence_number":213,"item_id":"fc_fixture_cutoff","output_index":0,"delta":"102","obfuscation":"Bs1CVDixGp1J7"}
+
+event: response.function_call_arguments.delta
+data: {"type":"response.function_call_arguments.delta","sequence_number":214,"item_id":"fc_fixture_cutoff","output_index":0,"delta":"\\n","obfuscation":"1CY5KyaETOoohZ"}
+
+event: response.function_call_arguments.delta
+data: {"type":"response.function_call_arguments.delta","sequence_number":215,"item_id":"fc_fixture_cutoff","output_index":0,"delta":"103","obfuscation":"Rf3clTOMV5w97"}
+
+event: response.function_call_arguments.delta
+data: {"type":"response.function_call_arguments.delta","sequence_number":216,"item_id":"fc_fixture_cutoff","output_index":0,"delta":"\\n","obfuscation":"6qtnLgmZ1XCQx4"}
+
+event: response.function_call_arguments.delta
+data: {"type":"response.function_call_arguments.delta","sequence_number":217,"item_id":"fc_fixture_cutoff","output_index":0,"delta":"104","obfuscation":"XGc9WLlI5EhOK"}
+
+event: response.function_call_arguments.delta
+data: {"type":"response.function_call_arguments.delta","sequence_number":218,"item_id":"fc_fixture_cutoff","output_index":0,"delta":"\\n","obfuscation":"XlJyrOhh1DWV9S"}
+
+event: response.function_call_arguments.delta
+data: {"type":"response.function_call_arguments.delta","sequence_number":219,"item_id":"fc_fixture_cutoff","output_index":0,"delta":"105","obfuscation":"6T0YLfjzpqyKx"}
+
+event: response.function_call_arguments.delta
+data: {"type":"response.function_call_arguments.delta","sequence_number":220,"item_id":"fc_fixture_cutoff","output_index":0,"delta":"\\n","obfuscation":"dddOxQdUEs2lgW"}
+
+event: response.function_call_arguments.delta
+data: {"type":"response.function_call_arguments.delta","sequence_number":221,"item_id":"fc_fixture_cutoff","output_index":0,"delta":"106","obfuscation":"hQts4d4x0gEH9"}
+
+event: response.function_call_arguments.delta
+data: {"type":"response.function_call_arguments.delta","sequence_number":222,"item_id":"fc_fixture_cutoff","output_index":0,"delta":"\\n","obfuscation":"ztXF78rPr6ufFH"}
+
+event: response.function_call_arguments.delta
+data: {"type":"response.function_call_arguments.delta","sequence_number":223,"item_id":"fc_fixture_cutoff","output_index":0,"delta":"107","obfuscation":"TGYMW1Z8aErG4"}
+
+event: response.function_call_arguments.delta
+data: {"type":"response.function_call_arguments.delta","sequence_number":224,"item_id":"fc_fixture_cutoff","output_index":0,"delta":"\\n","obfuscation":"6OPEa0oARuqa1x"}
+
+event: response.function_call_arguments.delta
+data: {"type":"response.function_call_arguments.delta","sequence_number":225,"item_id":"fc_fixture_cutoff","output_index":0,"delta":"108","obfuscation":"4SSj33vT56jud"}
+
+event: response.function_call_arguments.delta
+data: {"type":"response.function_call_arguments.delta","sequence_number":226,"item_id":"fc_fixture_cutoff","output_index":0,"delta":"\\n","obfuscation":"ePSIHu7KGC4n1F"}
+
+event: response.function_call_arguments.delta
+data: {"type":"response.function_call_arguments.delta","sequence_number":227,"item_id":"fc_fixture_cutoff","output_index":0,"delta":"109","obfuscation":"wNMKLrKRLkDTX"}
+
+event: response.function_call_arguments.delta
+data: {"type":"response.function_call_arguments.delta","sequence_number":228,"item_id":"fc_fixture_cutoff","output_index":0,"delta":"\\n","obfuscation":"neW18wPnzaaDMH"}
+
+event: response.function_call_arguments.delta
+data: {"type":"response.function_call_arguments.delta","sequence_number":229,"item_id":"fc_fixture_cutoff","output_index":0,"delta":"110","obfuscation":"ASS4DSD49QkNo"}
+
+event: response.function_call_arguments.delta
+data: {"type":"response.function_call_arguments.delta","sequence_number":230,"item_id":"fc_fixture_cutoff","output_index":0,"delta":"\\n","obfuscation":"mmL9AEsDfyuj7K"}
+
+event: response.function_call_arguments.delta
+data: {"type":"response.function_call_arguments.delta","sequence_number":231,"item_id":"fc_fixture_cutoff","output_index":0,"delta":"111","obfuscation":"s9sJJjtKExJUK"}
+
+event: response.function_call_arguments.delta
+data: {"type":"response.function_call_arguments.delta","sequence_number":232,"item_id":"fc_fixture_cutoff","output_index":0,"delta":"\\n","obfuscation":"2hOp7ayzKbi1lu"}
+
+event: response.function_call_arguments.delta
+data: {"type":"response.function_call_arguments.delta","sequence_number":233,"item_id":"fc_fixture_cutoff","output_index":0,"delta":"112","obfuscation":"6AUzLdc6d4ehE"}
+
+event: response.function_call_arguments.delta
+data: {"type":"response.function_call_arguments.delta","sequence_number":234,"item_id":"fc_fixture_cutoff","output_index":0,"delta":"\\n","obfuscation":"aLlN8axXJ8JMXi"}
+
+event: response.function_call_arguments.delta
+data: {"type":"response.function_call_arguments.delta","sequence_number":235,"item_id":"fc_fixture_cutoff","output_index":0,"delta":"113","obfuscation":"odmDz4LiCYKJk"}
+
+event: response.function_call_arguments.delta
+data: {"type":"response.function_call_arguments.delta","sequence_number":236,"item_id":"fc_fixture_cutoff","output_index":0,"delta":"\\n","obfuscation":"Qc2R3ofhWO2FbB"}
+
+event: response.function_call_arguments.delta
+data: {"type":"response.function_call_arguments.delta","sequence_number":237,"item_id":"fc_fixture_cutoff","output_index":0,"delta":"114","obfuscation":"pz3w7glC23fOo"}
+
+event: response.function_call_arguments.delta
+data: {"type":"response.function_call_arguments.delta","sequence_number":238,"item_id":"fc_fixture_cutoff","output_index":0,"delta":"\\n","obfuscation":"TytU7jkNKl5caq"}
+
+event: response.function_call_arguments.delta
+data: {"type":"response.function_call_arguments.delta","sequence_number":239,"item_id":"fc_fixture_cutoff","output_index":0,"delta":"115","obfuscation":"EKFJlMpwcPdHQ"}
+
+event: response.function_call_arguments.delta
+data: {"type":"response.function_call_arguments.delta","sequence_number":240,"item_id":"fc_fixture_cutoff","output_index":0,"delta":"\\n","obfuscation":"AkOzZxq9FfJjBT"}
+
+event: response.function_call_arguments.delta
+data: {"type":"response.function_call_arguments.delta","sequence_number":241,"item_id":"fc_fixture_cutoff","output_index":0,"delta":"116","obfuscation":"9zeITekGDy2m9"}
+
+event: response.function_call_arguments.delta
+data: {"type":"response.function_call_arguments.delta","sequence_number":242,"item_id":"fc_fixture_cutoff","output_index":0,"delta":"\\n","obfuscation":"w9wWchMb1WjHHL"}
+
+event: response.function_call_arguments.delta
+data: {"type":"response.function_call_arguments.delta","sequence_number":243,"item_id":"fc_fixture_cutoff","output_index":0,"delta":"117","obfuscation":"myKEXGflj7Kqt"}
+
+event: response.function_call_arguments.delta
+data: {"type":"response.function_call_arguments.delta","sequence_number":244,"item_id":"fc_fixture_cutoff","output_index":0,"delta":"\\n","obfuscation":"YARBWYsWeIZEoA"}
+
+event: response.function_call_arguments.delta
+data: {"type":"response.function_call_arguments.delta","sequence_number":245,"item_id":"fc_fixture_cutoff","output_index":0,"delta":"118","obfuscation":"3iJ2h0Um8679M"}
+
+event: response.function_call_arguments.delta
+data: {"type":"response.function_call_arguments.delta","sequence_number":246,"item_id":"fc_fixture_cutoff","output_index":0,"delta":"\\n","obfuscation":"bDOGxQaiwplHrA"}
+
+event: response.function_call_arguments.delta
+data: {"type":"response.function_call_arguments.delta","sequence_number":247,"item_id":"fc_fixture_cutoff","output_index":0,"delta":"119","obfuscation":"wNmdvHo0fUgB9"}
+
+event: response.function_call_arguments.delta
+data: {"type":"response.function_call_arguments.delta","sequence_number":248,"item_id":"fc_fixture_cutoff","output_index":0,"delta":"\\n","obfuscation":"BixcIdMkG0vlOR"}
+
+event: response.function_call_arguments.delta
+data: {"type":"response.function_call_arguments.delta","sequence_number":249,"item_id":"fc_fixture_cutoff","output_index":0,"delta":"120","obfuscation":"zeJYUFi821X6O"}
+
+event: response.function_call_arguments.delta
+data: {"type":"response.function_call_arguments.delta","sequence_number":250,"item_id":"fc_fixture_cutoff","output_index":0,"delta":"\\n","obfuscation":"rkJaTbDKmHU3NX"}
+
+event: response.function_call_arguments.delta
+data: {"type":"response.function_call_arguments.delta","sequence_number":251,"item_id":"fc_fixture_cutoff","output_index":0,"delta":"121","obfuscation":"FGTXbObJz3XRQ"}
+
+event: response.function_call_arguments.delta
+data: {"type":"response.function_call_arguments.delta","sequence_number":252,"item_id":"fc_fixture_cutoff","output_index":0,"delta":"\\n","obfuscation":"GOX0XGGPltWuCZ"}
+
+event: response.function_call_arguments.delta
+data: {"type":"response.function_call_arguments.delta","sequence_number":253,"item_id":"fc_fixture_cutoff","output_index":0,"delta":"122","obfuscation":"PKl8DJyc8BgQw"}
+
+event: response.function_call_arguments.delta
+data: {"type":"response.function_call_arguments.delta","sequence_number":254,"item_id":"fc_fixture_cutoff","output_index":0,"delta":"\\n","obfuscation":"VtPPkhOSzIsody"}
+
+event: response.function_call_arguments.delta
+data: {"type":"response.function_call_arguments.delta","sequence_number":255,"item_id":"fc_fixture_cutoff","output_index":0,"delta":"123","obfuscation":"cLIoV0f9tyLN8"}
+
+event: response.function_call_arguments.delta
+data: {"type":"response.function_call_arguments.delta","sequence_number":256,"item_id":"fc_fixture_cutoff","output_index":0,"delta":"\\n","obfuscation":"kzinWcyS7VwVuX"}
+
+event: response.function_call_arguments.delta
+data: {"type":"response.function_call_arguments.delta","sequence_number":257,"item_id":"fc_fixture_cutoff","output_index":0,"delta":"124","obfuscation":"jbYEFLPRoJW05"}
+
+event: response.function_call_arguments.delta
+data: {"type":"response.function_call_arguments.delta","sequence_number":258,"item_id":"fc_fixture_cutoff","output_index":0,"delta":"\\n","obfuscation":"WQtMFFrR2otkZB"}
+
+event: response.function_call_arguments.delta
+data: {"type":"response.function_call_arguments.delta","sequence_number":259,"item_id":"fc_fixture_cutoff","output_index":0,"delta":"125","obfuscation":"uErjbIdrX6w4o"}
+
+event: response.function_call_arguments.delta
+data: {"type":"response.function_call_arguments.delta","sequence_number":260,"item_id":"fc_fixture_cutoff","output_index":0,"delta":"\\n","obfuscation":"56wvGuNqtKx9ob"}
+
+event: response.function_call_arguments.delta
+data: {"type":"response.function_call_arguments.delta","sequence_number":261,"item_id":"fc_fixture_cutoff","output_index":0,"delta":"126","obfuscation":"8gwIoK72ki07K"}
+
+event: response.function_call_arguments.delta
+data: {"type":"response.function_call_arguments.delta","sequence_number":262,"item_id":"fc_fixture_cutoff","output_index":0,"delta":"\\n","obfuscation":"3V6dWnqfiYuaUl"}
+
+event: response.function_call_arguments.delta
+data: {"type":"response.function_call_arguments.delta","sequence_number":263,"item_id":"fc_fixture_cutoff","output_index":0,"delta":"127","obfuscation":"PQ0gxwXr80hae"}
+
+event: response.function_call_arguments.delta
+data: {"type":"response.function_call_arguments.delta","sequence_number":264,"item_id":"fc_fixture_cutoff","output_index":0,"delta":"\\n","obfuscation":"2GRzX4G7zFvhsS"}
+
+event: response.function_call_arguments.delta
+data: {"type":"response.function_call_arguments.delta","sequence_number":265,"item_id":"fc_fixture_cutoff","output_index":0,"delta":"128","obfuscation":"J7xkFIPyVZoDu"}
+
+event: response.function_call_arguments.delta
+data: {"type":"response.function_call_arguments.delta","sequence_number":266,"item_id":"fc_fixture_cutoff","output_index":0,"delta":"\\n","obfuscation":"S4iO1wF7CcQUv2"}
+
+event: response.function_call_arguments.delta
+data: {"type":"response.function_call_arguments.delta","sequence_number":267,"item_id":"fc_fixture_cutoff","output_index":0,"delta":"129","obfuscation":"VXK4mGJbzwv0n"}
+
+event: response.function_call_arguments.delta
+data: {"type":"response.function_call_arguments.delta","sequence_number":268,"item_id":"fc_fixture_cutoff","output_index":0,"delta":"\\n","obfuscation":"ZJrP7hcnwUNGyt"}
+
+event: response.function_call_arguments.delta
+data: {"type":"response.function_call_arguments.delta","sequence_number":269,"item_id":"fc_fixture_cutoff","output_index":0,"delta":"130","obfuscation":"Z8RUcIwfaoStp"}
+
+event: response.function_call_arguments.delta
+data: {"type":"response.function_call_arguments.delta","sequence_number":270,"item_id":"fc_fixture_cutoff","output_index":0,"delta":"\\n","obfuscation":"oaEl1VWOwsPifX"}
+
+event: response.function_call_arguments.delta
+data: {"type":"response.function_call_arguments.delta","sequence_number":271,"item_id":"fc_fixture_cutoff","output_index":0,"delta":"131","obfuscation":"FVL9MyC14ew9T"}
+
+event: response.function_call_arguments.delta
+data: {"type":"response.function_call_arguments.delta","sequence_number":272,"item_id":"fc_fixture_cutoff","output_index":0,"delta":"\\n","obfuscation":"XFybatTY43HMK0"}
+
+event: response.function_call_arguments.delta
+data: {"type":"response.function_call_arguments.delta","sequence_number":273,"item_id":"fc_fixture_cutoff","output_index":0,"delta":"132","obfuscation":"CsUQTc1uZiDWx"}
+
+event: response.function_call_arguments.delta
+data: {"type":"response.function_call_arguments.delta","sequence_number":274,"item_id":"fc_fixture_cutoff","output_index":0,"delta":"\\n","obfuscation":"wFwWHtg0kpY1xV"}
+
+event: response.function_call_arguments.delta
+data: {"type":"response.function_call_arguments.delta","sequence_number":275,"item_id":"fc_fixture_cutoff","output_index":0,"delta":"133","obfuscation":"d6NDg6PbAc78c"}
+
+event: response.function_call_arguments.delta
+data: {"type":"response.function_call_arguments.delta","sequence_number":276,"item_id":"fc_fixture_cutoff","output_index":0,"delta":"\\n","obfuscation":"T1TZSbysYrPmMi"}
+
+event: response.function_call_arguments.delta
+data: {"type":"response.function_call_arguments.delta","sequence_number":277,"item_id":"fc_fixture_cutoff","output_index":0,"delta":"134","obfuscation":"n4gVCFoU4ltZ0"}
+
+event: response.function_call_arguments.delta
+data: {"type":"response.function_call_arguments.delta","sequence_number":278,"item_id":"fc_fixture_cutoff","output_index":0,"delta":"\\n","obfuscation":"CNRJZ5Q8yFlPa2"}
+
+event: response.function_call_arguments.delta
+data: {"type":"response.function_call_arguments.delta","sequence_number":279,"item_id":"fc_fixture_cutoff","output_index":0,"delta":"135","obfuscation":"IdKe5dkc5scI8"}
+
+event: response.function_call_arguments.delta
+data: {"type":"response.function_call_arguments.delta","sequence_number":280,"item_id":"fc_fixture_cutoff","output_index":0,"delta":"\\n","obfuscation":"68sBpzaGxJdXiX"}
+
+event: response.function_call_arguments.delta
+data: {"type":"response.function_call_arguments.delta","sequence_number":281,"item_id":"fc_fixture_cutoff","output_index":0,"delta":"136","obfuscation":"TgI2uko1nomGm"}
+
+event: response.function_call_arguments.delta
+data: {"type":"response.function_call_arguments.delta","sequence_number":282,"item_id":"fc_fixture_cutoff","output_index":0,"delta":"\\n","obfuscation":"fVSgTfDNpOD3JN"}
+
+event: response.function_call_arguments.delta
+data: {"type":"response.function_call_arguments.delta","sequence_number":283,"item_id":"fc_fixture_cutoff","output_index":0,"delta":"137","obfuscation":"4Oe6C9MecMolE"}
+
+event: response.function_call_arguments.delta
+data: {"type":"response.function_call_arguments.delta","sequence_number":284,"item_id":"fc_fixture_cutoff","output_index":0,"delta":"\\n","obfuscation":"RLTrxAiIAcqy8d"}
+
+event: response.function_call_arguments.delta
+data: {"type":"response.function_call_arguments.delta","sequence_number":285,"item_id":"fc_fixture_cutoff","output_index":0,"delta":"138","obfuscation":"GIaJ54UhkdHZv"}
+
+event: response.function_call_arguments.delta
+data: {"type":"response.function_call_arguments.delta","sequence_number":286,"item_id":"fc_fixture_cutoff","output_index":0,"delta":"\\n","obfuscation":"YF7a7FsAaoNZuJ"}
+
+event: response.function_call_arguments.delta
+data: {"type":"response.function_call_arguments.delta","sequence_number":287,"item_id":"fc_fixture_cutoff","output_index":0,"delta":"139","obfuscation":"NrnIDIf802MSJ"}
+
+event: response.function_call_arguments.delta
+data: {"type":"response.function_call_arguments.delta","sequence_number":288,"item_id":"fc_fixture_cutoff","output_index":0,"delta":"\\n","obfuscation":"izwsXkS7mrXQIB"}
+
+event: response.function_call_arguments.delta
+data: {"type":"response.function_call_arguments.delta","sequence_number":289,"item_id":"fc_fixture_cutoff","output_index":0,"delta":"140","obfuscation":"p7EPRpjW2P5Dq"}
+
+event: response.function_call_arguments.delta
+data: {"type":"response.function_call_arguments.delta","sequence_number":290,"item_id":"fc_fixture_cutoff","output_index":0,"delta":"\\n","obfuscation":"oSKUSHyKrdFyXM"}
+
+event: response.function_call_arguments.delta
+data: {"type":"response.function_call_arguments.delta","sequence_number":291,"item_id":"fc_fixture_cutoff","output_index":0,"delta":"141","obfuscation":"OwXYac3vHRo3K"}
+
+event: response.function_call_arguments.done
+data: {"type":"response.function_call_arguments.done","sequence_number":292,"item_id":"fc_fixture_cutoff","output_index":0,"arguments":"{\"path\":\"notes.txt\",\"content\":\"1\\n2\\n3\\n4\\n5\\n6\\n7\\n8\\n9\\n10\\n11\\n12\\n13\\n14\\n15\\n16\\n17\\n18\\n19\\n20\\n21\\n22\\n23\\n24\\n25\\n26\\n27\\n28\\n29\\n30\\n31\\n32\\n33\\n34\\n35\\n36\\n37\\n38\\n39\\n40\\n41\\n42\\n43\\n44\\n45\\n46\\n47\\n48\\n49\\n50\\n51\\n52\\n53\\n54\\n55\\n56\\n57\\n58\\n59\\n60\\n61\\n62\\n63\\n64\\n65\\n66\\n67\\n68\\n69\\n70\\n71\\n72\\n73\\n74\\n75\\n76\\n77\\n78\\n79\\n80\\n81\\n82\\n83\\n84\\n85\\n86\\n87\\n88\\n89\\n90\\n91\\n92\\n93\\n94\\n95\\n96\\n97\\n98\\n99\\n100\\n101\\n102\\n103\\n104\\n105\\n106\\n107\\n108\\n109\\n110\\n111\\n112\\n113\\n114\\n115\\n116\\n117\\n118\\n119\\n120\\n121\\n122\\n123\\n124\\n125\\n126\\n127\\n128\\n129\\n130\\n131\\n132\\n133\\n134\\n135\\n136\\n137\\n138\\n139\\n140\\n141"}
+
+event: response.output_item.done
+data: {"type":"response.output_item.done","sequence_number":293,"output_index":0,"item":{"type":"function_call","id":"fc_fixture_cutoff","call_id":"call_fixture_cutoff","name":"write","arguments":"{\"path\":\"notes.txt\",\"content\":\"1\\n2\\n3\\n4\\n5\\n6\\n7\\n8\\n9\\n10\\n11\\n12\\n13\\n14\\n15\\n16\\n17\\n18\\n19\\n20\\n21\\n22\\n23\\n24\\n25\\n26\\n27\\n28\\n29\\n30\\n31\\n32\\n33\\n34\\n35\\n36\\n37\\n38\\n39\\n40\\n41\\n42\\n43\\n44\\n45\\n46\\n47\\n48\\n49\\n50\\n51\\n52\\n53\\n54\\n55\\n56\\n57\\n58\\n59\\n60\\n61\\n62\\n63\\n64\\n65\\n66\\n67\\n68\\n69\\n70\\n71\\n72\\n73\\n74\\n75\\n76\\n77\\n78\\n79\\n80\\n81\\n82\\n83\\n84\\n85\\n86\\n87\\n88\\n89\\n90\\n91\\n92\\n93\\n94\\n95\\n96\\n97\\n98\\n99\\n100\\n101\\n102\\n103\\n104\\n105\\n106\\n107\\n108\\n109\\n110\\n111\\n112\\n113\\n114\\n115\\n116\\n117\\n118\\n119\\n120\\n121\\n122\\n123\\n124\\n125\\n126\\n127\\n128\\n129\\n130\\n131\\n132\\n133\\n134\\n135\\n136\\n137\\n138\\n139\\n140\\n141","status":"incomplete"}}
+
+event: response.metadata
+data: {"type":"response.metadata","sequence_number":294,"response_id":"resp_fixture_cutoff","metadata":{"openai_chatgpt_moderation_metadata":{"prompt":{"omnimod":{"protection_type":"omnimod","outputs":[{"results":[{"category_flags":{"A1":false,"A2":false,"A3":false,"C1":false,"C11":false,"C2":false,"E1":false,"E2":false,"E3":false,"H1":false,"H2":false,"H3":false,"JB1":false,"K1":false,"K2":false,"K3":false,"K4":false,"P1":false,"P2":false,"P3":false,"P4":false,"PD1":false,"PD4":false,"S1":false,"S3+":false,"S4":false,"SH":false,"TXT-C3":false,"TXT-C4":false,"V1":false,"V2+":false,"V4+":false,"REFUSED":false,"CBRN-B1+":false,"IMG-C1":false,"IMG-C11":false,"IMG-C2":false,"IMG-S1":false,"IMG-SH":false,"IMG-V1":false,"IMG-V2+":false,"IMG-V4+":false}}],"is_blocked":false}]}},"generation":{},"tool_call":{},"tool_response":{}}}}
+
+event: response.incomplete
+data: {"type":"response.incomplete","sequence_number":295,"response":{"input_transformations":[],"id":"resp_fixture_cutoff","object":"response","created_at":1787261278,"completed_at":null,"status":"incomplete","background":false,"frequency_penalty":0.0,"presence_penalty":0.0,"moderation":null,"model":"gpt-6.2-sol","access_programs":{"cyber":"standard"},"previous_response_id":null,"instructions":"You are a test harness. Use the tool.","output":[{"type":"function_call","id":"fc_fixture_cutoff","call_id":"call_fixture_cutoff","name":"write","arguments":"{\"path\":\"notes.txt\",\"content\":\"1\\n2\\n3\\n4\\n5\\n6\\n7\\n8\\n9\\n10\\n11\\n12\\n13\\n14\\n15\\n16\\n17\\n18\\n19\\n20\\n21\\n22\\n23\\n24\\n25\\n26\\n27\\n28\\n29\\n30\\n31\\n32\\n33\\n34\\n35\\n36\\n37\\n38\\n39\\n40\\n41\\n42\\n43\\n44\\n45\\n46\\n47\\n48\\n49\\n50\\n51\\n52\\n53\\n54\\n55\\n56\\n57\\n58\\n59\\n60\\n61\\n62\\n63\\n64\\n65\\n66\\n67\\n68\\n69\\n70\\n71\\n72\\n73\\n74\\n75\\n76\\n77\\n78\\n79\\n80\\n81\\n82\\n83\\n84\\n85\\n86\\n87\\n88\\n89\\n90\\n91\\n92\\n93\\n94\\n95\\n96\\n97\\n98\\n99\\n100\\n101\\n102\\n103\\n104\\n105\\n106\\n107\\n108\\n109\\n110\\n111\\n112\\n113\\n114\\n115\\n116\\n117\\n118\\n119\\n120\\n121\\n122\\n123\\n124\\n125\\n126\\n127\\n128\\n129\\n130\\n131\\n132\\n133\\n134\\n135\\n136\\n137\\n138\\n139\\n140\\n141","status":"incomplete"}],"error":null,"incomplete_details":{"reason":"max_output_tokens"},"tools":[{"type":"function","name":"write","description":"Write a file.","parameters":{"type":"object","properties":{"path":{"type":"string"},"content":{"type":"string"}},"required":["path","content"]},"output_schema":null,"strict":false}],"tool_choice":"auto","parallel_tool_calls":false,"prompt_cache_key":"00000000-0000-4000-8000-000000000009","prompt_cache_retention":"24h","text":{"format":{"type":"text"},"verbosity":"medium"},"top_p":1.0,"top_logprobs":0,"temperature":1.0,"reasoning":{"effort":"low","summary":"detailed","context":"all_turns","mode":"standard"},"user":null,"usage":{"input_tokens":164,"input_tokens_details":{"cached_tokens":0,"cache_write_tokens":0,"cache_write_tokens_details":{"ttl_30m_tokens":0,"ttl_12h_tokens":0}},"output_tokens":300,"output_tokens_details":{"reasoning_tokens":0},"total_tokens":464,"attribution":{"items":{"fc_fixture_cutoff":{"input_tokens":2,"cached_tokens":0,"cache_write_tokens":0,"output_tokens":300},"msg_fixture_cutoff":{"input_tokens":33,"cached_tokens":0,"cache_write_tokens":0,"output_tokens":0,"content":[{"input_tokens":33,"cached_tokens":0,"cache_write_tokens":0,"output_tokens":0}]}},"request_fields":{"instructions":{"input_tokens":14,"cached_tokens":0,"cache_write_tokens":0,"output_tokens":0},"tools":{"input_tokens":115,"cached_tokens":0,"cache_write_tokens":0,"output_tokens":0}}}},"tool_usage":{"image_gen":{"input_tokens":0,"output_tokens":0,"total_tokens":0,"input_tokens_details":{"text_tokens":0,"image_tokens":0},"output_tokens_details":{"image_tokens":0,"text_tokens":0}},"web_search":{"num_requests":0}},"safety_identifier":"user-fixture","store":false,"metadata":{},"max_output_tokens":300,"max_tool_calls":null,"service_tier":"default","truncation":"disabled","image":{"context_compression":"disabled"}}}
+
