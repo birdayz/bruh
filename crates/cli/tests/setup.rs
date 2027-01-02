@@ -134,8 +134,10 @@ fn a_new_user_enters_a_key_and_gets_an_answer_in_both_terminals() {
         shows(&mut pty, "✗ deepseek: API key refused (401 Unauthorized)");
         for (cols, rows) in [(60, 16), (80, 24)] {
             pty.resize_repainted(cols, rows);
-            shows(&mut pty, "Esc back");
-            shows(&mut pty, "Ctrl-S save anyway");
+            pty.until_volatile_within(WAIT, |vt| {
+                let footer = vt.row(usize::from(rows - 2));
+                footer.contains("Ctrl-S save anyway") && footer.ends_with("Esc back")
+            });
         }
         assert!(!home.path().join(".bruh/credentials.json").exists());
         pty.send(b"\x15");

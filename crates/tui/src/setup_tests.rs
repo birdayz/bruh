@@ -279,6 +279,12 @@ async fn server_hints_survive_a_refusal_and_resize_in_both_shells() {
             let card = panel::compact(|| drawn(&mut setup, width - 4, height * 85 / 100));
             for shown in [full, card] {
                 let footer = shown.lines().find(|line| line.contains("Enter")).unwrap();
+                let enter = if failed {
+                    "Enter retry"
+                } else {
+                    "Enter check and start"
+                };
+                assert!(footer.contains(enter), "{shown}");
                 assert!(footer.contains("Tab next"), "{shown}");
                 assert!(footer.ends_with("Esc back"), "{shown}");
                 assert_eq!(footer.contains("Ctrl-S save anyway"), failed, "{shown}");

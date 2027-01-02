@@ -401,8 +401,9 @@ reason and how to run setup, without choosing a different provider.
 Both terminals share one implementation, a `bruh_tui::overlays` panel: full-screen
 draws it as a window, inline on the alternate screen. At first run the same panel
 runs before there is a conversation. The selected description or account status
-uses the same contrast as the provider name. At 60×16 and larger, the footer
-shows each shortcut and its full action, including Esc, even after a resize.
+uses the same contrast as the provider name. At 60×16 and larger, the connection
+form shows each shortcut and its full action, including Esc, even after a
+failed check or a resize.
 Setup includes sign-in through the `SignIn` overlay of both terminals.
 The browser has one component, used on the home page
 and in its dialog. No frontend decides what a provider needs, what counts as
