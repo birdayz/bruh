@@ -247,7 +247,14 @@ the key to its filters. Pages are bounded; no OFFSET and no transcript reads.
 Live activity can move entries ahead of an existing cursor; refresh starts a new
 traversal. Rename does not change conversation activity.
 
-**implemented.** Interactive startup presents a welcome block with a highlighted
+The full-screen terminal shows the selected model and reasoning effort (or
+`default` when no effort is selected) in the empty root conversation, with
+Ctrl-P to change them. They remain visible while the setup greeting replaces
+the status bar. The opening frame does not guess the selection. On narrow
+screens, the status bar keeps the phase intact and drops the provider prefix
+before shortening the model.
+
+**implemented.** Inline interactive startup presents a welcome block with a highlighted
 `bruh` heading and version, the selected model and working directory, the session
 path, and loaded instruction paths under a single `instructions` label. A light
 left-hand border groups the rows without imposing a fixed width on paths. Labels

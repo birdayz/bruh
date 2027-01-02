@@ -356,36 +356,48 @@ impl App {
         self.map.rows = vec![None; area.height as usize];
         let key = |k: &'static str| Span::styled(k, Style::default().fg(theme::ACCENT));
         let what = |w: &'static str| Span::styled(w, Style::default().fg(theme::DIM));
-        let lines = [
-            Line::from(Span::styled(
-                "bruh",
-                Style::default()
-                    .fg(theme::TEXT)
-                    .add_modifier(Modifier::BOLD),
-            )),
-            Line::default(),
-            Line::from(vec![
-                key(":"),
-                what(" commands     "),
-                key("Ctrl-S"),
-                what(" sessions     "),
-                key("F1"),
-                what(" keys"),
-            ]),
-        ];
-        let opening = [
-            Line::from(Span::styled(
-                "bruh",
-                Style::default()
-                    .fg(theme::TEXT)
-                    .add_modifier(Modifier::BOLD),
-            )),
-            Line::from(Span::styled(
-                "opening the session…",
-                Style::default().fg(theme::DIM),
-            )),
-        ];
-        let lines: &[Line] = if self.opening { &opening } else { &lines };
+        let mut lines = vec![Line::from(Span::styled(
+            "bruh",
+            Style::default()
+                .fg(theme::TEXT)
+                .add_modifier(Modifier::BOLD),
+        ))];
+        if self.opening {
+            lines.push(Line::from(what("opening the session…")));
+        } else {
+            if area.height >= 6 {
+                lines.push(Line::default());
+            }
+            if self.viewed().is_none() {
+                for (label, value) in [
+                    ("Model  ", &self.status.model),
+                    ("Reasoning  ", &self.status.effort),
+                ] {
+                    let room = usize::from(area.width).saturating_sub(label.len());
+                    lines.push(Line::from(vec![
+                        what(label),
+                        Span::styled(
+                            bruh_tui::clip_columns(value, room),
+                            Style::default().fg(theme::TEXT),
+                        ),
+                    ]));
+                }
+                if area.height >= 6 {
+                    lines.push(Line::default());
+                }
+            }
+            let mut hints = Line::from(vec![key("F1"), what(" keys")]);
+            for (shortcut, label) in [
+                ("Ctrl-S", " sessions   "),
+                ("Ctrl-P", " model   "),
+                (":", " commands   "),
+            ] {
+                if hints.width() + shortcut.len() + label.len() <= usize::from(area.width) {
+                    hints.spans.splice(0..0, [key(shortcut), what(label)]);
+                }
+            }
+            lines.push(hints);
+        }
         let top = area.y + area.height.saturating_sub(lines.len() as u16) / 2;
         for (i, line) in lines.iter().take(area.height as usize).enumerate() {
             let w = (line.width() as u16).min(area.width);
@@ -695,6 +707,7 @@ impl App {
             right.push(Span::styled("  ·  ", Style::default().fg(theme::DIM)));
         }
         // On a narrow bar a goal's state goes before the totals.
+        let totals_start = right.len();
         if plugins_width == 0 || area.width >= 72 {
             right.push(Span::styled(
                 format!("{}↑ {}↓", abbrev(input), abbrev(self.status.cost.output)),
@@ -702,6 +715,7 @@ impl App {
             ));
             right.push(Span::styled("  ·  ", Style::default().fg(theme::DIM)));
         }
+        let totals = totals_start..right.len();
         let context = self.status.context.unwrap_or(self.status.cost.context);
         let mut provider = self.status.provider.clone();
         let mut model = self.status.model.clone();
@@ -744,27 +758,44 @@ impl App {
             right.clear();
         }
         let sep = || Span::styled(" ❯ ", Style::default().fg(theme::DIM));
-        let mut left = vec![
-            Span::styled(
-                pill,
-                Style::default()
-                    .fg(theme::INK)
-                    .bg(colour)
-                    .add_modifier(Modifier::BOLD),
-            ),
-            Span::raw(" "),
-            Span::styled(provider.label(), Style::default().fg(theme::MUTED)),
-            Span::styled("/", Style::default().fg(theme::DIM)),
-            Span::styled(model, Style::default().fg(theme::TEXT)),
-        ];
-        if effort != "default" {
-            left.push(Span::styled(
-                format!(" · {effort}"),
-                Style::default().fg(theme::MUTED),
-            ));
-        }
-        if self.opening {
-            left.truncate(1);
+        let mut left = vec![Span::styled(
+            pill,
+            Style::default()
+                .fg(theme::INK)
+                .bg(colour)
+                .add_modifier(Modifier::BOLD),
+        )];
+        if !self.opening {
+            let provider = provider.label();
+            let effort = if effort == "default" {
+                String::new()
+            } else {
+                format!(" · {effort}")
+            };
+            let available = usize::from(area.width.saturating_sub(pill_width + 2));
+            let room =
+                |right: &[Span]| available.saturating_sub(right.iter().map(Span::width).sum());
+            let effort_width = wrap::width(&effort);
+            let needed = wrap::width(&model) + effort_width;
+            // Give up the provider prefix, then token totals, before cutting
+            // the model. Search feedback must never cut into the phase pill.
+            if needed > room(&right) {
+                right.drain(totals);
+            }
+            let space = room(&right);
+            // Don't show an unrecognizable sliver alongside a long message.
+            if space >= needed || space >= 8 + effort_width {
+                left.push(Span::raw(" "));
+                if space > needed + wrap::width(&provider) {
+                    left.push(Span::styled(provider, Style::default().fg(theme::MUTED)));
+                    left.push(Span::styled("/", Style::default().fg(theme::DIM)));
+                }
+                left.push(Span::styled(
+                    clip_start(&model, space - effort_width),
+                    Style::default().fg(theme::TEXT),
+                ));
+                left.push(Span::styled(effort, Style::default().fg(theme::MUTED)));
+            }
         }
         // Agents and tasks get the room the state, the model and the counts
         // leave; a message takes it from them, and goes at the next key.
@@ -774,7 +805,10 @@ impl App {
             right.splice(0..0, self.beside_spans(area.width as usize, room));
         }
         let right_line = Line::from(right);
-        let right_width = right_line.width() as u16;
+        let right_width = right_line
+            .width()
+            .min(usize::from(area.width.saturating_sub(pill_width + 1)))
+            as u16;
         // What is left goes to the directory, cut from its start, and the title.
         let used = Line::from(left.clone()).width() as u16 + 3;
         let room = area.width.saturating_sub(used + right_width + 2) as usize;

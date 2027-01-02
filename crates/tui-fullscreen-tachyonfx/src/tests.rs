@@ -1363,6 +1363,68 @@ fn an_empty_session_says_where_the_keys_are() {
 }
 
 #[test]
+fn empty_conversation_names_the_live_model_and_effort_even_after_setup() {
+    let mut app = app();
+    app.load(&[], 0);
+    let mut terminal = Terminal::new(TestBackend::new(60, 16)).unwrap();
+    app.opening = true;
+    let opening = draw(&mut app, &mut terminal);
+    assert!(opening.contains("opening the session…"));
+    assert!(!opening.contains("Reasoning"));
+    app.opening = false;
+    let shown = draw(&mut app, &mut terminal);
+    assert!(shown.contains("Model  mock-1"), "{shown}");
+    assert!(shown.contains("Reasoning  default"), "{shown}");
+    assert!(shown.contains("Ctrl-P model"), "{shown}");
+
+    let mut status = app.root_status();
+    status.model = "example-large-instruct-v1".into();
+    status.effort = "high".into();
+    app.status_update(&status, true);
+    app.message = Some("First session".into());
+    app.setup_greeting = app.message.clone();
+    let shown = draw(&mut app, &mut terminal);
+    assert!(shown.contains("First session"), "{shown}");
+    assert!(
+        shown.contains("Model  example-large-instruct-v1"),
+        "{shown}"
+    );
+    assert!(shown.contains("Reasoning  high"), "{shown}");
+
+    let mut small = Terminal::new(TestBackend::new(20, 12)).unwrap();
+    let shown = draw(&mut app, &mut small);
+    assert!(shown.contains("Model  example-larg…"), "{shown}");
+    assert!(shown.contains("Reasoning  high"), "{shown}");
+    assert!(shown.contains("F1 keys"), "{shown}");
+}
+
+#[test]
+fn narrow_status_keeps_the_phase_and_prioritizes_model_over_provider() {
+    let mut app = app();
+    app.load(&[user("hello")], 1);
+    app.status.provider = ProviderId::new("example-provider", "local");
+    app.status.model = "example-large-instruct-v1".into();
+    app.status.effort = "high".into();
+    app.status.window = Some(200_000);
+    app.status.phase = pb::Phase::PHASE_AWAITING_PROVIDER;
+    let mut terminal = Terminal::new(TestBackend::new(60, 16)).unwrap();
+    let shown = draw(&mut app, &mut terminal);
+    let bar = shown.lines().last().unwrap();
+    assert!(
+        bar.contains(" thinking  example-large-instruct-v1 · high"),
+        "{bar}"
+    );
+    assert!(bar.contains("0/200k 0%"), "{bar}");
+    app.message = Some("n/N next/previous · Esc close".into());
+    let shown = draw(&mut app, &mut terminal);
+    let bar = shown.lines().last().unwrap();
+    assert!(
+        bar.contains(" thinking ") && bar.contains("n/N next/previous · Esc close"),
+        "{bar}"
+    );
+}
+
+#[test]
 fn resizing_clears_a_selection_on_a_reflowed_table_row() {
     use crate::app::{Pos, Selection};
 

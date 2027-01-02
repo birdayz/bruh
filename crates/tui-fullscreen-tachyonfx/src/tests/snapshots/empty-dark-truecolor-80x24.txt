@@ -1,18 +1,26 @@
 
                                       bruh
-                   : commands     Ctrl-S sessions     F1 keys
+                                 Model  mock-1
+                               Reasoning  default
+             : commands   Ctrl-P model   Ctrl-S sessions   F1 keys
 ▎
 ▎ Message bruh
 ▎
  idle  mock/mock-1 ❯ /work                                          0↑ 0↓  ·  0
 --- styles
- 8  38..42  #c0caf5 on Reset bold
-10  19..20  #7aa2f7 on Reset
-10  20..34  #7d89b0 on Reset
-10  34..40  #7aa2f7 on Reset
-10  40..54  #7d89b0 on Reset
-10  54..56  #7aa2f7 on Reset
-10  56..61  #7d89b0 on Reset
+ 6  38..42  #c0caf5 on Reset bold
+ 8  33..40  #7d89b0 on Reset
+ 8  40..46  #c0caf5 on Reset
+ 9  31..42  #7d89b0 on Reset
+ 9  42..49  #c0caf5 on Reset
+11  13..14  #7aa2f7 on Reset
+11  14..26  #7d89b0 on Reset
+11  26..32  #7aa2f7 on Reset
+11  32..41  #7d89b0 on Reset
+11  41..47  #7aa2f7 on Reset
+11  47..59  #7d89b0 on Reset
+11  59..61  #7aa2f7 on Reset
+11  61..66  #7d89b0 on Reset
 20   0..1   #7aa2f7 on #24283b
 20   1..79  Reset on #24283b
 21   0..1   #7aa2f7 on #24283b
