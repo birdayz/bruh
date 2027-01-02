@@ -777,7 +777,7 @@ impl App {
                 .add_modifier(Modifier::BOLD),
         )];
         if !self.opening {
-            let effort = if effort == "default" {
+            let mut effort = if effort == "default" {
                 String::new()
             } else {
                 format!(" · {effort}")
@@ -785,7 +785,7 @@ impl App {
             let available = usize::from(area.width.saturating_sub(pill_width + 2));
             let room =
                 |right: &[Span]| available.saturating_sub(right.iter().map(Span::width).sum());
-            let effort_width = wrap::width(&effort);
+            let mut effort_width = wrap::width(&effort);
             // A queued selection marks both fields. Share one marker rather
             // than letting two markers crowd out the model identifier.
             let mut model = model.as_str();
@@ -807,7 +807,19 @@ impl App {
                 right.drain(totals);
             }
             let space = room(&right);
-            // Don't show an unrecognizable sliver alongside a long message.
+            // If a long effort would crowd out the entire selection, use a
+            // single space. At least retain the model and any pending mark.
+            if space < needed && space < 8 + effort_width {
+                if space + 2 >= needed {
+                    effort = effort.replacen(" · ", " ", 1);
+                } else if effort.ends_with(" (pending)") {
+                    effort = " (pending)".into();
+                } else {
+                    effort.clear();
+                }
+                effort_width = wrap::width(&effort);
+            }
+            let needed = wrap::width(model) + effort_width;
             if space >= needed || space >= 8 + effort_width {
                 left.push(Span::raw(" "));
                 if space > needed + wrap::width(&provider) {

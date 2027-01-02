@@ -1481,6 +1481,16 @@ fn a_queued_selection_reaches_the_welcome_and_shares_one_marker_on_a_narrow_bar(
     assert!(shown.contains("Reasoning  high (pending)"), "{shown}");
     let bar = shown.lines().last().unwrap();
     assert!(bar.contains("mock-2 · high (pending)"), "{bar}");
+    let mut desired = app.beside.inbox.desired.as_option().unwrap().clone();
+    desired.effort_label = Some("default".into());
+    app.load(&[user("hello")], 1);
+    app.status.context = Some(100);
+    app.status.phase = pb::Phase::PHASE_AWAITING_PROVIDER;
+    app.beside.inbox.desired = desired.into();
+    let mut short = Terminal::new(TestBackend::new(40, 10)).unwrap();
+    let shown = draw(&mut app, &mut short);
+    let bar = shown.lines().last().unwrap();
+    assert!(bar.contains("mock-2 default (pending)"), "{bar}");
 }
 
 #[test]
