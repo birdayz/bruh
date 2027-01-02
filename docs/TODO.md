@@ -43,9 +43,10 @@ installer separately against the release draft.
   reviewed commit, verify the signed draft assets and test the installer
   against the draft in a clean environment. Verified the [signed build](https://github.com/birdayz/bruh/actions/runs/53342986801)
   with signature enforcement on Linux x86_64 and provenance for all three archives.
-- [ ] Publish only after explicit approval. Merge the release PR preserving
+- [x] Publish only after explicit approval. Merge the release PR preserving
   the tag, and remove the pre-release labels from the site and footer.
-- [ ] Verify the public README installer and AUR instructions on clean systems.
+- [x] Verify the public README installer and AUR instructions on clean systems.
+  Both the shell installer and `yay -S bruh-bin` reported `0.1.0 (a3497da5dad3)`.
 
 ### After launch
 
