@@ -71,8 +71,10 @@ to the terminal (`theme::Output`), detected once before the first frame:
   colour, a cell whose background stood out (a selection, a flash, a pill)
   is drawn in reverse video.
 
-Tool labels and errors use the theme’s cyan and red unless the `ansi` syntax
-scheme is selected. Other named and indexed colours pass through.
+On rows shared with the inline terminal, tool cards adapt named cyan and
+red to the theme, except for bold agent names or with the `ansi` syntax
+scheme. Full-screen headings and expanded raw output have their own styles.
+Other named and indexed colours pass through.
 Colours the `palette` section configures for code, syntax and agents are
 drawn as written on a light background (`Output::kept`), only approximated
 with fewer colours. One equal to a built-in role's or the colour scheme's

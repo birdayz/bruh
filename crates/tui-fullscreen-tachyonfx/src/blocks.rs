@@ -739,7 +739,10 @@ fn outdent(mut line: Line<'static>, n: usize) -> Line<'static> {
 fn card_line(mut line: Line<'static>, syntax: &bruh_tui::SyntaxPalette) -> Line<'static> {
     if !syntax.uses_ansi() {
         let adapt = |style: &mut Style| match style.fg {
-            Some(Color::Cyan) => style.fg = Some(theme::CYAN),
+            // A bold agent name can also be cyan; keep its identity colour.
+            Some(Color::Cyan) if !style.add_modifier.contains(Modifier::BOLD) => {
+                style.fg = Some(theme::CYAN);
+            }
             Some(Color::Red) => style.fg = Some(theme::ERR),
             _ => {}
         };
