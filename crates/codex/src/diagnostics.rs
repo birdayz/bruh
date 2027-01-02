@@ -229,11 +229,13 @@ pub(crate) fn model_summary(error: &anyhow::Error) -> String {
     if error.downcast_ref::<crate::auth::Refused>().is_some() {
         return "codex: token refused; run `bruh providers codex/<name> login` to renew".into();
     }
-    if error
-        .downcast_ref::<bruh_core::provider::ResponseFailure>()
-        .is_some()
-    {
-        return "codex: terminal response could not be used".into();
+    if let Some(failure) = error.downcast_ref::<bruh_core::provider::ResponseFailure>() {
+        return if failure.is_truncated() {
+            "codex: response cut off at the output limit (max_output_tokens)"
+        } else {
+            "codex: terminal response could not be used"
+        }
+        .into();
     }
     if error.downcast_ref::<crate::Interrupted>().is_some() {
         return "codex: stream interrupted".into();

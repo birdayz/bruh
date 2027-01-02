@@ -2092,7 +2092,7 @@ async fn the_agent_resamples_a_recorded_output_limit_stop_with_a_notice_on_both_
         assert_eq!(agent.cost().steps, 2, "{backend:?}");
         assert_eq!(
             agent.cost().output,
-            300 + 83,
+            300 + 6,
             "{backend:?}: the cut-off is paid for"
         );
         assert_eq!(
@@ -2174,13 +2174,13 @@ async fn a_completed_response_after_a_cut_off_item_fails_on_both_http_clients() 
 }
 
 #[tokio::test]
-async fn a_completed_response_after_a_cut_off_message_fails_on_both_http_clients() {
-    // The SDK's message type drops `status`, so only the raw-frame count
+async fn a_completed_response_after_cut_off_reasoning_fails_on_both_http_clients() {
+    // The SDK's reasoning type has no `status`, so only the raw-frame count
     // catches this on the upstream client.
     let events = [
-        json!({"type": "response.output_item.done", "output_index": 0, "item": {"type": "message",
-            "id": "msg_cut", "role": "assistant", "status": "incomplete",
-            "content": [{"type": "output_text", "text": "half a sent"}]}}),
+        json!({"type": "response.output_item.done", "output_index": 0, "item": {"type": "reasoning",
+            "id": "rs_cut", "status": "incomplete", "summary": [], "encrypted_content": "opaque"}}),
+        message(),
         completed(usage()),
     ];
     for backend in [crate::ClientBackend::Native, crate::ClientBackend::Upstream] {
