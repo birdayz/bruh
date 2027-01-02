@@ -244,6 +244,56 @@ async fn one_screen_groups_providers_and_one_enter_takes_what_was_found() {
 }
 
 #[tokio::test]
+async fn selected_description_and_detected_account_match_the_name() {
+    let host = host(vec![]);
+    let mut setup = open(&host, None).await;
+    for description in ["key in GEMINI_API_KEY", "Kimi membership"] {
+        let mut term = Terminal::new(TestBackend::new(60, 16)).unwrap();
+        term.draw(|frame| setup.draw(frame)).unwrap();
+        let buffer = term.backend().buffer();
+        let row = (0..16).find(|&y| buffer[(2, y)].symbol() == "›").unwrap();
+        let name = &buffer[(4, row)];
+        assert_eq!(name.bg, panel::SELECTION);
+        assert!(!name.modifier.contains(ratatui::style::Modifier::DIM));
+        let text: String = (0..60).map(|x| buffer[(x, row)].symbol()).collect();
+        assert!(text.contains(description), "{text}");
+        for x in 4..text.trim_end().chars().count() as u16 {
+            assert_eq!(buffer[(x, row)].style(), name.style(), "{text}");
+        }
+        press(&mut setup, KeyCode::Down);
+    }
+}
+
+#[tokio::test]
+async fn server_hints_survive_a_refusal_and_resize_in_both_shells() {
+    let host = host(vec![problem("wrong key")]);
+    let mut setup = open(&host, Some("server")).await;
+    for failed in [false, true] {
+        if failed {
+            press(&mut setup, KeyCode::Enter);
+            assert_eq!(advance(&mut setup).await, Step::Stay);
+        }
+        for (width, height) in [(80, 24), (60, 16), (80, 24)] {
+            let full = drawn(&mut setup, width, height);
+            // Live fullscreen cards leave two columns on each side and occupy 85% of the height.
+            let card = panel::compact(|| drawn(&mut setup, width - 4, height * 85 / 100));
+            for shown in [full, card] {
+                let footer = shown.lines().find(|line| line.contains("Enter")).unwrap();
+                let enter = if failed {
+                    "Enter retry"
+                } else {
+                    "Enter check and start"
+                };
+                assert!(footer.contains(enter), "{shown}");
+                assert!(footer.contains("Tab next"), "{shown}");
+                assert!(footer.ends_with("Esc back"), "{shown}");
+                assert_eq!(footer.contains("Ctrl-S save anyway"), failed, "{shown}");
+            }
+        }
+    }
+}
+
+#[tokio::test]
 async fn a_key_is_masked_kept_after_a_refusal_and_can_be_saved_anyway() {
     let host = host(vec![problem("401: this key\nwas revoked"), saved("m")]);
     // --setup --provider starts on this one directly.

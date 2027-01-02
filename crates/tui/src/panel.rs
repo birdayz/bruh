@@ -39,10 +39,14 @@ pub fn selected() -> Style {
 }
 
 pub fn hints(bindings: &[(&str, &str)]) -> Line<'static> {
+    separated_hints(bindings, "  ·  ")
+}
+
+pub fn separated_hints(bindings: &[(&str, &str)], separator: &'static str) -> Line<'static> {
     let mut spans = Vec::new();
     for (i, (key, label)) in bindings.iter().enumerate() {
         if i > 0 {
-            spans.push(Span::styled("  ·  ", muted()));
+            spans.push(Span::styled(separator, muted()));
         }
         spans.push(Span::styled(key.to_string(), Style::default().fg(ACCENT)));
         spans.push(Span::styled(format!(" {label}"), muted()));

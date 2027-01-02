@@ -554,14 +554,14 @@ impl Setup {
             }
             let mark = if chosen { "› " } else { "  " };
             let name = format!("{mark}{:<column$}  ", row.label);
-            let mut line = Line::from(vec![
-                Span::raw(name),
-                Span::styled(what.clone(), panel::muted()),
-            ]);
-            if chosen {
-                line = line.style(panel::selected());
-            }
-            lines.push(line);
+            lines.push(if chosen {
+                Line::styled(format!("{name}{what}"), panel::selected())
+            } else {
+                Line::from(vec![
+                    Span::raw(name),
+                    Span::styled(what.clone(), panel::muted()),
+                ])
+            });
         }
         (lines, at)
     }
@@ -694,27 +694,36 @@ impl Overlay for Setup {
                 vec![("Enter", "check again"), ("Esc", "back")]
             }
             View::Connect(_) => {
-                let mut hints = vec![("Enter", "check and start")];
+                let enter = if self.can_save_anyway() {
+                    "retry"
+                } else {
+                    "check and start"
+                };
+                let mut hints = vec![("Enter", enter)];
                 if self
                     .row()
                     .is_some_and(|row| row.takes_key && row.address.is_some())
                 {
-                    hints.push(("Tab", "next field"));
+                    hints.push(("Tab", "next"));
                 }
                 hints.push(("Esc", "back"));
                 hints
             }
         };
-        if self.can_save_anyway() {
+        let hints = if self.can_save_anyway() {
+            // Four actions must still fit a 60-column terminal's 52-column card body.
             hints.insert(1, ("Ctrl-S", "save anyway"));
-        }
+            panel::separated_hints(&hints, "  ")
+        } else {
+            panel::hints(&hints)
+        };
         let (title, subtitle) = match &self.view {
             View::List | View::SignIn(_) => ("Set up a provider".to_string(), ""),
             View::Connect(_) => (label, "Set up a provider"),
             View::Requirements(_) => (label, "Requirements"),
             View::Models(_) => (label, "Choose a model"),
         };
-        let area = panel::shell(frame, title, subtitle, panel::hints(&hints));
+        let area = panel::shell(frame, title, subtitle, hints);
         let status = self.status();
         // The status wraps; it is short, or worth the room.
         let width = area.width.max(1) as usize;
