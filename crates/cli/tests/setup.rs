@@ -132,6 +132,11 @@ fn a_new_user_enters_a_key_and_gets_an_answer_in_both_terminals() {
         pty.send(&key::paste(BAD));
         pty.send(key::ENTER);
         shows(&mut pty, "✗ deepseek: API key refused (401 Unauthorized)");
+        for (cols, rows) in [(60, 16), (80, 24)] {
+            pty.resize_repainted(cols, rows);
+            shows(&mut pty, "Esc back");
+            shows(&mut pty, "Ctrl-S save anyway");
+        }
         assert!(!home.path().join(".bruh/credentials.json").exists());
         pty.send(b"\x15");
         pty.send(&key::paste(GOOD));
