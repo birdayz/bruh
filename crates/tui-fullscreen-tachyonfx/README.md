@@ -8,6 +8,10 @@ Ratatui draws the viewport; tachyonfx adds short effects.
 Markdown links in assistant messages use native terminal hyperlinks (OSC 8).
 Use your terminal's link picker to open them. Copying text keeps the label.
 
+A `✘` beside a tool card’s chevron means the tool failed. Within a script,
+a `✘` on an activity row marks a nested failure, even if the script handled
+it and returned successfully.
+
 Ctrl-G or `:panel` toggles live session sections, beside the transcript on wide
 screens and over it on narrow ones. Scroll the panel with Alt-↑/↓ or the wheel
 over it. Terminal prompts do not request sections automatically; ask the agent
@@ -67,7 +71,10 @@ to the terminal (`theme::Output`), detected once before the first frame:
   colour, a cell whose background stood out (a selection, a flash, a pill)
   is drawn in reverse video.
 
-Named and indexed colours are the terminal's already and pass through.
+On rows shared with the inline terminal, tool cards adapt named cyan and
+red to the theme, except for bold agent names or with the `ansi` syntax
+scheme. Full-screen headings and expanded raw output have their own styles.
+Other named and indexed colours pass through.
 Colours the `palette` section configures for code, syntax and agents are
 drawn as written on a light background (`Output::kept`), only approximated
 with fewer colours. One equal to a built-in role's or the colour scheme's

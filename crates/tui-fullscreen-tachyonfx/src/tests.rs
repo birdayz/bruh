@@ -262,6 +262,157 @@ fn find_selects_wrapped_text_and_esc_keeps_the_draft_and_turn() {
     assert_eq!(app.composer.text(), "/draft");
 }
 
+fn script_card(failed: bool, syntax: bruh_tui::SyntaxPalette) -> App {
+    let mut app = app();
+    app.look.palette.markdown.syntax = syntax.into();
+    let call = pb::ToolCall {
+        id: "one".into(),
+        name: "script".into(),
+        ..Default::default()
+    };
+    let report = serde_json::json!({
+        "kind": "code_execution", "language": "typescript",
+        "source": "await read('missing')", "logs": [],
+        "error": failed.then_some("not found"),
+        "calls": [{"name": "read", "arguments": "file", "result": "ok", "is_error": false},
+                  {"name": "read", "arguments": "missing", "result": "not found",
+                   "is_error": true, "images": 0}]
+    });
+    let result = pb::ToolResult {
+        id: "one".into(),
+        is_error: failed,
+        presentation_json: Some(report.to_string()),
+        elapsed_ms: Some(50),
+        ..Default::default()
+    };
+    app.load(
+        &[
+            pb::Entry {
+                kind: Some(call.into()),
+                ..Default::default()
+            },
+            pb::Entry {
+                kind: Some(result.into()),
+                ..Default::default()
+            },
+        ],
+        0,
+    );
+    app.resize(60);
+    app
+}
+
+#[test]
+fn a_failed_nested_call_does_not_decide_the_script_heading() {
+    for failed in [false, true] {
+        let mut app = script_card(failed, Default::default());
+        for chevron in ["▸", "▾"] {
+            let layout = app.layout(0);
+            let row = &layout.rows[layout.heading.unwrap()];
+            let mark = if failed { "✘ " } else { "" };
+            assert_eq!(
+                crate::wrap::text(&row.line),
+                format!("{chevron} {mark}script · 2 calls")
+            );
+            let mut out = Vec::new();
+            crate::term::write_row(&mut out, row.bar, &row.line).unwrap();
+            let text = String::from_utf8(out).unwrap();
+            assert!(!text.contains(chevron));
+            assert_eq!(text.contains('✘'), failed);
+            app.toggle(0);
+        }
+    }
+}
+
+#[test]
+fn a_light_script_card_adapts_call_colours_in_both_the_exchange_and_expanded_trace() {
+    use crate::theme::{self, Kind, Output};
+    use ratatui::style::{Color, Style};
+    let light = Output {
+        kind: Kind::Light,
+        ..Default::default()
+    };
+    for scheme in ["tokyonight", "ansi"] {
+        let mut app = script_card(false, bruh_tui::SyntaxPalette::colorscheme(scheme).unwrap());
+        let mut terminal = Terminal::new(TestBackend::new(60, 32)).unwrap();
+        for copies in [1, 2] {
+            app.anims.clear();
+            terminal
+                .draw(|frame| {
+                    app.draw(frame);
+                    light.apply(frame.buffer_mut());
+                })
+                .unwrap();
+            for (glyph, ansi, role) in [
+                ("•", Color::Cyan, theme::CYAN),
+                ("✘", Color::Red, theme::ERR),
+            ] {
+                let expected = if scheme == "ansi" {
+                    ansi
+                } else {
+                    light.style(Style::default().fg(role)).fg.unwrap()
+                };
+                let colours: Vec<_> = terminal
+                    .backend()
+                    .buffer()
+                    .content
+                    .iter()
+                    .filter(|c| c.symbol() == glyph)
+                    .map(|c| c.fg)
+                    .collect();
+                assert_eq!(colours, vec![expected; copies], "{scheme} {glyph}");
+            }
+            app.toggle(0);
+        }
+    }
+}
+
+#[test]
+fn the_root_recipient_keeps_its_fallback_colour_in_tool_cards() {
+    use ratatui::style::Color;
+    let mut syntax = bruh_tui::SyntaxPalette::default();
+    for key in ["@operator", "@string.escape"] {
+        syntax.set(key, Default::default());
+    }
+    let mut app = app();
+    let agents = bruh_tui::AgentPalette::scheme(&syntax);
+    assert_eq!(agents.colour("root"), Color::Cyan);
+    app.look.places.agents = agents.clone();
+    app.look.palette.agents = agents;
+    app.look.palette.markdown.syntax = syntax.into();
+    let call = pb::ToolCall {
+        id: "send".into(),
+        name: "agents".into(),
+        args: r#"{"action":"send","to":"root","message":"hello"}"#.into(),
+        ..Default::default()
+    };
+    let result = pb::ToolResult {
+        id: "send".into(),
+        ..Default::default()
+    };
+    let note = pb::Message {
+        role: pb::message::Role::ROLE_USER.into(),
+        origin: pb::message::Origin::ORIGIN_AGENT.into(),
+        text: "[note from root]\nhello".into(),
+        ..Default::default()
+    };
+    let entries = [call.into(), result.into(), note.into()].map(|kind| pb::Entry {
+        kind: Some(kind),
+        ..Default::default()
+    });
+    app.load(&entries, 1);
+    for block in [0, 1] {
+        let root = app
+            .layout(block)
+            .rows
+            .iter()
+            .flat_map(|r| &r.line.spans)
+            .find(|s| s.content == "root")
+            .unwrap();
+        assert_eq!(root.style.fg, Some(Color::Cyan));
+    }
+}
+
 #[test]
 fn find_only_searches_visible_tool_output() {
     use crossterm::event::KeyCode;

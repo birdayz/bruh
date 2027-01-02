@@ -733,9 +733,24 @@ fn outdent(mut line: Line<'static>, n: usize) -> Line<'static> {
     line
 }
 
-/// The inline terminal's `⎿` hook, which hangs a result under its call:
-/// in a card the card does that.
-fn unhook(mut line: Line<'static>) -> Line<'static> {
+/// A tool card groups the response instead of the inline terminal's `⎿`.
+/// Its background belongs to the full-screen theme, so use that theme's
+/// action and error colours too, unless the user chose ANSI highlighting.
+fn card_line(mut line: Line<'static>, syntax: &bruh_tui::SyntaxPalette) -> Line<'static> {
+    if !syntax.uses_ansi() {
+        let adapt = |style: &mut Style| match style.fg {
+            // A bold agent name can also be cyan; keep its identity colour.
+            Some(Color::Cyan) if !style.add_modifier.contains(Modifier::BOLD) => {
+                style.fg = Some(theme::CYAN);
+            }
+            Some(Color::Red) => style.fg = Some(theme::ERR),
+            _ => {}
+        };
+        adapt(&mut line.style);
+        for span in &mut line.spans {
+            adapt(&mut span.style);
+        }
+    }
     // A glyph some fonts draw two cells wide, over what follows it.
     for span in &mut line.spans {
         if span.content.contains('✎') {
@@ -847,28 +862,33 @@ fn tool_rows(b: &mut Builder, tool: &Tool, expanded: bool, ctx: &Ctx) {
         }
         None => running(tool, ctx),
     };
-    let mut rows = rows.into_iter().map(|line| unhook(outdent(line, 2)));
+    let card = |line| card_line(outdent(line, 2), syntax);
+    let mut rows = rows.into_iter().map(card);
     if let Some(mut head) = rows.next() {
-        // One disclosure chevron where the inline terminal puts its glyph;
-        // the card's rail says how it went.
+        // A disclosure chevron replaces the action glyph, but not a failure:
+        // focus recolours the rail and a colourless terminal can't show it.
         if tool.result.is_some()
-            && let Some(first) = head.spans.first_mut()
+            && let Some((first, rest)) = head.spans.split_first_mut()
             && first.content.trim().chars().count() == 1
             && !first.content.trim().chars().all(char::is_alphanumeric)
         {
-            first.content = if expanded { "▾ " } else { "▸ " }.into();
-            first.style = Style::default().fg(theme::MUTED);
-            // The action in bold text; the rail says how it went.
-            // (Past the duration the inline terminal stamps after its glyph.)
-            if let Some(action) = head
-                .spans
+            // The action follows the glyph and optional duration.
+            if let Some(action) = rest
                 .iter_mut()
-                .skip(1)
                 .find(|s| !s.content.trim().is_empty() && !is_duration(&s.content))
             {
                 action.style = Style::default()
                     .fg(theme::TEXT)
                     .add_modifier(Modifier::BOLD);
+            }
+            let chevron = Span::styled(
+                if expanded { "▾ " } else { "▸ " },
+                Style::default().fg(theme::MUTED),
+            );
+            if first.content.trim() == "✘" {
+                head.spans.insert(0, chevron);
+            } else {
+                *first = chevron;
             }
         }
         tool_text(b, head);
@@ -892,7 +912,7 @@ fn tool_rows(b: &mut Builder, tool: &Tool, expanded: bool, ctx: &Ctx) {
                 if total > 0 {
                     label(b, "Calls");
                     for line in kit::call_rows(&report.calls, ctx.places) {
-                        tool_text(b, unhook(outdent(line, 2)));
+                        tool_text(b, card(line));
                     }
                     if report.omitted.calls > 0 {
                         b.text(
@@ -1109,6 +1129,22 @@ mod tests {
         assert_eq!(decor_of(&line), 5);
         let line = Line::from(vec![Span::raw("⎿ "), Span::raw("Note")]);
         assert_eq!(decor_of(&line), "⎿ ".len());
+    }
+
+    #[test]
+    fn tool_card_labels_and_failures_follow_the_theme_but_keep_ansi_and_custom_colours() {
+        let custom = Color::Rgb(45, 98, 102);
+        let line = Line::from(vec![
+            Span::styled("Explored", Style::default().fg(Color::Cyan)),
+            Span::styled("missing", Style::default().fg(custom)),
+        ])
+        .style(Style::default().fg(Color::Red));
+        let card = card_line(line.clone(), &bruh_tui::SyntaxPalette::default());
+        assert_eq!(card.style.fg, Some(theme::ERR));
+        assert_eq!(card.spans[0].style.fg, Some(theme::CYAN));
+        assert_eq!(card.spans[1].style.fg, Some(custom));
+        let ansi = bruh_tui::SyntaxPalette::colorscheme("ansi").unwrap();
+        assert_eq!(card_line(line.clone(), &ansi), line);
     }
 
     #[test]
