@@ -2202,3 +2202,32 @@ async fn a_completed_response_after_cut_off_reasoning_fails_on_both_http_clients
         );
     }
 }
+
+#[tokio::test]
+async fn core_retries_an_unmeasured_upstream_stream_failure_on_both_http_clients() {
+    let failed = sse(&[
+        json!({"type": "response.failed", "response": {"id": "", "status": "failed",
+        "error": {"message": "the upstream ended the stream before it finished"}, "usage": null}}),
+    ]);
+    for backend in [crate::ClientBackend::Native, crate::ClientBackend::Upstream] {
+        let dir = tempfile::TempDir::new().unwrap();
+        let mut fixture = Fixture::new(200, vec![failed.clone(), TEXT.into()], false).await;
+        let codex = client(&fixture, &dir.path().join("auth.json"), backend).await;
+        let (tx, mut rx) = event::channel();
+        let response = tokio::time::timeout(
+            WAIT,
+            retry_policy(3).stream(&codex, request(&[], &[]), &tx, &tx),
+        )
+        .await
+        .unwrap()
+        .unwrap_or_else(|error| panic!("{backend:?}: {error:#}"));
+        assert!(!response.items.is_empty(), "{backend:?}");
+        fixture.request().await;
+        fixture.request().await;
+        let mut retries = 0;
+        while let Ok(event) = rx.try_recv() {
+            retries += usize::from(matches!(event, Event::Retry { .. }));
+        }
+        assert_eq!(retries, 1, "{backend:?}");
+    }
+}

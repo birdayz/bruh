@@ -228,6 +228,12 @@ Auxiliary retries/notices never reset an active main-conversation display draft.
 Provider-emitted committed
 Items/tool-start/tool-end still block replay conservatively. Measured terminal
 `ResponseFailure` is nonretryable even through error context wrappers.
+An unmeasured `response.failed` or `error` event is transient in both clients
+unless its code is one the official client treats as final
+(`context_length_exceeded`, quota and spend codes, `usage_not_included`, the
+policy codes, `invalid_prompt`, `flex_unavailable`). The service sends one with
+an empty id and "the upstream ended the stream before it finished" when its
+model backend drops a stream.
 
 SDK HTTP retries remain disabled (`max_attempts: 0`); websocket sampling has no
 internal response retry. A failed connection is dropped; core retries use a fresh

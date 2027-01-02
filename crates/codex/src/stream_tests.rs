@@ -306,7 +306,8 @@ async fn retries_are_bounded_and_protocol_failures_are_not_retried() {
     let (tx, _) = bruh_core::event::channel();
     for payload in [
         "data: not-json\n",
-        "data: {\"type\":\"response.failed\",\"response\":{\"error\":{\"message\":\"failed\"}}}\n",
+        // A final code; unmeasured failures without one are transient.
+        "data: {\"type\":\"response.failed\",\"response\":{\"error\":{\"code\":\"invalid_prompt\",\"message\":\"failed\"}}}\n",
         "data: {\"type\":\"response.completed\",\"response\":{\"id\":\"empty\"}}\n",
     ] {
         let error = read_stream(

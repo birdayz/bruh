@@ -177,3 +177,68 @@ fn other_unfinished_item_statuses_still_fail_at_once() {
         "{error:#}"
     );
 }
+
+/// What the service sent in a field report: an unmeasured `response.failed`
+/// with an empty id after 14.9 MB of stream. The official client retries every
+/// failure except a fixed set of final codes.
+fn upstream_ended(code: Option<&str>, usage: Value) -> Value {
+    let mut error = json!({"message": "the upstream ended the stream before it finished"});
+    if let Some(code) = code {
+        error["code"] = json!(code);
+    }
+    json!({"type": "response.failed", "response": {"id": "", "status": "failed",
+        "error": error, "usage": usage}})
+}
+
+fn interrupted(error: &anyhow::Error) -> Option<bool> {
+    error
+        .downcast_ref::<bruh_core::provider::Interrupted>()
+        .map(|interrupted| interrupted.retryable)
+}
+
+#[test]
+fn an_unmeasured_transient_failure_is_retryable_like_the_official_client() {
+    for code in [
+        None,
+        Some("server_error"),
+        Some("server_is_overloaded"),
+        Some("rate_limit_exceeded"),
+    ] {
+        let error = replay(&[upstream_ended(code, Value::Null)])
+            .err()
+            .expect("must fail");
+        assert_eq!(interrupted(&error), Some(true), "{code:?}: {error:#}");
+        assert!(failure(&error).is_none(), "{code:?}");
+        let text = format!("{error:#}");
+        assert!(text.contains("the upstream ended the stream"), "{text}");
+        assert!(!text.contains("response  failed"), "no empty id: {text}");
+    }
+    // An `error` event without a terminal is the same.
+    let error = replay(&[json!({"type": "error", "error": {"message": "boom"}})])
+        .err()
+        .expect("must fail");
+    assert_eq!(interrupted(&error), Some(true), "{error:#}");
+}
+
+#[test]
+fn final_codes_and_measured_failures_are_not_retried() {
+    for code in [
+        "context_length_exceeded",
+        "insufficient_quota",
+        "usage_not_included",
+        "cyber_policy",
+        "invalid_prompt",
+        "flex_unavailable",
+    ] {
+        let error = replay(&[upstream_ended(Some(code), Value::Null)])
+            .err()
+            .expect("must fail");
+        assert_eq!(interrupted(&error), None, "{code}: {error:#}");
+    }
+    let usage = json!({"input_tokens": 10, "output_tokens": 5});
+    let error = replay(&[upstream_ended(None, usage)])
+        .err()
+        .expect("must fail");
+    assert_eq!(interrupted(&error), None, "{error:#}");
+    assert!(failure(&error).is_some_and(|failure| failure.usage().output == 5));
+}

@@ -510,7 +510,7 @@ impl Accumulator {
                     .or_else(|| v.pointer("/error/message"))
                     .and_then(Value::as_str)
                     .unwrap_or("provider reported a failure");
-                let message = if let Some(id) = response_id(v) {
+                let message = if let Some(id) = response_id(v).filter(|id| !id.is_empty()) {
                     format!("codex: response {id} failed: {msg}")
                 } else {
                     format!("codex: {msg}")
@@ -523,7 +523,26 @@ impl Accumulator {
                 } else {
                     String::new()
                 };
-                return Err(self.failure(v, format!("{message}{validation}")));
+                let message = format!("{message}{validation}");
+                // Unmeasured and not a final code: the official client retries
+                // it, and so does core (`ApiError::Retryable`, README).
+                let measured = envelope::validate_usage(v.pointer("/response/usage"))
+                    .ok()
+                    .flatten()
+                    .is_some();
+                let code = v
+                    .pointer("/response/error/code")
+                    .or_else(|| v.pointer("/error/code"))
+                    .and_then(Value::as_str);
+                if !measured && !final_failure(code) {
+                    return Err(bruh_core::provider::Interrupted::new(
+                        "codex: stream interrupted",
+                        anyhow::anyhow!(message),
+                        true,
+                    )
+                    .into());
+                }
+                return Err(self.failure(v, message));
             }
             _ => {}
         }
@@ -624,6 +643,28 @@ fn diagnostic_counts(counts: &BTreeMap<String, usize>) -> String {
 
 fn response_id(v: &Value) -> Option<&str> {
     v.pointer("/response/id").and_then(Value::as_str)
+}
+
+/// Failure codes the official client does not retry: the request, account or
+/// content is at fault (`codex-api` `parse_failed_response` at the pinned
+/// revision). Every other failure, including one without a code, is transient.
+fn final_failure(code: Option<&str>) -> bool {
+    matches!(
+        code,
+        Some(
+            "context_length_exceeded"
+                | "insufficient_quota"
+                | "credit_balance_exhausted"
+                | "organization_spend_limit_exceeded"
+                | "project_spend_limit_exceeded"
+                | "usage_not_included"
+                | "cyber_policy"
+                | "bio_policy"
+                | "misalignment_policy_violation"
+                | "invalid_prompt"
+                | "flex_unavailable"
+        )
+    )
 }
 
 /// The measured usage of a well-formed `response.incomplete` terminal whose
@@ -1061,8 +1102,8 @@ mod tests {
             )
             .unwrap_err();
 
-        assert!(err.to_string().contains("resp_failed"), "{err}");
-        assert!(err.to_string().contains("rate limit reached"), "{err}");
+        assert!(format!("{err:#}").contains("resp_failed"), "{err:#}");
+        assert!(format!("{err:#}").contains("rate limit reached"), "{err:#}");
     }
 
     #[test]
