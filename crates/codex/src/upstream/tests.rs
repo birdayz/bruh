@@ -2172,3 +2172,33 @@ async fn a_completed_response_after_a_cut_off_item_fails_on_both_http_clients() 
         );
     }
 }
+
+#[tokio::test]
+async fn a_completed_response_after_a_cut_off_message_fails_on_both_http_clients() {
+    // The SDK's message type drops `status`, so only the raw-frame count
+    // catches this on the upstream client.
+    let events = [
+        json!({"type": "response.output_item.done", "output_index": 0, "item": {"type": "message",
+            "id": "msg_cut", "role": "assistant", "status": "incomplete",
+            "content": [{"type": "output_text", "text": "half a sent"}]}}),
+        completed(usage()),
+    ];
+    for backend in [crate::ClientBackend::Native, crate::ClientBackend::Upstream] {
+        let dir = tempfile::TempDir::new().unwrap();
+        let mut fixture = Fixture::new(200, vec![sse(&events)], false).await;
+        let codex = client(&fixture, &dir.path().join("auth.json"), backend).await;
+        let (tx, _rx) = event::channel();
+        let error = send(&codex, &[], &[], &tx).await.err().expect("must fail");
+        fixture.request().await;
+        assert!(
+            format!("{error:#}").contains("incomplete output item"),
+            "{backend:?}: {error:#}"
+        );
+        assert!(
+            error
+                .downcast_ref::<ResponseFailure>()
+                .is_none_or(|failure| !failure.is_truncated() && !failure.is_silent()),
+            "{backend:?}: {error:#}"
+        );
+    }
+}
