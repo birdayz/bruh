@@ -1391,6 +1391,13 @@ fn empty_conversation_names_the_live_model_and_effort_even_after_setup() {
     );
     assert!(shown.contains("Reasoning  high"), "{shown}");
 
+    let mut narrow = Terminal::new(TestBackend::new(30, 16)).unwrap();
+    let shown = draw(&mut app, &mut narrow);
+    assert!(
+        shown.contains("Ctrl-P model") && shown.contains("F1 keys"),
+        "{shown}"
+    );
+
     for height in [7, 9] {
         let mut short = Terminal::new(TestBackend::new(40, height)).unwrap();
         let shown = draw(&mut app, &mut short);
@@ -1491,6 +1498,40 @@ fn a_queued_selection_reaches_the_welcome_and_shares_one_marker_on_a_narrow_bar(
     let shown = draw(&mut app, &mut short);
     let bar = shown.lines().last().unwrap();
     assert!(bar.contains("mock-2 default (pending)"), "{bar}");
+
+    app.beside.plugins.push(pb::PluginStatusInfo {
+        label: "goal".into(),
+        state: pb::PluginStateKind::Working.into(),
+        ..Default::default()
+    });
+    let mut goal = Terminal::new(TestBackend::new(48, 10)).unwrap();
+    let shown = draw(&mut app, &mut goal);
+    let bar = shown.lines().last().unwrap();
+    assert!(
+        bar.contains("…ck-2 (pending)") && bar.contains("goal working"),
+        "{bar}"
+    );
+
+    app.beside.plugins.clear();
+    app.status.window = Some(200_000);
+    app.beside.inbox.desired = pb::DesiredSettings {
+        settings: pb::SettingsInfo {
+            provider: app.root_status().provider,
+            model: "mock-1".into(),
+            ..Default::default()
+        }
+        .into(),
+        effort_label: Some("high".into()),
+        effort_pending: true,
+        ..Default::default()
+    }
+    .into();
+    let shown = draw(&mut app, &mut short);
+    let bar = shown.lines().last().unwrap();
+    assert!(
+        bar.contains("high (pending)") && !bar.contains("mock-1 (pending)"),
+        "{bar}"
+    );
 }
 
 #[test]

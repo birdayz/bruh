@@ -408,13 +408,20 @@ impl App {
                 }
             }
             let mut hints = Line::from(vec![key("F1"), what(" keys")]);
-            for (shortcut, label) in [
-                ("Ctrl-S", " sessions   "),
-                ("Ctrl-P", " model   "),
-                (":", " commands   "),
-            ] {
-                if hints.width() + shortcut.len() + label.len() <= usize::from(area.width) {
-                    hints.spans.splice(0..0, [key(shortcut), what(label)]);
+            // Reserve the picker before offering sessions on narrow screens.
+            let picker = [key("Ctrl-P"), what(" model   ")];
+            let sessions = [key("Ctrl-S"), what(" sessions   ")];
+            let commands = [key(":"), what(" commands   ")];
+            let width = |hint: &[Span]| hint.iter().map(Span::width).sum::<usize>();
+            let room = usize::from(area.width).saturating_sub(hints.width());
+            if width(&picker) <= room {
+                let room = room - width(&picker);
+                if width(&sessions) <= room {
+                    hints.spans.splice(0..0, sessions);
+                }
+                hints.spans.splice(0..0, picker);
+                if hints.width() + width(&commands) <= usize::from(area.width) {
+                    hints.spans.splice(0..0, commands);
                 }
             }
             lines.push(hints);
@@ -777,61 +784,59 @@ impl App {
                 .add_modifier(Modifier::BOLD),
         )];
         if !self.opening {
-            let mut effort = if effort == "default" {
-                String::new()
-            } else {
-                format!(" · {effort}")
-            };
             let available = usize::from(area.width.saturating_sub(pill_width + 2));
             let room =
                 |right: &[Span]| available.saturating_sub(right.iter().map(Span::width).sum());
-            let mut effort_width = wrap::width(&effort);
-            // A queued selection marks both fields. Share one marker rather
-            // than letting two markers crowd out the model identifier.
-            let mut model = model.as_str();
-            if wrap::width(model) + effort_width > room(&right)
-                && self
-                    .beside
-                    .inbox
-                    .desired
-                    .as_option()
-                    .is_some_and(|d| d.model_pending && d.effort_pending)
-                && let Some(name) = model.strip_suffix(" (pending)")
-            {
-                model = name;
+            let pending = self.beside.inbox.desired.as_option();
+            let model_pending = pending.is_some_and(|d| d.model_pending);
+            let effort_pending = pending.is_some_and(|d| d.effort_pending);
+            let mut name = model.as_str();
+            let mut level = if effort == "default" {
+                ""
+            } else {
+                effort.as_str()
+            };
+            let mut sep = if level.is_empty() { "" } else { " · " };
+            let width =
+                |name: &str, sep: &str| wrap::width(name) + wrap::width(sep) + wrap::width(level);
+            // The projected effort already has the marker. Share it on narrow bars.
+            if model_pending && effort_pending && width(name, sep) > room(&right) {
+                name = model.strip_suffix(" (pending)").unwrap_or(&model);
             }
-            let needed = wrap::width(model) + effort_width;
-            // Give up the provider prefix, then token totals, before cutting
-            // the model. Search feedback must never cut into the phase pill.
-            if needed > room(&right) {
+            if width(name, sep) > room(&right) {
                 right.drain(totals);
             }
             let space = room(&right);
-            // If a long effort would crowd out the entire selection, use a
-            // single space. At least retain the model and any pending mark.
-            if space < needed && space < 8 + effort_width {
-                if space + 2 >= needed {
-                    effort = effort.replacen(" · ", " ", 1);
-                } else if effort.ends_with(" (pending)") {
-                    effort = " (pending)".into();
+            let pair_fits = width(name, sep) <= space;
+            if !pair_fits && (model_pending || effort_pending) {
+                // Prefer a complete pair. If only one value fits, show the
+                // requested field with its own marker, never the other field's.
+                if width(name, " ") <= space {
+                    sep = " ";
                 } else {
-                    effort.clear();
+                    name = if model_pending { &model } else { &effort };
+                    level = "";
+                    sep = "";
                 }
-                effort_width = wrap::width(&effort);
             }
-            let needed = wrap::width(model) + effort_width;
-            if space >= needed || space >= 8 + effort_width {
-                left.push(Span::raw(" "));
-                if space > needed + wrap::width(&provider) {
-                    left.push(Span::styled(provider, Style::default().fg(theme::MUTED)));
-                    left.push(Span::styled("/", Style::default().fg(theme::DIM)));
-                }
-                left.push(Span::styled(
-                    clip_start(model, space - effort_width),
-                    Style::default().fg(theme::TEXT),
-                ));
-                left.push(Span::styled(effort, Style::default().fg(theme::MUTED)));
+            let mut suffix = format!("{sep}{level}");
+            let needed = wrap::width(name) + wrap::width(&suffix);
+            left.push(Span::raw(" "));
+            if pair_fits && space > needed + wrap::width(&provider) {
+                left.push(Span::styled(provider, Style::default().fg(theme::MUTED)));
+                left.push(Span::styled("/", Style::default().fg(theme::DIM)));
             }
+            let name_room = space.saturating_sub(wrap::width(&suffix));
+            let shown = if name_room < 2
+                || (name.ends_with(" (pending)") && name_room <= " (pending)".len() + 1)
+            {
+                suffix.clear();
+                bruh_tui::clip_columns(name, space)
+            } else {
+                clip_start(name, name_room)
+            };
+            left.push(Span::styled(shown, Style::default().fg(theme::TEXT)));
+            left.push(Span::styled(suffix, Style::default().fg(theme::MUTED)));
         }
         // Agents and tasks get the room the state, the model and the counts
         // leave; a message takes it from them, and goes at the next key.
