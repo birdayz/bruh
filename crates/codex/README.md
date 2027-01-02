@@ -480,6 +480,33 @@ Measured on that account, not documented:
 `function_call_output.output` is a string on this API, so an image in a tool
 result follows as a user turn naming the call id.
 
+## Output limit
+
+Bruh sends no `max_output_tokens`, so the service applies its own reply budget.
+It stopped two recorded replies at exactly 128,000 output tokens, after about 43
+minutes each.
+
+A `response.incomplete` terminal whose `incomplete_details.reason` is
+`max_output_tokens` is an output-limit stop: `ResponseFailure::truncated` in
+both clients and on both transports ([provider](../../docs/specs/provider.md)).
+Core discards the reply, records its usage and samples the step again with a
+notice. It must be well formed and carry valid usage; without a measurement it
+is an ordinary error. Any other reason (`content_filter`, none) stays an
+ordinary measured failure.
+
+Before that terminal the service closes the item it was writing with
+`status: "incomplete"`. A cut-off function call's `arguments` are then not valid
+JSON. Such an item is never decoded, committed or executed, and a
+`response.completed` after one is a failure. Recorded in
+`tests/fixtures/cutoff_tool.sse` and `cutoff_tool_ws.jsonl` with
+`max_output_tokens: 300`.
+
+The upstream SDK reports only the reason (`ApiError::ResponseIncomplete`); the
+usage comes from the raw terminal frame, and a truncation needs both. The SDK
+also drops `response.function_call_arguments.delta`; the raw frames still set the
+first-token time, as the native client does, so a reply that is all tool-call
+arguments has one.
+
 ## Request limits
 
 `request_limits`: no image count and 500 MiB per request — measured, not

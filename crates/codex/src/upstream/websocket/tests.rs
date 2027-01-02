@@ -21,6 +21,7 @@ const MODEL: &str = "gpt-5.6-sol";
 const TEXT: &str = include_str!("../../../tests/fixtures/text_reasoning.sse");
 const TOOL: &str = include_str!("../../../tests/fixtures/tool_call.sse");
 const REASONING: &str = include_str!("../../../tests/fixtures/reasoning.sse");
+const CUTOFF_FRAMES: &str = include_str!("../../../tests/fixtures/cutoff_tool_ws.jsonl");
 const WAIT: Duration = Duration::from_secs(3);
 const TURN_STATE_HEADER: &str = "x-codex-turn-state";
 
@@ -2005,4 +2006,133 @@ async fn cancellation_closes_the_socket_and_does_not_recache_the_incomplete_sess
     assert_eq!(fresh.method, "GET");
     assert_ne!(fresh.connection, handshake.connection);
     assert_create(&fixture.next().await);
+}
+
+/// The recorded WebSocket frames, in the fixture server's `data: ` form.
+fn cutoff_source() -> String {
+    CUTOFF_FRAMES
+        .lines()
+        .map(|frame| format!("data: {frame}\n"))
+        .collect()
+}
+
+#[test]
+fn the_recorded_websocket_cutoff_matches_the_recorded_http_one() {
+    // The service sends the same cut-off item and terminal on both transports.
+    let kinds = |source: &str| -> Vec<String> {
+        source
+            .lines()
+            .filter_map(|line| line.strip_prefix("data: "))
+            .map(|payload| {
+                serde_json::from_str::<Value>(payload).unwrap()["type"]
+                    .as_str()
+                    .unwrap()
+                    .to_owned()
+            })
+            .filter(|kind| kind.starts_with("response.") && kind != "response.metadata")
+            .collect()
+    };
+    let http = include_str!("../../../tests/fixtures/cutoff_tool.sse");
+    assert_eq!(kinds(&cutoff_source()), kinds(http));
+    let last: Value = serde_json::from_str(CUTOFF_FRAMES.lines().last().unwrap()).unwrap();
+    assert_eq!(last["type"], "response.incomplete");
+    assert_eq!(
+        last["response"]["incomplete_details"]["reason"],
+        "max_output_tokens"
+    );
+    assert_eq!(last["response"]["usage"]["output_tokens"], 300);
+}
+
+#[tokio::test]
+async fn a_recorded_websocket_output_limit_stop_is_a_measured_truncation() {
+    let dir = tempfile::TempDir::new().unwrap();
+    let mut fixture = Fixture::new(Behavior::Respond, vec![cutoff_source()]).await;
+    let codex = client(
+        &fixture,
+        &dir.path().join("auth.json"),
+        crate::TransportMode::Websocket,
+    )
+    .await;
+    let (tx, mut rx) = event::channel();
+    let error = tokio::time::timeout(WAIT, codex.stream(request(Some("cutoff"), MODEL, &[]), &tx))
+        .await
+        .unwrap()
+        .err()
+        .expect("must fail");
+    fixture.next().await;
+    assert_create(&fixture.next().await);
+    let failure = error
+        .downcast_ref::<ResponseFailure>()
+        .unwrap_or_else(|| panic!("unmeasured: {error:#}"));
+    assert!(failure.is_truncated(), "{error:#}");
+    assert_eq!(failure.usage().input, 164);
+    assert_eq!(failure.usage().output, 300);
+    assert!(
+        failure.ttft().is_some(),
+        "argument deltas are the first output"
+    );
+    assert!(
+        model_error(&error).contains("max_output_tokens"),
+        "{}",
+        model_error(&error)
+    );
+    while let Ok(event) = rx.try_recv() {
+        assert!(!matches!(event, Event::ToolStart { .. } | Event::Item(_)));
+    }
+    assert!(
+        codex.websockets.0.lock().unwrap().is_empty(),
+        "a failed sample never returns its socket to the idle cache"
+    );
+}
+
+#[tokio::test]
+async fn the_agent_resamples_a_recorded_websocket_output_limit_stop_with_a_notice() {
+    use bruh_core::tool::{Registry, ToolCtx};
+    let dir = tempfile::TempDir::new().unwrap();
+    let mut fixture = Fixture::new(Behavior::Respond, vec![cutoff_source(), TEXT.into()]).await;
+    let codex = client(
+        &fixture,
+        &dir.path().join("auth.json"),
+        crate::TransportMode::Websocket,
+    )
+    .await;
+    let mut agent = bruh_core::agent::Agent::new(
+        Arc::new(codex),
+        Registry::new(),
+        ToolCtx {
+            cwd: dir.path().into(),
+        },
+    )
+    .with_model(MODEL)
+    .with_retry_policy(retry_policy(5))
+    .unwrap();
+    let (tx, mut rx) = event::channel();
+    tokio::time::timeout(WAIT, agent.run("write the numbers", &tx))
+        .await
+        .unwrap()
+        .unwrap();
+    let mut creates = Vec::new();
+    while let Ok(capture) = self::timeout_capture(&mut fixture).await {
+        if capture.method == "CREATE" {
+            creates.push(capture.body.unwrap());
+        }
+    }
+    assert_eq!(creates.len(), 2, "exactly one resample");
+    let notice = "cut off at the output limit";
+    assert!(!creates[0]["input"].to_string().contains(notice));
+    assert!(creates[1]["input"].to_string().contains(notice));
+    assert_eq!(agent.cost().steps, 2);
+    assert_eq!(agent.cost().output, 300 + 83);
+    assert_eq!(agent.items().len(), 2);
+    while let Ok(event) = rx.try_recv() {
+        assert!(!matches!(event, Event::ToolStart { .. }));
+    }
+    agent.ensure_ready_for_input().unwrap();
+}
+
+async fn timeout_capture(fixture: &mut Fixture) -> std::result::Result<Capture, ()> {
+    match tokio::time::timeout(Duration::from_millis(200), fixture.captures.recv()).await {
+        Ok(Some(capture)) => Ok(capture),
+        _ => Err(()),
+    }
 }

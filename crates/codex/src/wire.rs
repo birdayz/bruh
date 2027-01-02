@@ -265,6 +265,10 @@ pub struct Accumulator {
     reasoning_delta_events: usize,
     reasoning_delta_chars: usize,
     snapshots: snapshots::Snapshots,
+    /// Completed items the service marked `incomplete`: what it had produced
+    /// when it stopped early. Never decoded or committed; only an incomplete
+    /// terminal may follow them.
+    incomplete_items: usize,
 }
 
 impl Accumulator {
@@ -404,6 +408,13 @@ impl Accumulator {
                     .and_then(Value::as_str)
                     .unwrap_or("<missing>");
                 count_diagnostic_kind(&mut self.output_item_counts, wire_type);
+                // At an output-limit stop the service closes the item it was
+                // writing as `incomplete`, then ends the response incomplete. A
+                // cut-off tool call's arguments are not even valid JSON.
+                if v.pointer("/item/status").and_then(Value::as_str) == Some("incomplete") {
+                    self.incomplete_items += 1;
+                    return Ok(());
+                }
                 let item = v
                     .get("item")
                     .context("codex: malformed output_item.done: missing item")?;
@@ -413,6 +424,16 @@ impl Accumulator {
                 self.decode_snapshots(false)?;
             }
             "response.completed" => {
+                if self.incomplete_items > 0 {
+                    return Err(self.failure(
+                        v,
+                        format!(
+                            "codex: response {} completed with {} incomplete output item(s)",
+                            response_id(v).unwrap_or("unknown"),
+                            self.incomplete_items
+                        ),
+                    ));
+                }
                 let reconciled = (|| -> Result<()> {
                     let measured = envelope::validate_terminal(v)?;
                     self.observe_model(v)?;
@@ -464,7 +485,18 @@ impl Accumulator {
                             .map(Value::to_string)
                     })
                     .unwrap_or_else(|| "the provider gave no reason".into());
-                let validation = envelope::validate_terminal(v)
+                // A confirmed output-limit stop with measured usage: core
+                // resamples the step with a notice (`docs/specs/provider.md`).
+                let terminal = envelope::validate_terminal(v);
+                if let Some(measured) = output_limit_stop(v) {
+                    return Err(bruh_core::provider::ResponseFailure::truncated(
+                        format!("codex: response {id} was incomplete: max_output_tokens"),
+                        measured,
+                        self.ttft,
+                    )
+                    .into());
+                }
+                let validation = terminal
                     .err()
                     .map(|error| format!("; malformed terminal response: {error:#}"))
                     .unwrap_or_default();
@@ -595,6 +627,22 @@ fn response_id(v: &Value) -> Option<&str> {
     v.pointer("/response/id").and_then(Value::as_str)
 }
 
+/// The measured usage of a well-formed `response.incomplete` terminal whose
+/// reason is `max_output_tokens`: a confirmed output-limit stop. Anything else
+/// (another or no reason, no or malformed usage, a malformed terminal) is not.
+/// Both clients classify with this, the upstream one from the raw frame.
+pub(crate) fn output_limit_stop(event: &Value) -> Option<Usage> {
+    if event.get("type").and_then(Value::as_str) != Some("response.incomplete")
+        || event
+            .pointer("/response/incomplete_details/reason")
+            .and_then(Value::as_str)
+            != Some("max_output_tokens")
+    {
+        return None;
+    }
+    envelope::validate_terminal(event).ok().flatten()
+}
+
 pub(crate) fn from_wire(
     item: &Value,
     model: &str,
@@ -695,6 +743,8 @@ pub(crate) fn from_wire(
 
 #[cfg(test)]
 mod agent_reply_tests;
+#[cfg(test)]
+mod cutoff_tests;
 #[cfg(test)]
 mod response_tests;
 
