@@ -264,7 +264,7 @@ fn find_selects_wrapped_text_and_esc_keeps_the_draft_and_turn() {
 
 fn script_card(failed: bool, syntax: bruh_tui::SyntaxPalette) -> App {
     let mut app = app();
-    app.look.palette.markdown.syntax = syntax;
+    app.look.palette.markdown.syntax = syntax.into();
     let call = pb::ToolCall {
         id: "one".into(),
         name: "script".into(),
@@ -379,7 +379,7 @@ fn the_root_recipient_keeps_its_fallback_colour_in_tool_cards() {
     assert_eq!(agents.colour("root"), Color::Cyan);
     app.look.places.agents = agents.clone();
     app.look.palette.agents = agents;
-    app.look.palette.markdown.syntax = syntax;
+    app.look.palette.markdown.syntax = syntax.into();
     let call = pb::ToolCall {
         id: "send".into(),
         name: "agents".into(),
