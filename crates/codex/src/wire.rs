@@ -510,30 +510,27 @@ impl Accumulator {
                     .or_else(|| v.pointer("/error/message"))
                     .and_then(Value::as_str)
                     .unwrap_or("provider reported a failure");
-                let message = if let Some(id) = response_id(v).filter(|id| !id.is_empty()) {
-                    format!("codex: response {id} failed: {msg}")
-                } else {
-                    format!("codex: {msg}")
+                let code = v
+                    .pointer("/response/error/code")
+                    .or_else(|| v.pointer("/error/code"))
+                    .and_then(Value::as_str);
+                // A failure is reported as the service sent it: its code and
+                // message. The id and status a successful terminal must carry
+                // are not required here; the service omits or empties them.
+                let subject = match response_id(v).filter(|id| !id.is_empty()) {
+                    Some(id) => format!("response {id}"),
+                    None => "response".into(),
                 };
-                let validation = if kind == "response.failed" {
-                    envelope::validate_terminal(v)
-                        .err()
-                        .map(|error| format!("; malformed terminal response: {error:#}"))
-                        .unwrap_or_default()
-                } else {
-                    String::new()
+                let message = match code {
+                    Some(code) => format!("codex: {subject} failed ({code}): {msg}"),
+                    None => format!("codex: {subject} failed (no error code): {msg}"),
                 };
-                let message = format!("{message}{validation}");
                 // Unmeasured and not a final code: the official client retries
                 // it, and so does core (`ApiError::Retryable`, README).
                 let measured = envelope::validate_usage(v.pointer("/response/usage"))
                     .ok()
                     .flatten()
                     .is_some();
-                let code = v
-                    .pointer("/response/error/code")
-                    .or_else(|| v.pointer("/error/code"))
-                    .and_then(Value::as_str);
                 if !measured && !final_failure(code) {
                     return Err(bruh_core::provider::Interrupted::new(
                         "codex: stream interrupted",

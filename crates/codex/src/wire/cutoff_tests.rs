@@ -212,6 +212,12 @@ fn an_unmeasured_transient_failure_is_retryable_like_the_official_client() {
         let text = format!("{error:#}");
         assert!(text.contains("the upstream ended the stream"), "{text}");
         assert!(!text.contains("response  failed"), "no empty id: {text}");
+        assert!(
+            !text.contains("malformed"),
+            "a failure needs no success fields: {text}"
+        );
+        let expected = format!("({})", code.unwrap_or("no error code"));
+        assert!(text.contains(&expected), "the code is shown: {text}");
     }
     // An `error` event without a terminal is the same.
     let error = replay(&[json!({"type": "error", "error": {"message": "boom"}})])
